@@ -1327,7 +1327,7 @@ public class ChatService implements OpenAiModelContributor {
      */
     static smile.llm.parallel.AuxDevicePlacement auxDevicePlacement(ChatServiceConfig config, byte[] devices) {
         return smile.llm.parallel.AuxDevicePlacement.resolve(
-                devices, config.visionDevice(), config.dsparkDevice());
+                devices, config.visionDevice(), config.dsparkDevice()).withDraft(config.speculative());
     }
 
     /**

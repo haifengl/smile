@@ -298,4 +298,20 @@ public class ChatServiceTest {
         assertEquals(3, camel.dspark().device().index());
         assertTrue(camel.dspark().isExternal());
     }
+
+    @Test
+    public void testGivenSpeculativeTurnedOffWhenPlacementResolvedThenTheDraftIsNotLoaded() {
+        byte[] tp4 = {0, 1, 2, 3};
+        ChatServiceConfig on = DynamicChatConfig.overlay(
+                chatServiceConfig, "test-model", new JsonObject().put("speculative", true));
+        assertTrue(ChatService.auxDevicePlacement(on, tp4).loadDraft());
+
+        ChatServiceConfig off = DynamicChatConfig.overlay(
+                chatServiceConfig, "test-model", new JsonObject().put("speculative", false));
+        var placement = ChatService.auxDevicePlacement(off, tp4);
+        assertFalse(placement.loadDraft());
+        // placement of the other components is unaffected
+        assertEquals(1, placement.dspark().tpRank());
+        assertEquals(2, placement.vision().tpRank());
+    }
 }

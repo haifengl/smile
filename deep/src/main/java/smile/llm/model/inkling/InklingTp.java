@@ -326,7 +326,7 @@ public final class InklingTp implements LanguageModel, ModelExecutor, AutoClosea
                 return null;
             });
             logger.info("Inkling decode: fused kernels on {} ranks", devices.length);
-            if (SPECULATE) {
+            if (SPECULATE && resolved.loadDraft()) {
                 int tapRank = draftTapRank();
                 if (draftRank >= 0) {
                     this.draft = ranks.onRank(draftRank, () -> {

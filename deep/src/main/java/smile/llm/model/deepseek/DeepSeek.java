@@ -144,7 +144,7 @@ public final class DeepSeek implements LanguageModel, ModelExecutor, AutoCloseab
 
         ExecutorService extWorker = null;
         DeepSeekModel extModel = null;
-        if (dsparkTarget.isExternal()) {
+        if (resolved.loadDraft() && dsparkTarget.isExternal()) {
             extWorker = Executors.newSingleThreadExecutor(runnable -> {
                 Thread t = new Thread(runnable, "deepseek-dspark");
                 t.setDaemon(true);
@@ -184,7 +184,7 @@ public final class DeepSeek implements LanguageModel, ModelExecutor, AutoCloseab
                 : (devices == null ? Device.CPU() : Device.CUDA(devices[this.draftRank]));
 
         final boolean captureExternalOnRank0 = extModel != null;
-        final int loadDraftRank = extModel != null ? -1 : this.draftRank;
+        final int loadDraftRank = extModel != null || !resolved.loadDraft() ? -1 : this.draftRank;
         List<Future<?>> loading = new ArrayList<>();
         for (int r = 0; r < ranks; r++) {
             final int rank = r;

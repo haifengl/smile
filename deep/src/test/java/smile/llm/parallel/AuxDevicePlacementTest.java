@@ -143,6 +143,27 @@ public class AuxDevicePlacementTest {
     }
 
     @Test
+    public void testGivenResolvedPlacementThenTheDraftIsLoadedUnlessTurnedOff() {
+        AuxDevicePlacement p = AuxDevicePlacement.resolve(
+                new byte[]{0, 1, 2, 3}, Optional.empty(), Optional.empty(), lookup(Map.of()), lookup(Map.of()));
+        assertTrue(p.loadDraft());
+        assertSame(p, p.withDraft(true));
+
+        AuxDevicePlacement off = p.withDraft(false);
+        assertFalse(off.loadDraft());
+        // only the flag changes: where the components would go is untouched
+        assertEquals(p.dspark(), off.dspark());
+        assertEquals(p.vision(), off.vision());
+        assertTrue(off.withDraft(true).loadDraft());
+    }
+
+    @Test
+    public void testGivenTwoArgumentConstructorThenTheDraftIsLoaded() {
+        AuxDevicePlacement p = AuxDevicePlacement.resolve(new byte[]{0});
+        assertTrue(new AuxDevicePlacement(p.vision(), p.dspark()).loadDraft());
+    }
+
+    @Test
     public void testGivenAutoRankThenItSkipsRank0AndTheAvoidedRank() {
         assertEquals(0, AuxDevicePlacement.autoRank(1, -1));
         assertEquals(0, AuxDevicePlacement.autoRank(1, 0));

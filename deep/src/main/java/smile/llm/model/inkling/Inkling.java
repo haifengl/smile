@@ -143,7 +143,7 @@ public final class Inkling implements LanguageModel, ModelExecutor, AutoCloseabl
                 logger.info("Inkling vision tower loaded on {} ({} layers, up to {} tiles per image)",
                         visionTarget.describe(), va.layers(), va.maxTokens());
             }
-            if (SPECULATE) {
+            if (SPECULATE && resolved.loadDraft()) {
                 this.draft = InklingDraft.load(dir.toString(), model, draftDevice);
                 if (draft != null) {
                     model.tapIds = draft.taps();

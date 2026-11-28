@@ -39,11 +39,34 @@ import smile.deep.tensor.Device;
  * three or more GPUs; DSpark on rank 1 and vision on rank 0 with two), so neither starves rank 0's KV cache
  * and CUDA graph budget. A component pinned explicitly is never moved; the other avoids its rank.
  *
- * @param vision resolved vision tower placement.
- * @param dspark resolved DSpark/draft placement.
+ * @param vision    resolved vision tower placement.
+ * @param dspark    resolved DSpark/draft placement.
+ * @param loadDraft whether the model should load its DSpark/draft head at all: {@code false} when speculative
+ *                  decoding is turned off ({@code smile.chat.speculative=false}), so the draft's weights (several GB
+ *                  on its host GPU) are not loaded for nothing.
  * @author Haifeng Li
  */
-public record AuxDevicePlacement(Target vision, Target dspark) {
+public record AuxDevicePlacement(Target vision, Target dspark, boolean loadDraft) {
+
+    /**
+     * Placement that loads the draft head.
+     *
+     * @param vision resolved vision tower placement.
+     * @param dspark resolved DSpark/draft placement.
+     */
+    public AuxDevicePlacement(Target vision, Target dspark) {
+        this(vision, dspark, true);
+    }
+
+    /**
+     * Returns this placement with the draft head loaded or not.
+     *
+     * @param loadDraft whether the model should load its draft head.
+     * @return the placement.
+     */
+    public AuxDevicePlacement withDraft(boolean loadDraft) {
+        return loadDraft == this.loadDraft ? this : new AuxDevicePlacement(vision, dspark, loadDraft);
+    }
 
     /** System property for explicit vision tower CUDA device index. */
     public static final String VISION_DEVICE_PROPERTY = "smile.chat.vision.device";
