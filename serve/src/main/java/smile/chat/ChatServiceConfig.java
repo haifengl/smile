@@ -140,8 +140,9 @@ public interface ChatServiceConfig {
      * GLM-5.3, and Inkling-2; ignored with an info log when a checkpoint has
      * no vision encoder). May be one of {@link #devices()} or an external GPU
      * outside the TP group. When unset on multi-GPU setups, the vision tower
-     * is auto-balanced away from rank 0 (typically rank 1) so vision and DSpark
-     * do not compete for the same GPU's KV headroom.
+     * is auto-balanced away from rank 0 and from the DSpark draft (rank 2 with three or
+     * more GPUs, rank 0 with two) so vision and DSpark do not compete for the same GPU's
+     * KV headroom.
      *
      * <p>Property: {@code smile.chat.vision.device} (env {@code SMILE_CHAT_VISION_DEVICE}).
      */
@@ -152,8 +153,10 @@ public interface ChatServiceConfig {
      * Optional CUDA device index for the DSpark/speculative draft head (supported
      * by MiniMax, DeepSeek-V4.1, and Inkling-2; GLM-5.3's MTP layer is TP/EP-sharded
      * across {@link #devices()}). May be one of {@link #devices()} or an external GPU
-     * outside the TP group. When unset on multi-GPU setups, auto-balanced against
-     * {@link #visionDevice()} (typically rank 0).
+     * outside the TP group. When unset on multi-GPU setups, auto-balanced away from
+     * rank 0 and from {@link #visionDevice()} (typically rank 1); DeepSeek-V4.1 instead
+     * shards the draft's experts over all ranks unless this is set. When pinned, the
+     * whole draft is hosted on that device.
      *
      * <p>Property: {@code smile.chat.dspark.device} (env {@code SMILE_CHAT_DSPARK_DEVICE}).
      */

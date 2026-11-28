@@ -371,7 +371,14 @@ model's hidden states; the target verifies them in one CUDA-graph pass and keeps
 of its own, so the output distribution is unchanged (greedy output can differ from plain decoding only at bf16 near-ties, and
 two runs of the same prompt differ in the same way: the reductions are not deterministic). Sampled requests (temperature,
 top-p) use speculative sampling against the draft. Speculation is on by default when the checkpoint has the `mtp.*` tensors
-(`smile.chat.speculative=false` or `SMILE_DS_DRAFT=0` turns it off; `SMILE_DS_DRAFT=0` also skips loading the head).
+(`smile.chat.speculative=false` or `SMILE_DS_DRAFT=0` turns it off; either also skips loading the head, which would otherwise cost about 9 GB on its GPU).
+
+The draft's routed experts are 91 % of its weights (6.7 of 7.4 GiB in DeepSeek-V4.1-Flash-1017), so by default they are sharded over the GPUs like the main model's:
+every rank holds its share of the experts plus the small replicated attention and Markov head (about 1.5 GB per GPU instead of 9 GB on one), and the ranks run the draft
+pass together, with the experts' outputs all-reduced. All eight GPUs then carry the same load (71.8 GB each after a benchmark on 8x A100 80 GB, against 78.4 GB on the
+GPU that hosted a whole draft). The all-reduces cost speed: 81 tok/s decode for one request against 90 tok/s with the whole draft on one GPU and 40 tok/s without
+speculation (four prompts, batch 1, one run each). To trade the memory for that speed, pin the draft to one GPU with `smile.chat.dspark.device=<id>` (a rank of
+`smile.chat.devices` or an external GPU outside them); it is then hosted whole on that device.
 
 Setup: 8x A100 80 GB, `smile.chat.max-batch-size=32`, `max-seq-len=8192`, default sampling, short prompts ("Explain X briefly."),
 128 new tokens per request, all requests started together, through the HTTP API (non-streaming; prefill, request handling and
@@ -550,10 +557,13 @@ The implementation and the knobs are in [deep/LLM.md](../deep/LLM.md#inkling-2-m
 NVFP4 experts in layers 0-39 and MXFP8 in 40-47, 394 GB; text and images, 1M-token context) runs sharded over **8 x A100-80GB** (about 60 GB per GPU after loading;
 NVLink recommended): attention by head, experts by block, everything else replicated, one thread per GPU. Set `smile.chat.devices=0,1,2,3,4,5,6,7` (env
 `SMILE_CHAT_DEVICES`) and `smile.chat.model=thinkingmachines/Inkling-2-Small` or a local directory; several devices select the sharded model, one device is
-refused for Small. The GPU image needs NCCL (it has it) and peer access between the GPUs; loading takes about 2 minutes from the page cache. Useful settings:
+refused for Small. The GPU image needs NCCL (it has it) and peer access between the GPUs; loading takes about 2 minutes from the page cache (119 s measured; 3.3 minutes for the first, cold load). Useful settings:
 `smile.chat.max-seq-len` (up to 1,048,576; global-layer KV costs 4 KiB per token per GPU), `smile.chat.max-batch-size` (8: decode, verify and draft CUDA graphs are
-captured for up to 8 requests at load). The draft model (`mtp.safetensors`, 3.4 GB per GPU: it is replicated, it needs no communication), the vision tower
-(0.6 GB per GPU) and prefix reuse are on by default.
+captured for up to 8 requests at load). The draft model (`mtp.safetensors`, 3.4 GB) and the vision tower (about 0.6 GB) are on by default and each lives on **one**
+GPU, not on every GPU: the draft on rank 1 and the vision tower on rank 2, which keeps them off rank 0 (`smile.chat.dspark.device` and `smile.chat.vision.device` move
+them, see section 4). `smile.chat.speculative=false` does not load the draft: 3.4 GB less on its GPU, and 0.7 GB less on every GPU because the verify graphs are not
+captured. Prefix reuse is on by default. With a 32k context and a batch of 4 the GPUs hold 57.2 GB (59.9 GB on the draft's GPU, 57.7 GB on the vision tower's) and at
+least 21 GB are free after the CUDA graphs are captured.
 
 | Greedy, 8 x A100-80GB, HTTP | 1 request | 2 | 4 | 8 |
 |---|---|---|---|---|
@@ -806,6 +816,9 @@ the corresponding profiles.
 | `smile.chat.model-loader-threads` | `0` (auto) | Concurrent model download and shard loading threads. Peak host RAM ≈ `threads × shard size`. `0` = `min(8, CPUs)`, capped by number of files. Use `1`–`2` on RAM-tight desktops |
 | `smile.chat.devices` | `0` | CUDA device index, or comma-separated TP list (`0,7`). `%dev` default: `0`. **MiniMax-M3.x:** the list is the expert-parallel device set (routed experts are sharded across it) |
 | `smile.chat.tensor-parallel-size` | `1` | TP world size; with a single `devices` entry expands to consecutive GPUs |
+| `smile.chat.speculative` | `true` | Speculative decoding with the checkpoint's draft head (Qwen/GLM MTP, DSpark of DeepSeek, MiniMax and Inkling). `false` turns it off **and the draft head is not loaded**, which frees its memory (DeepSeek-V4.1-Flash: about 9 GB; MiniMax: about 3 GB). GLM's MTP head is also opt-in (`-Dsmile.glm.speculative=true`) |
+| `smile.chat.dspark.device` | _(auto)_ | CUDA device for the DSpark draft head (env `SMILE_CHAT_DSPARK_DEVICE`): a rank of `devices`, or an external GPU outside them. Unset on a multi-GPU group, the draft stays off rank 0 and apart from the vision tower: rank 1 (with the vision tower on rank 2, or on rank 0 with two GPUs). **DeepSeek** shards the draft's experts over all ranks instead (see 2.1) unless this is set. Pinned, the whole draft lives on that device. Not used by GLM (its MTP layer is sharded over `devices`) |
+| `smile.chat.vision.device` | _(auto)_ | CUDA device for the vision tower (env `SMILE_CHAT_VISION_DEVICE`) of MiniMax, GLM and Inkling; same rules as `smile.chat.dspark.device`. Ignored, with an info log, for checkpoints without a vision encoder (DeepSeek-V4.1) |
 | `smile.chat.pipeline-parallel-size` | `1` | Must stay `1` until multi-node PP |
 | `smile.chat.kv-cache.dtype` | `auto` | KV-cache element dtype (`auto`, `bfloat16`, `float16`, `float32`, `fp8_e4m3`, `fp8_e5m2`, …). When `auto` or unset, uses `torch_dtype` from the model `config.json`. Set `fp8_e4m3` for ~2× KV capacity (longer context); attention dequants to BF16/FP16. Independent of weight quant. |
 | `smile.chat.quantization` | `auto` | Weight GEMM: `auto` / `dense` / `fp8` / `marlin_fp8` / `nvfp4` / `marlin`. **MiniMax-M3.x (MXFP8):** `auto` = native block-FP8 GEMM on Hopper+ (after a self-check) else Marlin; `marlin`, `fp8` (Hopper+) force a path, `dense` dequantizes to bf16 while loading; `nvfp4` is rejected. `auto` selects FP8/NVFP4 on Hopper/Blackwell for native checkpoints, Marlin on Ampere/Ada for GPTQ/AWQ. GPTQ/AWQ on Hopper+ fails fast (no silent Marlin). **Qwen hybrid:** native FP8 (e.g. Qwen3.8-FP8) on H100+ (`sm_90+`) uses block-128 `weight_scale_inv` via LibTorch `_scaled_mm_v2` (`Fp8BlockLinear`); rebuild `libsmile_torch` after pulling. Vision tower and `lm_head` stay BF16. **On Ampere/Ada (A100) block-FP8 Qwen checkpoints run through `marlin_fp8`** (selected by `auto`): the FP8 weights stay resident and a weight-only Marlin kernel multiplies them with bf16 activations; Qwen3.8-27B-FP8 (~29 GB of weights) loads on one 40 GB A100 with `smile.chat.mem-fraction-static=0.93` and `smile.chat.speculative=false` (about 22 tok/s; MTP speculation with `smile.chat.speculative-max-concurrency=1`, `max-batch-size=2` and `mem-fraction-static=0.95` reaches ~49 tok/s). Per-tensor-scale FP8 on Ampere is not supported. GPTQ/AWQ/Marlin INT4 for Qwen remain unsupported. Marlin AWQ/GPTQ install batch-reads each safetensors shard once and packs linears in parallel (direct int4→Marlin, no FP16 round-trip); expect on the order of tens of seconds for 8B AWQ on A100 rather than multi-minute phase-1 loads. GPTQ act-order (`g_idx`) is rejected. |
