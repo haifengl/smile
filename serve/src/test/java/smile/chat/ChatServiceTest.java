@@ -264,12 +264,13 @@ public class ChatServiceTest {
 
     @Test
     public void testGivenAuxDeviceOverridesWhenResolvedThroughChatServiceThenAppliesExplicitAndAutoBalance() {
-        // Given — 2-GPU TP group with no overrides: auto-balances DSpark on rank 0, vision on rank 1
+        // Given — 2-GPU TP group with no overrides: auto-balances DSpark on rank 1, vision on rank 0 (both off rank 0
+        // when the group has more GPUs)
         byte[] tp2 = {0, 1};
         ChatServiceConfig defaultCfg = DynamicChatConfig.overlay(chatServiceConfig, "test-model", null);
         var auto = ChatService.auxDevicePlacement(defaultCfg, tp2);
-        assertEquals(0, auto.dspark().device().index());
-        assertEquals(1, auto.vision().device().index());
+        assertEquals(1, auto.dspark().device().index());
+        assertEquals(0, auto.vision().device().index());
         assertFalse(auto.vision().explicit());
         assertFalse(auto.dspark().explicit());
 

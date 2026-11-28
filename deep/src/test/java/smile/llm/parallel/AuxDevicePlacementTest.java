@@ -63,16 +63,94 @@ public class AuxDevicePlacementTest {
         AuxDevicePlacement p = AuxDevicePlacement.resolve(
                 devices, Optional.empty(), Optional.empty(), lookup(Map.of()), lookup(Map.of()));
 
-        // Then — DSpark on rank 0 (GPU 4), vision auto-balanced onto rank 1 (GPU 5)
-        assertEquals(4, p.dspark().device().index());
-        assertEquals(0, p.dspark().tpRank());
+        // Then — both kept off rank 0: DSpark on rank 1 (GPU 5), vision on rank 2 (GPU 6)
+        assertEquals(5, p.dspark().device().index());
+        assertEquals(1, p.dspark().tpRank());
         assertTrue(p.dspark().isInGroup());
         assertFalse(p.dspark().explicit());
 
-        assertEquals(5, p.vision().device().index());
-        assertEquals(1, p.vision().tpRank());
+        assertEquals(6, p.vision().device().index());
+        assertEquals(2, p.vision().tpRank());
         assertTrue(p.vision().isInGroup());
         assertFalse(p.vision().explicit());
+    }
+
+    @Test
+    public void testGivenTwoGpusUnsetWhenResolvedThenDsparkOnRank1AndVisionFallsBackToRank0() {
+        AuxDevicePlacement p = AuxDevicePlacement.resolve(
+                new byte[]{0, 1}, Optional.empty(), Optional.empty(), lookup(Map.of()), lookup(Map.of()));
+
+        assertEquals(1, p.dspark().tpRank());
+        assertEquals(0, p.vision().tpRank());
+    }
+
+    @Test
+    public void testGivenEightGpusUnsetWhenResolvedThenRank0HostsNeitherComponent() {
+        AuxDevicePlacement p = AuxDevicePlacement.resolve(
+                new byte[]{0, 1, 2, 3, 4, 5, 6, 7}, Optional.empty(), Optional.empty(), lookup(Map.of()), lookup(Map.of()));
+
+        assertEquals(1, p.dspark().tpRank());
+        assertEquals(2, p.vision().tpRank());
+    }
+
+    @Test
+    public void testGivenExplicitVisionOnRank1WhenDsparkUnsetThenDsparkAvoidsIt() {
+        AuxDevicePlacement p = AuxDevicePlacement.resolve(
+                new byte[]{0, 1, 2, 3}, Optional.of(1), Optional.empty(), lookup(Map.of()), lookup(Map.of()));
+
+        assertEquals(1, p.vision().tpRank());
+        assertTrue(p.vision().explicit());
+        assertEquals(2, p.dspark().tpRank());
+        assertFalse(p.dspark().explicit());
+    }
+
+    @Test
+    public void testGivenExplicitDsparkOnRank2WhenVisionUnsetThenVisionTakesRank1() {
+        AuxDevicePlacement p = AuxDevicePlacement.resolve(
+                new byte[]{0, 1, 2, 3}, Optional.empty(), Optional.of(2), lookup(Map.of()), lookup(Map.of()));
+
+        assertEquals(2, p.dspark().tpRank());
+        assertEquals(1, p.vision().tpRank());
+    }
+
+    @Test
+    public void testGivenExplicitDsparkOnRank0WhenVisionUnsetThenVisionTakesRank1() {
+        AuxDevicePlacement p = AuxDevicePlacement.resolve(
+                new byte[]{0, 1, 2, 3}, Optional.empty(), Optional.of(0), lookup(Map.of()), lookup(Map.of()));
+
+        assertEquals(0, p.dspark().tpRank());
+        assertTrue(p.dspark().explicit());
+        assertEquals(1, p.vision().tpRank());
+    }
+
+    @Test
+    public void testGivenExternalDsparkWhenVisionUnsetThenVisionTakesRank1() {
+        // an external GPU holds no rank of the group, so it does not displace the vision tower from rank 1
+        AuxDevicePlacement p = AuxDevicePlacement.resolve(
+                new byte[]{0, 1, 2, 3}, Optional.empty(), Optional.of(8), lookup(Map.of()), lookup(Map.of()));
+
+        assertTrue(p.dspark().isExternal());
+        assertEquals(1, p.vision().tpRank());
+    }
+
+    @Test
+    public void testGivenExternalVisionWhenDsparkUnsetThenDsparkTakesRank1() {
+        AuxDevicePlacement p = AuxDevicePlacement.resolve(
+                new byte[]{0, 1, 2, 3}, Optional.of(8), Optional.empty(), lookup(Map.of()), lookup(Map.of()));
+
+        assertTrue(p.vision().isExternal());
+        assertEquals(1, p.dspark().tpRank());
+    }
+
+    @Test
+    public void testGivenAutoRankThenItSkipsRank0AndTheAvoidedRank() {
+        assertEquals(0, AuxDevicePlacement.autoRank(1, -1));
+        assertEquals(0, AuxDevicePlacement.autoRank(1, 0));
+        assertEquals(1, AuxDevicePlacement.autoRank(2, -1));
+        assertEquals(0, AuxDevicePlacement.autoRank(2, 1));
+        assertEquals(1, AuxDevicePlacement.autoRank(8, 0));
+        assertEquals(2, AuxDevicePlacement.autoRank(8, 1));
+        assertEquals(1, AuxDevicePlacement.autoRank(8, 2));
     }
 
     @Test

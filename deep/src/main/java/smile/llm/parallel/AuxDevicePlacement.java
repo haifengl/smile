@@ -34,9 +34,10 @@ import smile.deep.tensor.Device;
  *
  * <p>Precedence is: explicit caller override &gt; JVM system property &gt; environment variable &gt;
  * automatic multi-GPU balancing. When unset on a multi-GPU setup ({@code tpDevices.length >= 2}),
- * auto-balancing spreads the two auxiliary components across distinct ranks (DSpark on rank 0,
- * vision on rank 1, or avoiding whichever rank the other component was explicitly pinned to) so
- * both do not pile onto rank 0 and starve its KV cache budget.
+ * auto-balancing keeps the two auxiliary components off rank 0 and apart from each other: each goes to the
+ * first rank from 1 upward that the other component does not use (DSpark on rank 1 and vision on rank 2 with
+ * three or more GPUs; DSpark on rank 1 and vision on rank 0 with two), so neither starves rank 0's KV cache
+ * and CUDA graph budget. A component pinned explicitly is never moved; the other avoids its rank.
  *
  * @param vision resolved vision tower placement.
  * @param dspark resolved DSpark/draft placement.
@@ -163,7 +164,7 @@ public record AuxDevicePlacement(Target vision, Target dspark) {
             byte id = explicitDspark.get();
             dspark = new Target(Device.CUDA(id), explicitDsparkRank, true);
         } else {
-            int autoRank = (tpDevices.length >= 2 && explicitVisionRank == 0) ? 1 : 0;
+            int autoRank = autoRank(tpDevices.length, explicitVisionRank);
             dspark = new Target(Device.CUDA(tpDevices[autoRank]), autoRank, false);
         }
 
@@ -172,12 +173,7 @@ public record AuxDevicePlacement(Target vision, Target dspark) {
             byte id = explicitVision.get();
             vision = new Target(Device.CUDA(id), explicitVisionRank, true);
         } else {
-            int autoRank;
-            if (tpDevices.length == 1) {
-                autoRank = 0;
-            } else {
-                autoRank = dspark.tpRank() == 1 ? 0 : 1;
-            }
+            int autoRank = autoRank(tpDevices.length, dspark.tpRank());
             vision = new Target(Device.CUDA(tpDevices[autoRank]), autoRank, false);
         }
 
@@ -237,6 +233,23 @@ public record AuxDevicePlacement(Target vision, Target dspark) {
                     source + " must be in [0, " + Byte.MAX_VALUE + "], got: " + id);
         }
         return (byte) id;
+    }
+
+    /**
+     * The rank an unpinned auxiliary component goes to: the first rank from 1 upward that is not {@code avoid}
+     * (the rank the other component uses), keeping rank 0 free; rank 0 only when no other rank is available.
+     *
+     * @param ranks the size of the tensor-parallel group (at least 1).
+     * @param avoid a rank to skip, or {@code -1} for none.
+     * @return the chosen rank.
+     */
+    static int autoRank(int ranks, int avoid) {
+        for (int r = 1; r < ranks; r++) {
+            if (r != avoid) {
+                return r;
+            }
+        }
+        return 0;
     }
 
     private static int findRank(byte[] tpDevices, byte deviceId) {
