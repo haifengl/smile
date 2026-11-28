@@ -45,6 +45,11 @@ export default function ChatNavSidebar({
   } = useAuth()
   const { pinned, recent, loading, search, setSearch, refresh } = useConversations(loggedIn)
   const [showSettings, setShowSettings] = useState(false)
+  const [avatarError, setAvatarError] = useState(false)
+
+  useEffect(() => {
+    setAvatarError(false)
+  }, [user?.avatar_url])
 
   useEffect(() => {
     if (!loggedIn || sidebarRefreshKey === 0) return
@@ -193,8 +198,14 @@ export default function ChatNavSidebar({
                       aria-label="Account settings"
                       title="Account settings"
                     >
-                      {user?.avatar_url ? (
-                        <img src={user.avatar_url} alt="" className="chat-nav__avatar" />
+                      {user?.avatar_url && !avatarError ? (
+                        <img
+                          src={user.avatar_url}
+                          alt=""
+                          className="chat-nav__avatar"
+                          referrerPolicy="no-referrer"
+                          onError={() => setAvatarError(true)}
+                        />
                       ) : (
                         <span className="chat-nav__avatar chat-nav__avatar--placeholder">
                           {(user?.display_name || '?')[0]}

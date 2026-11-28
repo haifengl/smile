@@ -36,6 +36,8 @@ export default function IncomingMessage({
     useEffect(() => {
         if (user?.avatar && user.avatar.trim().length > 0) {
             setAvatar(user.avatar)
+        } else {
+            setAvatar(ProfileIcon)
         }
     }, [user])
 
@@ -45,6 +47,7 @@ export default function IncomingMessage({
                 <div className="incoming-header-container">
                     <div className="picture-container">
                         <img src={avatar} className="profile-picture"
+                            referrerPolicy="no-referrer"
                             onError={() => setAvatar(ProfileIcon)}
                         />
                     </div>
