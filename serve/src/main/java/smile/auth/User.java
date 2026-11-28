@@ -10,9 +10,8 @@ package smile.auth;
 
 import java.time.Instant;
 import jakarta.persistence.Column;
+import jakarta.persistence.Convert;
 import jakarta.persistence.Entity;
-import jakarta.persistence.EnumType;
-import jakarta.persistence.Enumerated;
 import jakarta.persistence.GeneratedValue;
 import jakarta.persistence.GenerationType;
 import jakarta.persistence.Id;
@@ -23,7 +22,7 @@ import org.hibernate.annotations.CreationTimestamp;
 import org.hibernate.annotations.UpdateTimestamp;
 
 /**
- * Application user account (local {@code me} or Google OAuth).
+ * Application user account (local {@code me}, Google/Microsoft OAuth, or OIDC).
  */
 @Entity
 @Table(name = "app_user", uniqueConstraints = @UniqueConstraint(columnNames = "external_id"))
@@ -47,7 +46,7 @@ public class User extends PanacheEntityBase {
     @Column(name = "personal_instructions", columnDefinition = "TEXT")
     public String personalInstructions;
 
-    @Enumerated(EnumType.STRING)
+    @Convert(converter = AuthProviderKindConverter.class)
     @Column(name = "auth_provider", nullable = false, length = 16)
     public AuthProviderKind authProvider;
 

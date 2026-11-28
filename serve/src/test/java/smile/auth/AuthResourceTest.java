@@ -8,17 +8,29 @@
  */
 package smile.auth;
 
+import java.sql.Connection;
+import java.sql.ResultSet;
+import java.sql.Statement;
+import javax.sql.DataSource;
 import io.quarkus.test.junit.QuarkusTest;
+import jakarta.inject.Inject;
 import org.junit.jupiter.api.Test;
 
 import static io.restassured.RestAssured.given;
 import static org.hamcrest.Matchers.*;
+import static org.junit.jupiter.api.Assertions.*;
 
 /**
  * Auth API tests (local {@code me} auto-login via {@code Host: localhost}).
  */
 @QuarkusTest
 public class AuthResourceTest {
+
+    @Inject
+    UserService userService;
+
+    @Inject
+    DataSource dataSource;
 
     @Test
     public void testGivenLocalHostWhenMeThenLoggedInAsMe() {
@@ -85,5 +97,32 @@ public class AuthResourceTest {
             .when().get("/api/v1/auth/callback/microsoft")
             .then()
                 .statusCode(anyOf(is(400), is(503)));
+    }
+
+    @Test
+    public void testGivenMicrosoftAndOidcUsersWhenUpsertedThenPersistedInVarcharColumn() throws Exception {
+        // Given / When
+        User ms = userService.upsertMicrosoftUser("ms:test-sub-1", "bob@outlook.com", "Bob", null);
+        User oidc = userService.upsertOidcUser("oidc:issuer:carol", "carol@corp.example", "Carol", null);
+
+        // Then — persisted cleanly with expected provider enum values
+        assertNotNull(ms.id);
+        assertEquals(AuthProviderKind.MICROSOFT, userService.findById(ms.id).authProvider);
+        assertNotNull(oidc.id);
+        assertEquals(AuthProviderKind.OIDC, userService.findById(oidc.id).authProvider);
+
+        // And — Hibernate schema uses plain VARCHAR (not H2 ENUM) so future providers never fail upgrades
+        try (Connection conn = dataSource.getConnection();
+             Statement stmt = conn.createStatement();
+             ResultSet rs = stmt.executeQuery("""
+                     SELECT DATA_TYPE
+                     FROM INFORMATION_SCHEMA.COLUMNS
+                     WHERE TABLE_SCHEMA = SCHEMA()
+                       AND UPPER(TABLE_NAME) = 'APP_USER'
+                       AND UPPER(COLUMN_NAME) = 'AUTH_PROVIDER'
+                     """)) {
+            assertTrue(rs.next());
+            assertEquals("CHARACTER VARYING", rs.getString(1));
+        }
     }
 }
