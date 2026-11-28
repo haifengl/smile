@@ -428,7 +428,8 @@ GLM-5.3-Flash (a 321B FP8 checkpoint: hybrid Kimi-Delta-Attention (KDA) and spar
 JVM, one thread per GPU: attention and dense weights are tensor-parallel, the routed experts are split over the GPUs (TP8 + EP8) and
 run as weight-only FP8 with the Marlin MoE kernel (no FP8 tensor cores needed). Decode, the speculative verify window and the MTP
 draft are CUDA graphs. Loading takes about 55 s and leaves about 37.7 GB free on each GPU for the KV caches and snapshots.
-The model is served as `GLM-5.3-Flash` (`smile.chat.model=zai-org/GLM-5.3-Flash` or a local directory).
+The model is served under the id it was loaded with: `zai-org/GLM-5.3-Flash` for `smile.chat.model=zai-org/GLM-5.3-Flash` (downloaded on first start, 62 shards,
+285 GiB), or the directory name for a local checkout (`smile.chat.served-model-name` overrides it).
 
 Decode, through the HTTP API (8x A100 80 GB, `smile.chat.max-batch-size=32`, temperature 0.6, 256-token essays, all requests
 started together, warm graphs; aggregate tok/s with prefill and request handling included):
