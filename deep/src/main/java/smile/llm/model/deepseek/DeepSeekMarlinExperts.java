@@ -17,7 +17,6 @@
 package smile.llm.model.deepseek;
 
 import java.util.ArrayList;
-import java.util.Arrays;
 import java.util.List;
 import smile.deep.tensor.Device;
 import smile.deep.tensor.ScalarType;
@@ -71,30 +70,44 @@ final class DeepSeekMarlinExperts implements AutoCloseable {
         this.experts = experts;
         this.topk = topk;
         this.limit = limit;
-        // the DSpark (mtp.*) experts have smaller scales than the backbone's: one more bit of shift keeps them normal in E4M3
-        final int shift = prefix.startsWith("mtp.") ? 6 : 5;
+        // The shift of each expert's matrices is chosen from their scales (DeepSeekMxfp4.shiftFor), keeping this one
+        // when it fits. The DSpark (mtp.*) experts have smaller scales than the backbone's, so they prefer one more bit.
+        final int preferred = prefix.startsWith("mtp.") ? 6 : 5;
         final int chunk = 32;   // bounds the repack scratch space to a few GB
         Tensor[] out = new Tensor[6];
         for (int from = 0; from < local; from += chunk) {
             int n = Math.min(chunk, local - from);
             List<Tensor> gu = new ArrayList<>(), gus = new ArrayList<>(), dn = new ArrayList<>(), dns = new ArrayList<>();
+            float[] global13 = new float[n], global2 = new float[n];
             for (int e = first + from; e < first + from + n; e++) {
                 String p = prefix + ".experts." + e;
                 gu.add(Aten.one("aten::cat", new Tensor[]{u8(ck.get(p + ".w1.weight")), u8(ck.get(p + ".w3.weight"))}, 0L));
-                gus.add(Aten.one("aten::cat", new Tensor[]{DeepSeekMxfp4.toNvfp4(ck.get(p + ".w1.scale"), shift),
-                        DeepSeekMxfp4.toNvfp4(ck.get(p + ".w3.scale"), shift)}, 0L));
+                Tensor s1 = ck.get(p + ".w1.scale"), s3 = ck.get(p + ".w3.scale"), s2 = ck.get(p + ".w2.scale");
+                long[] r1 = DeepSeekMxfp4.exponentRange(s1), r3 = DeepSeekMxfp4.exponentRange(s3);
+                long[] r2 = DeepSeekMxfp4.exponentRange(s2);
+                int shift13, shift2;
+                try {
+                    // w1 and w3 are stacked in one matrix and share one global scale
+                    shift13 = DeepSeekMxfp4.shiftFor(Math.min(r1[0], r3[0]), Math.max(r1[1], r3[1]), preferred);
+                    shift2 = DeepSeekMxfp4.shiftFor(r2[0], r2[1], preferred);
+                } catch (IllegalArgumentException ex) {
+                    throw new IllegalArgumentException(p + ": " + ex.getMessage(), ex);
+                }
+                gus.add(Aten.one("aten::cat", new Tensor[]{DeepSeekMxfp4.toNvfp4(s1, shift13),
+                        DeepSeekMxfp4.toNvfp4(s3, shift13)}, 0L));
                 dn.add(u8(ck.get(p + ".w2.weight")));
-                dns.add(DeepSeekMxfp4.toNvfp4(ck.get(p + ".w2.scale"), shift));
+                dns.add(DeepSeekMxfp4.toNvfp4(s2, shift2));
+                global13[e - first - from] = DeepSeekMxfp4.global(shift13);
+                global2[e - first - from] = DeepSeekMxfp4.global(shift2);
             }
             Tensor g13w = Aten.one("aten::stack", gu.toArray(Tensor[]::new), 0L).to(device);
             Tensor g13s = Aten.one("aten::stack", gus.toArray(Tensor[]::new), 0L).to(device);
             Tensor g2w = Aten.one("aten::stack", dn.toArray(Tensor[]::new), 0L).to(device);
             Tensor g2s = Aten.one("aten::stack", dns.toArray(Tensor[]::new), 0L).to(device);
-            float[] global = new float[n];
-            Arrays.fill(global, DeepSeekMxfp4.global(shift));
-            Tensor g = Tensor.of(global, n).to(device);
-            Tensor[] a13 = Native.marlinNvfp4RepackScalesStack(g13s, g);
-            Tensor[] a2 = Native.marlinNvfp4RepackScalesStack(g2s, g);
+            Tensor g13 = Tensor.of(global13, n).to(device);
+            Tensor g2 = Tensor.of(global2, n).to(device);
+            Tensor[] a13 = Native.marlinNvfp4RepackScalesStack(g13s, g13);
+            Tensor[] a2 = Native.marlinNvfp4RepackScalesStack(g2s, g2);
             Tensor[] piece = {Native.marlinNvfp4RepackWeightStack(g13w), a13[0], a13[1],
                     Native.marlinNvfp4RepackWeightStack(g2w), a2[0], a2[1]};
             if (from == 0) {
@@ -111,7 +124,7 @@ final class DeepSeekMarlinExperts implements AutoCloseable {
                 Dsv.assign(Aten.one("aten::slice.Tensor", out[i], 0L, (long) from, (long) from + n), piece[i]);
                 piece[i].close();
             }
-            for (Tensor t : new Tensor[]{g13w, g13s, g2w, g2s, g}) {
+            for (Tensor t : new Tensor[]{g13w, g13s, g2w, g2s, g13, g2}) {
                 t.close();
             }
             for (var l : List.of(gu, gus, dn, dns)) {

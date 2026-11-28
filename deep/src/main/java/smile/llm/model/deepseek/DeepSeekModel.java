@@ -96,7 +96,16 @@ public final class DeepSeekModel implements AutoCloseable {
             blocks.add(new DeepSeekBlock(args, ck, i, args.engramSlot(i) >= 0 ? engramRows.apply(i) : null));
         }
         if (loadDraft && !"0".equals(System.getenv("SMILE_DS_DRAFT")) && DeepSeekDraft.available(args, ck)) {
-            this.draft = new DeepSeekDraft(args, ck);
+            // The draft runs on this rank alone (DeepSeek.onDraftWorker), so its experts must all be local and must not
+            // join the group's expert-parallel all-reduce, which the other ranks never enter (the draft would hang in
+            // ncclAllReduce on its first round). An external draft host clears the context the same way.
+            Dsv.Ep ep = Dsv.ep();
+            Dsv.setEp(null);
+            try {
+                this.draft = new DeepSeekDraft(args, ck);
+            } finally {
+                Dsv.setEp(ep);
+            }
         }
         this.captureTaps = this.draft != null || captureExternal;
     }
