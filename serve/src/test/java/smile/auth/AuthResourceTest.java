@@ -49,7 +49,7 @@ public class AuthResourceTest {
     @Test
     public void testGivenReverseProxiedHttpsHostWithoutWebClientWhenLoginThenServiceUnavailable() {
         given()
-            .header("Host", "s3.octo.equinix.com")
+            .header("Host", "example.com")
             .header("X-Forwarded-Proto", "https")
             .redirects().follow(false)
             .when().get("/api/v1/auth/login/google")
@@ -57,7 +57,7 @@ public class AuthResourceTest {
                 .statusCode(503);
 
         given()
-            .header("Host", "s3.octo.equinix.com")
+            .header("Host", "example.com")
             .header("X-Forwarded-Proto", "https")
             .redirects().follow(false)
             .when().get("/api/v1/auth/login/microsoft")
