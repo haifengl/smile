@@ -21,3 +21,15 @@
 **/.gradle/
 **/.idea/
 **/.DS_Store
+
+# Untracked bulk that no Dockerfile needs (tens of GB on a developer machine): sbt/Gradle output, virtualenvs,
+# datasets, unpacked LibTorch (the images download their own) and the staged desktop distribution.
+/target/
+**/target/
+/build/
+/venv/
+/data/
+/.smile/
+/deep/libtorch/
+/deep/src/main/cpp/build/
+/studio/src/universal/

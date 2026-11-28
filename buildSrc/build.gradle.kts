@@ -9,8 +9,5 @@ repositories {
     gradlePluginPortal()
 }
 
-dependencies {
-    implementation("org.jetbrains.kotlin.jvm:org.jetbrains.kotlin.jvm.gradle.plugin:2.4.21")
-    implementation("org.jetbrains.dokka:dokka-gradle-plugin:2.3.0")
-}
-
+// The Kotlin and Dokka Gradle plugins are applied by the :kotlin module itself,
+// so builds that do not include it never resolve them.

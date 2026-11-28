@@ -81,7 +81,8 @@ RUN curl -fsSL --retry 5 --retry-delay 10 "https://nodejs.org/dist/v${NODE_VERSI
 WORKDIR /src
 COPY . /src
 RUN (cd serve/src/main/webui && npm install)
-RUN ./gradlew :serve:build -x test -Dquarkus.profile=${QUARKUS_PROFILE} ${GRADLE_ARGS}
+# -PserveOnly: serve needs only base, core and deep, so skip the desktop modules (kotlin, studio, ...) and their plugins.
+RUN ./gradlew :serve:build -x test -PserveOnly -Dquarkus.profile=${QUARKUS_PROFILE} ${GRADLE_ARGS}
 
 # -----------------------------------------------------------------------------
 # Stage 1: build libsmile_torch against CUDA LibTorch (needs Toolkit headers)

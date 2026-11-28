@@ -14,6 +14,19 @@ dependencies {
     testRuntimeOnly("org.slf4j:slf4j-simple:2.0.20")
 }
 
+// Transitive dependencies (Arrow, Avro, Quarkus, ...) pull Jackson 2.x artifacts at older patch levels.
+// Align them to the `fastxml` version of gradle/libs.versions.toml (jackson-annotations is
+// versioned 2.22 without a patch level, so it is left alone).
+configurations.configureEach {
+    resolutionStrategy.eachDependency {
+        if (requested.group.startsWith("com.fasterxml.jackson") && requested.name != "jackson-annotations"
+            && requested.name != "jackson-bom" && requested.version?.startsWith("2.22") == true) {
+            useVersion("2.22.3")
+            because("keep in sync with fastxml in libs.versions.toml")
+        }
+    }
+}
+
 // Apply a specific Java toolchain to ease working on different environments.
 java {
     toolchain {

@@ -1,3 +1,14 @@
+buildscript {
+    configurations.classpath {
+        resolutionStrategy.eachDependency {
+            // The Quarkus Gradle plugin pulls plexus-utils 4.0.2, which has vulnerabilities.
+            if (requested.group == "org.codehaus.plexus" && requested.name == "plexus-utils") {
+                useVersion("4.0.3")
+            }
+        }
+    }
+}
+
 plugins {
     id("buildlogic.java-common-conventions")
     id("io.quarkus")
