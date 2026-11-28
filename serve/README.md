@@ -376,9 +376,10 @@ top-p) use speculative sampling against the draft. Speculation is on by default 
 The draft's routed experts are 91 % of its weights (6.7 of 7.4 GiB in DeepSeek-V4.1-Flash-1017), so by default they are sharded over the GPUs like the main model's:
 every rank holds its share of the experts plus the small replicated attention and Markov head (about 1.5 GB per GPU instead of 9 GB on one), and the ranks run the draft
 pass together, with the experts' outputs all-reduced. All eight GPUs then carry the same load (71.8 GB each after a benchmark on 8x A100 80 GB, against 78.4 GB on the
-GPU that hosted a whole draft). The all-reduces cost speed: 81 tok/s decode for one request against 90 tok/s with the whole draft on one GPU and 40 tok/s without
-speculation (four prompts, batch 1, one run each). To trade the memory for that speed, pin the draft to one GPU with `smile.chat.dspark.device=<id>` (a rank of
-`smile.chat.devices` or an external GPU outside them); it is then hosted whole on that device.
+GPU that hosted a whole draft). The all-reduces cost a little speed: 88.8 tok/s decode for one request against 92.6 tok/s with the whole draft on one GPU (4 % slower;
+the mean of 12 prompts in two launches each, 87.8 and 89.7 against 93.2 and 91.9), and 40 tok/s without speculation (four prompts, one run). The gap sits in the
+prompts that speculate best (code 100 against 123 tok/s, math 102 against 111); the other ten agree within about 3 %. To trade the memory for that speed, pin the draft
+to one GPU with `smile.chat.dspark.device=<id>` (a rank of `smile.chat.devices` or an external GPU outside them); it is then hosted whole on that device.
 
 Setup: 8x A100 80 GB, `smile.chat.max-batch-size=32`, `max-seq-len=8192`, default sampling, short prompts ("Explain X briefly."),
 128 new tokens per request, all requests started together, through the HTTP API (non-streaming; prefill, request handling and
