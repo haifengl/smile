@@ -62,7 +62,7 @@ public final class DeepSeekModel implements AutoCloseable {
      */
     DeepSeekModel(DeepSeekModelArgs args, Path checkpoint, java.util.function.IntFunction<DeepSeekEngram.Rows> engramRows)
             throws IOException {
-        this(args, checkpoint, engramRows, true, false);
+        this(args, checkpoint, engramRows, true, false, false);
     }
 
     /**
@@ -74,10 +74,13 @@ public final class DeepSeekModel implements AutoCloseable {
      * @param engramRows       source of engram table rows by layer.
      * @param loadDraft        whether this replica should load the DSpark draft head.
      * @param captureExternal  whether this replica should capture target taps for an external draft GPU.
+     * @param localDraft       whether the draft runs on this replica alone: its experts are all local and it does not join
+     *                         the group's expert-parallel collectives. {@code false} shards the draft's experts across the
+     *                         group like the backbone's, which then requires every rank to run the draft in lockstep.
      * @throws IOException if the checkpoint cannot be read.
      */
     DeepSeekModel(DeepSeekModelArgs args, Path checkpoint, java.util.function.IntFunction<DeepSeekEngram.Rows> engramRows,
-                  boolean loadDraft, boolean captureExternal) throws IOException {
+                  boolean loadDraft, boolean captureExternal, boolean localDraft) throws IOException {
         this.args = args;
         this.ck = new DeepSeekCheckpoint(checkpoint);
         this.embed = ck.dev("embed.weight");
@@ -96,15 +99,20 @@ public final class DeepSeekModel implements AutoCloseable {
             blocks.add(new DeepSeekBlock(args, ck, i, args.engramSlot(i) >= 0 ? engramRows.apply(i) : null));
         }
         if (loadDraft && !"0".equals(System.getenv("SMILE_DS_DRAFT")) && DeepSeekDraft.available(args, ck)) {
-            // The draft runs on this rank alone (DeepSeek.onDraftWorker), so its experts must all be local and must not
-            // join the group's expert-parallel all-reduce, which the other ranks never enter (the draft would hang in
-            // ncclAllReduce on its first round). An external draft host clears the context the same way.
-            Dsv.Ep ep = Dsv.ep();
-            Dsv.setEp(null);
-            try {
+            if (localDraft) {
+                // The draft runs on this rank alone (DeepSeek.onDraftWorker), so its experts must all be local and must not
+                // join the group's expert-parallel all-reduce, which the other ranks never enter (the draft would hang in
+                // ncclAllReduce on its first round). An external draft host clears the context the same way.
+                Dsv.Ep ep = Dsv.ep();
+                Dsv.setEp(null);
+                try {
+                    this.draft = new DeepSeekDraft(args, ck);
+                } finally {
+                    Dsv.setEp(ep);
+                }
+            } else {
+                // sharded: every rank loads its share of the draft's experts and runs the draft pass in lockstep
                 this.draft = new DeepSeekDraft(args, ck);
-            } finally {
-                Dsv.setEp(ep);
             }
         }
         this.captureTaps = this.draft != null || captureExternal;

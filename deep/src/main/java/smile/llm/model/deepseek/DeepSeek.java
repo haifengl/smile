@@ -93,6 +93,12 @@ public final class DeepSeek implements LanguageModel, ModelExecutor, AutoCloseab
     private final boolean onCuda;
     /** TP rank hosting the DSpark draft ({@code >= 0} if in-group, {@code -1} if on an external GPU). */
     private final int draftRank;
+    /**
+     * Whether the draft's experts (91 % of its weights) are sharded across the group's ranks, which then all run the
+     * draft pass in lockstep, instead of one device holding the whole draft ({@link #draftRank} is then 0, the rank whose
+     * result is used).
+     */
+    private final boolean draftSharded;
     /** Index inside each request's {@code Session[]} holding the draft state ({@code draftRank}, or {@code workers.length} when external). */
     private final int draftSlot;
     /** Device hosting the DSpark draft (in-group or external). */
@@ -178,7 +184,11 @@ public final class DeepSeek implements LanguageModel, ModelExecutor, AutoCloseab
         }
         this.externalDraftWorker = extWorker;
         this.externalDraftModel = extModel;
-        this.draftRank = extModel != null ? -1 : (dsparkTarget.isInGroup() ? dsparkTarget.tpRank() : 0);
+        // With the group in use the draft is sharded like the backbone: pinning it (smile.chat.dspark.device) to a rank or to an
+        // external GPU hosts the whole draft on that one device instead.
+        final boolean shard = extModel == null && resolved.loadDraft() && ranks > 1 && !dsparkTarget.explicit();
+        this.draftSharded = shard;
+        this.draftRank = extModel != null ? -1 : (shard ? 0 : (dsparkTarget.isInGroup() ? dsparkTarget.tpRank() : 0));
         this.draftSlot = extModel != null ? ranks : this.draftRank;
         this.draftDevice = extModel != null ? dsparkTarget.device()
                 : (devices == null ? Device.CPU() : Device.CUDA(devices[this.draftRank]));
@@ -193,13 +203,14 @@ public final class DeepSeek implements LanguageModel, ModelExecutor, AutoCloseab
                 Dsv.setEp(group == null ? null : new Dsv.Ep(group, rank, ranks));
                 replicas[rank] = new DeepSeekModel(args, dir,
                         engramRows != null ? engramRows : l -> new DeepSeekEngram.FileRows(rowsSource, l),
-                        rank == loadDraftRank, captureExternalOnRank0 && rank == 0);
+                        shard || rank == loadDraftRank, captureExternalOnRank0 && rank == 0, !shard);
                 return null;
             }));
         }
         await(loading);
         if (hasDraft()) {
-            logger.info("DeepSeek DSpark draft loaded on {} (block {})", dsparkTarget.describe(), draftBlock());
+            logger.info("DeepSeek DSpark draft loaded on {} (block {})",
+                    draftSharded ? "all " + ranks + " TP ranks (experts sharded)" : dsparkTarget.describe(), draftBlock());
         }
         startEngramPrefetch();
     }
@@ -631,6 +642,9 @@ public final class DeepSeek implements LanguageModel, ModelExecutor, AutoCloseab
      */
     DeepSeekDraft.Result[] draft(int[] requestIds, int[] lastTokens) {
         int n = requestIds.length;
+        if (draftSharded) {
+            return draftSharded(requestIds, lastTokens);
+        }
         if (GRAPHS && !draftGraphsDisabled && draftDevice.isCUDA() && Native.dsGraphAvailable() && n <= MAX_GRAPH_BATCH) {
             DeepSeekDraft.Result[] r = draftGraphed(requestIds, lastTokens);
             if (r != null) {
@@ -1110,6 +1124,83 @@ public final class DeepSeek implements LanguageModel, ModelExecutor, AutoCloseab
     @Override
     public boolean speculationMayOvershoot() {
         return true;
+    }
+
+    /**
+     * The draft with its experts sharded across the group: every rank runs the same pass on its own copy of the draft state
+     * (the experts' outputs are all-reduced like the backbone's) and rank {@link #draftRank}'s tokens are used. The ranks'
+     * results agree, since the all-reduce gives each of them the same sums.
+     */
+    private DeepSeekDraft.Result[] draftSharded(int[] requestIds, int[] lastTokens) {
+        int n = requestIds.length;
+        if (GRAPHS && !draftGraphsDisabled && onCuda && Native.dsGraphAvailable() && n <= MAX_GRAPH_BATCH) {
+            DeepSeekDraft.Result[] r = draftGraphedSharded(requestIds, lastTokens);
+            if (r != null) {
+                return r;
+            }
+        }
+        return gatherAllRanks(rank -> {
+            DeepSeekModel.Session[] mine = new DeepSeekModel.Session[n];
+            for (int i = 0; i < n; i++) {
+                mine[i] = sessions.get(requestIds[i])[rank];
+            }
+            try (var guard = Tensor.noGradGuard()) {
+                return Dsv.scoped0(() -> replicas[rank].draftBatch(lastTokens, mine));
+            }
+        }).get(draftRank);
+    }
+
+    /** Captures (once) and replays the draft graph on every rank; {@code null} when a rank cannot capture it. */
+    private DeepSeekDraft.Result[] draftGraphedSharded(int[] requestIds, int[] lastTokens) {
+        int n = requestIds.length;
+        int slots = n <= 1 ? 1 : Integer.highestOneBit(n - 1) << 1;
+        boolean ready = true;
+        for (boolean ok : gatherAllRanks(rank -> prepareDraftGraph(rank, slots))) {
+            ready &= ok;
+        }
+        if (!ready) {
+            draftGraphsDisabled = true;
+            logger.warn("DeepSeek draft graph capture failed on a rank; drafting eagerly");
+            return null;
+        }
+        return gatherAllRanks(rank -> {
+            DeepSeekModel.Session[] mine = new DeepSeekModel.Session[n];
+            int[] startPos = new int[n];
+            for (int i = 0; i < n; i++) {
+                DeepSeekModel.Session sd = sessions.get(requestIds[i])[rank];
+                if (sd.draft == null || sd.lastTap == null) {
+                    throw new IllegalStateException("sequence has no draft state (prefill it first)");
+                }
+                startPos[i] = sd.draftPos;
+                mine[i] = sd;
+            }
+            try (var guard = Tensor.noGradGuard()) {
+                return Dsv.scoped0(() -> draftGraphs.get(rank * 1024 + slots).replay(lastTokens, startPos, mine, pads[rank]));
+            }
+        }).get(draftRank);
+    }
+
+    private boolean prepareDraftGraph(int rank, int slots) {
+        int key = rank * 1024 + slots;
+        if (draftGraphs.containsKey(key)) {
+            return true;
+        }
+        try {
+            DeepSeekModel dm = replicas[rank];
+            if (pads[rank] == null) {
+                pads[rank] = dm.newSession();
+            }
+            long t0 = System.nanoTime();
+            draftGraphs.put(key, DeepSeekDraftGraph.capture(dm, pads[rank], slots, 3 * args.dim(), Dsv.device().index()));
+            if (rank == draftRank) {
+                logger.info("Captured DeepSeek draft graph on {} ranks: {} slots in {} ms", workers.length, slots,
+                        (System.nanoTime() - t0) / 1_000_000L);
+            }
+            return true;
+        } catch (Throwable t) {
+            logger.warn("DeepSeek draft graph capture failed on {}: {}", Dsv.device(), t.toString());
+            return false;
+        }
     }
 
     /** Draft graphs by rank and slot count ({@code rank * 1024 + slots}). */
