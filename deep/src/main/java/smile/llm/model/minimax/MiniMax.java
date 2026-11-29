@@ -530,7 +530,13 @@ public class MiniMax implements LanguageModel, ModelExecutor, AutoCloseable {
         } else {
             embeddings = encodeMediaOnDevice(mm, vDev, vDtype);
         }
+        Tensor staged = null;
         try {
+            // Stage the embeddings through the host once. Letting every rank thread copy them from the vision GPU to its
+            // own GPU at the same moment hangs: one rank gets through and starts the embedding all-reduce, the others stay
+            // in the GPU-to-GPU copy, and the vision GPU stays at 100 % (seen on 8x A100 with the vision tower on any rank).
+            final Tensor host = embeddings == null ? null : embeddings.to(Device.CPU());
+            staged = host;
             int imageBefore = 0;
             int videoBefore = 0;
             for (int j = 0; j < from; j++) {
@@ -552,7 +558,7 @@ public class MiniMax implements LanguageModel, ModelExecutor, AutoCloseable {
                     Tensor.push(scope);
                     try {
                         Device device = models[r].device();
-                        Tensor mine = embeddings == null ? null : embeddings.to(device);
+                        Tensor mine = host == null ? null : host.to(device);
                         int img = imageStart;
                         int vid = videoStart;
                         Tensor last = null;
@@ -624,6 +630,9 @@ public class MiniMax implements LanguageModel, ModelExecutor, AutoCloseable {
             row.close();
             return owned;
         } finally {
+            if (staged != null) {
+                staged.close();
+            }
             if (embeddings != null) {
                 embeddings.close();
             }
