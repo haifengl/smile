@@ -2103,8 +2103,6 @@ public class MiniMax implements LanguageModel, ModelExecutor, AutoCloseable {
             File dsparkConfig = new File(dsparkDir, "config.json");
             if ("0".equals(System.getenv("SMILE_MINIMAX_DSPARK"))) {
                 logger.info("DSpark draft skipped: SMILE_MINIMAX_DSPARK=0");
-            } else if (!resolvedPlacement.loadDraft()) {
-                logger.info("DSpark draft skipped: speculative decoding is off");
             } else if (!dsparkConfig.exists()) {
                 logger.info("DSpark draft not found at {}", dsparkConfig);
             } else if (cluster != null) {

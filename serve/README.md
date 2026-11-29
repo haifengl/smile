@@ -524,8 +524,9 @@ The prompt cost is close to linear up to 62k tokens and every answer was correct
 instead of 12.8 s with prefix reuse. An 18-check HTTP script (plain, repeated request, multi-turn, tool call and tool-result round
 trip, streaming, 4 and 16 concurrent requests, retrieval from a 7k and a 62k prompt, prefix cache) passes with speculation on.
 
-The draft is only loaded when `smile.chat.speculative=true`. It costs about 3 GB on GPU 0: lower `smile.chat.mem-fraction-static` accordingly or set `SMILE_MINIMAX_VISION=0`
-(with `speculative=false` nothing is loaded and the old settings apply). Other knobs: `SMILE_MINIMAX_DSPARK_SNAPSHOTS` (draft contexts kept for prefix
+The draft is only loaded when `smile.chat.speculative=true`. It lives on rank 1 by default (the vision tower on rank 2, nothing extra on rank 0; `smile.chat.dspark.device` and
+`smile.chat.vision.device` move them) and costs about 1.7 GB there after loading and about 4.8 GB after a run of requests, once its contexts fill: lower `smile.chat.mem-fraction-static`
+accordingly or set `SMILE_MINIMAX_VISION=0` (with `speculative=false` nothing is loaded and the old settings apply). Other knobs: `SMILE_MINIMAX_DSPARK_SNAPSHOTS` (draft contexts kept for prefix
 reuse, default 8), `SMILE_MINIMAX_SPARSE_KERNEL=0` (reference attention path, slower), `SMILE_MM_TC=0` (per-token sparse-attention kernels),
 `SMILE_MM_FUSED_COMBINE=0` and `SMILE_MM_ROUTER_X3=0` (composed MoE combine and fp32 router GEMM).
 
