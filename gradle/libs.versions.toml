@@ -13,7 +13,7 @@ spark = "4.3.0"
 avro = { module = "org.apache.avro:avro", version = "1.12.2" }
 arrow-dataset = { module = "org.apache.arrow:arrow-dataset", version.ref = "arrow" }
 arrow-memory-netty = { module = "org.apache.arrow:arrow-memory-unsafe", version.ref = "arrow" }
-duckdb = { module = "org.duckdb:duckdb_jdbc", version = "2.0.0.1" }
+duckdb = { module = "org.duckdb:duckdb_jdbc", version = "2.0.1.0" }
 fastxml-databind = { module = "com.fasterxml.jackson.core:jackson-databind", version.ref = "fastxml" }
 fastxml-datatype = { module = "com.fasterxml.jackson.datatype:jackson-datatype-jsr310", version.ref = "fastxml" }
 ioa-agent = { module = "org.ioa:ioa-agent", version.ref = "ioa" }
