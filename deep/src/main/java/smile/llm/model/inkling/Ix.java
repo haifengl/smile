@@ -166,6 +166,21 @@ final class Ix {
         }
     }
 
+    /**
+     * Runs a task in its own tensor scope and returns its result. The scope keeps every temporary tensor created inside it
+     * reachable until the task returns; outside a scope a temporary is owned only by the garbage collector's cleaner and can
+     * be freed while a native call that uses it is still running. Results that must outlive the task are {@link #keep}-ed.
+     */
+    static <T> T scopedTask(Supplier<T> task) {
+        AutoScope scope = new AutoScope();
+        Tensor.push(scope);
+        try {
+            return task.get();
+        } finally {
+            Tensor.pop();
+        }
+    }
+
     static Tensor zeros(Device device, ScalarType dtype, long... shape) {
         return Tensor.zeros(new Tensor.Options().dtype(dtype).device(device), shape);
     }

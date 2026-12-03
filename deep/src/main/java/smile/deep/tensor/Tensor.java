@@ -432,7 +432,10 @@ public class Tensor implements AutoCloseable {
      * @return an independently owned clone of this tensor.
      */
     public Tensor copy() {
-        return new Tensor(smile_tensor_clone(handle));
+        Tensor clone = new Tensor(smile_tensor_clone(handle));
+        // the receiver may be a temporary that nothing else references: the cleaner must not free it during the clone
+        java.lang.ref.Reference.reachabilityFence(this);
+        return clone;
     }
 
     /**

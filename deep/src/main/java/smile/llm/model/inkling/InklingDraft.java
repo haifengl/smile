@@ -322,6 +322,11 @@ public final class InklingDraft {
         if (st.absorbed < length) {
             throw new IllegalStateException("draft context ends at " + st.absorbed + ", the snapshot wants " + length);
         }
+        // in a scope: the temporaries of the reads must stay reachable while the native copies run (the kept results survive)
+        return scopedTask(() -> snapshotInScope(st, length));
+    }
+
+    private Snapshot snapshotInScope(State st, int length) {
         int layers = c.layers();
         Tensor[] ks = new Tensor[layers];
         Tensor[] vs = new Tensor[layers];
@@ -357,16 +362,18 @@ public final class InklingDraft {
         if (st.absorbed != 0 || s.length > st.capacity) {
             throw new IllegalStateException("cannot restore a draft context of " + s.length + " positions into one at " + st.absorbed);
         }
-        for (int i = 0; i < s.k.length; i++) {
-            long n = s.k[i].size(1);
-            if (st.ringLayer[i]) {
-                ringWrite(st.k[i], s.start[i], s.k[i]);
-                ringWrite(st.v[i], s.start[i], s.v[i]);
-            } else {
-                o("aten::copy_", narrow(st.k[i], 1, s.start[i], n), s.k[i]);
-                o("aten::copy_", narrow(st.v[i], 1, s.start[i], n), s.v[i]);
+        inScope(() -> {
+            for (int i = 0; i < s.k.length; i++) {
+                long n = s.k[i].size(1);
+                if (st.ringLayer[i]) {
+                    ringWrite(st.k[i], s.start[i], s.k[i]);
+                    ringWrite(st.v[i], s.start[i], s.v[i]);
+                } else {
+                    o("aten::copy_", narrow(st.k[i], 1, s.start[i], n), s.k[i]);
+                    o("aten::copy_", narrow(st.v[i], 1, s.start[i], n), s.v[i]);
+                }
             }
-        }
+        });
         st.absorbed = s.length;
     }
 

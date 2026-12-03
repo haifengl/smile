@@ -328,6 +328,11 @@ final class InklingState implements AutoCloseable {
      * @return the snapshot (the caller closes it).
      */
     Snapshot snapshot(InklingModelArgs args) {
+        // in a scope: the temporaries of the reads must stay reachable while the native copies run (the kept results survive)
+        return scopedTask(() -> snapshotInScope(args));
+    }
+
+    private Snapshot snapshotInScope(InklingModelArgs args) {
         int apps = k.length;
         Tensor[] ks = new Tensor[apps];
         Tensor[] vs = new Tensor[apps];
@@ -391,14 +396,15 @@ final class InklingState implements AutoCloseable {
         if (length != 0 || s.length > capacity) {
             throw new IllegalStateException("cannot restore a snapshot of " + s.length + " tokens into a state at " + length);
         }
-        for (int a = 0; a < k.length; a++) {
-            long n = s.k[a].size(1);
-            write(k[a], cacheCapacity[a], s.start[a], s.k[a]);
-            write(v[a], cacheCapacity[a], s.start[a], s.v[a]);
-            for (int c = 0; c < 4; c++) {
-                o("aten::copy_", conv[a][c], s.conv[a][c]);
+        inScope(() -> {
+            for (int a = 0; a < k.length; a++) {
+                write(k[a], cacheCapacity[a], s.start[a], s.k[a]);
+                write(v[a], cacheCapacity[a], s.start[a], s.v[a]);
+                for (int c = 0; c < 4; c++) {
+                    o("aten::copy_", conv[a][c], s.conv[a][c]);
+                }
             }
-        }
+        });
         length = s.length;
     }
 
