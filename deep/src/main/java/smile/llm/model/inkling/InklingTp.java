@@ -1144,7 +1144,7 @@ public final class InklingTp implements LanguageModel, ModelExecutor, AutoClosea
     }
 
     private long draftBytes(int capacity) {
-        return (long) capacity * draft.bytesPerToken();
+        return draft.contextBytes(capacity);
     }
 
     /** Closes a draft context and gives its bytes back to the budget. Called with {@code lock} held. */

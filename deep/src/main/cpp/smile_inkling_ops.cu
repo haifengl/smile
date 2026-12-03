@@ -1040,15 +1040,16 @@ __global__ void softcap_kernel(const bf16* __restrict__ x, float* __restrict__ o
 /**
  * Writes rows of key and value ({@code [R, 1024]} bf16) into the draft's per-request caches {@code [8, cap, 128]} at the
  * given positions. The table row of a request holds {@code stride} addresses: K and V of every layer, then the capacity.
+ * With {@code ring > 0} the layer's cache is a ring of that many slots and position {@code p} lives in slot {@code p % ring}.
  */
 __global__ void draft_scatter_kernel(const bf16* __restrict__ K, const bf16* __restrict__ V, const int64_t* __restrict__ ptrs,
-                                     const int* __restrict__ pos, int stride, int layer, int rows_per) {
+                                     const int* __restrict__ pos, int stride, int layer, int rows_per, int ring) {
     const int r = blockIdx.x;
     const int64_t* e = ptrs + (int64_t) (r / rows_per) * stride;
     bf16* kc = (bf16*) e[2 * layer];
     bf16* vc = (bf16*) e[2 * layer + 1];
-    const int64_t cap = e[stride - 1];
-    const int p = pos[r];
+    const int64_t cap = ring > 0 ? (int64_t) ring : e[stride - 1];
+    const int p = ring > 0 ? pos[r] % ring : pos[r];
     for (int i = threadIdx.x; i < 1024; i += blockDim.x) {
         const int h = i >> 7, d = i & 127;
         kc[((int64_t) h * cap + p) * 128 + d] = K[(int64_t) r * 1024 + i];
@@ -1064,6 +1065,7 @@ struct DraftAttnArgs {
     float* pm; float* pl; float* pacc;     // partials [B, 8, S, 24] and [.., 128], S = 4 * nsplit
     int stride, layer, window, nsplit;
     int H, hpg;                 // query heads (24, or 48) and query heads per KV head (3, or 6)
+    int ring;                   // > 0: the layer's cache is a ring of this many slots (position p in slot p % ring)
 };
 
 /**
@@ -1080,7 +1082,7 @@ __global__ void draft_attn_kernel(DraftAttnArgs a) {
     const int64_t* e = a.ptrs + (int64_t) b * a.stride;
     const bf16* kc = (const bf16*) e[2 * a.layer];
     const bf16* vc = (const bf16*) e[2 * a.layer + 1];
-    const int64_t cap = e[a.stride - 1];
+    const int64_t cap = a.ring > 0 ? (int64_t) a.ring : e[a.stride - 1];
     for (int i = threadIdx.x; i < 24 * 128; i += 128) {
         const int qi = i >> 7, d = i & 127, c = qi >> 3, r = qi & 7;
         q[qi][d] = __bfloat162float(a.q[(int64_t) (b * 8 + r) * (a.H * 128) + (slot * 3 + c) * 128 + d]);
@@ -1100,7 +1102,7 @@ __global__ void draft_attn_kernel(DraftAttnArgs a) {
     const float scale = 0.08838834764831845f;       // 128^-0.5
     for (int k = k0 + warp; k < k1; k += 4) {
         float kf[4], vf[4];
-        const int64_t off = ((int64_t) g * cap + k) * 128 + lane * 4;
+        const int64_t off = ((int64_t) g * cap + (a.ring > 0 ? k % a.ring : k)) * 128 + lane * 4;
         const uint2 uk = *reinterpret_cast<const uint2*>(kc + off);
         const uint2 uv = *reinterpret_cast<const uint2*>(vc + off);
         {
@@ -1380,21 +1382,22 @@ extern "C" __attribute__((visibility("default"))) int smile_inkling_op(int op, c
             return 0;
         }
         case OP_DRAFT_SCATTER: {
-            // p: K, V, ptrs, pos; iv: rows, stride, layer, rows_per
+            // p: K, V, ptrs, pos; iv: rows, stride, layer, rows_per[, ring]
             draft_scatter_kernel<<<(int) iv[0], 256, 0, stream>>>((const bf16*) p[0], (const bf16*) p[1], (const int64_t*) p[2],
-                    (const int*) p[3], (int) iv[1], (int) iv[2], (int) iv[3]);
+                    (const int*) p[3], (int) iv[1], (int) iv[2], (int) iv[3], ni > 4 ? (int) iv[4] : 0);
             CHECK_LAUNCH("draft_scatter");
             return 0;
         }
         case OP_DRAFT_ATTN:
         case OP_DRAFT_MERGE: {
-            // p: q, ptrs, endpos, out, pm, pl, pacc; iv: B, stride, layer, window, nsplit
+            // p: q, ptrs, endpos, out, pm, pl, pacc; iv: B, stride, layer, window, nsplit[, heads, heads per KV head[, ring]]
             DraftAttnArgs a;
             std::memset(&a, 0, sizeof(a));
             a.q = (const bf16*) p[0]; a.ptrs = (const int64_t*) p[1]; a.endpos = (const int*) p[2]; a.out = (bf16*) p[3];
             a.pm = (float*) p[4]; a.pl = (float*) p[5]; a.pacc = (float*) p[6];
             a.stride = (int) iv[1]; a.layer = (int) iv[2]; a.window = (int) iv[3]; a.nsplit = (int) iv[4];
             a.H = ni > 5 ? (int) iv[5] : 24; a.hpg = ni > 6 ? (int) iv[6] : 3;
+            a.ring = ni > 7 ? (int) iv[7] : 0;
             if (a.hpg != 3 && a.hpg != 6) {
                 g_error = "draft attn: query heads per KV head must be 3 or 6";
                 return -3;

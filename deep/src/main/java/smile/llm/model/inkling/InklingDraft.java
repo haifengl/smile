@@ -44,7 +44,22 @@ import static smile.llm.model.inkling.Ix.*;
 public final class InklingDraft {
     /** Hyperparameters of {@code mtp_config}. */
     record Config(int hidden, int layers, int heads, int kvHeads, int headDim, int intermediate, double eps, double ropeTheta,
-                  int[] local, int window, int block, int rank, int[] taps) { }
+                  int[] local, int window, int block, int rank, int[] taps) {
+        /** Whether a layer is a sliding-window one. */
+        boolean isLocal(int layer) {
+            for (int l : local) {
+                if (l == layer) {
+                    return true;
+                }
+            }
+            return false;
+        }
+
+        /** Slots of the ring of a sliding layer ({@link DraftRing#rows}). */
+        int ringRows() {
+            return DraftRing.rows(window, block);
+        }
+    }
 
     /** Per-request draft state: the context key/value caches {@code [layers][kvHeads, capacity, headDim]} and the last tap. */
     static final class State implements AutoCloseable {
@@ -58,15 +73,24 @@ public final class InklingDraft {
         int[] pending;
         /** Bytes of the model's draft budget this context holds (maintained by the owner; {@code 0} if not budgeted). */
         long reserved;
+        /** Which layers keep a ring of {@link Config#ringRows()} slots instead of one row per position. */
+        final boolean[] ringLayer;
 
         State(Config c, int capacity, Device device) {
+            this(c, capacity, device, false);
+        }
+
+        State(Config c, int capacity, Device device, boolean ring) {
             this.capacity = capacity;
             k = new Tensor[c.layers()];
             v = new Tensor[c.layers()];
+            ringLayer = new boolean[c.layers()];
             try {
                 for (int i = 0; i < k.length; i++) {
-                    k[i] = keep(zeros(device, ScalarType.BFloat16, c.kvHeads(), capacity, c.headDim()));
-                    v[i] = keep(zeros(device, ScalarType.BFloat16, c.kvHeads(), capacity, c.headDim()));
+                    ringLayer[i] = ring && c.isLocal(i);
+                    int rows = ringLayer[i] ? c.ringRows() : capacity;
+                    k[i] = keep(zeros(device, ScalarType.BFloat16, c.kvHeads(), rows, c.headDim()));
+                    v[i] = keep(zeros(device, ScalarType.BFloat16, c.kvHeads(), rows, c.headDim()));
                 }
             } catch (Throwable t) {
                 close();
@@ -89,6 +113,9 @@ public final class InklingDraft {
             }
             int live = Math.min(absorbed, capacity);
             for (int i = 0; i < k.length; i++) {
+                if (ringLayer[i]) {
+                    continue;                  // a ring has a fixed size
+                }
                 k[i] = growTensor(k[i], live, newCapacity);
                 v[i] = growTensor(v[i], live, newCapacity);
             }
@@ -140,6 +167,7 @@ public final class InklingDraft {
     }
 
     private final Config c;
+    private boolean ring = Boolean.getBoolean("smile.inkling.draft.ring");
     private final InklingModelArgs args;
     private final Device device;
     private final int vocab;
@@ -303,8 +331,13 @@ public final class InklingDraft {
             for (int i = 0; i < layers; i++) {
                 int n = isLocal(i) ? Math.min(length, c.window() + c.block() + 8) : length;
                 start[i] = length - n;
-                ks[i] = keep(contiguous(narrow(st.k[i], 1, start[i], n)).copy());
-                vs[i] = keep(contiguous(narrow(st.v[i], 1, start[i], n)).copy());
+                if (st.ringLayer[i]) {
+                    ks[i] = keep(ringRead(st.k[i], start[i], n));
+                    vs[i] = keep(ringRead(st.v[i], start[i], n));
+                } else {
+                    ks[i] = keep(contiguous(narrow(st.k[i], 1, start[i], n)).copy());
+                    vs[i] = keep(contiguous(narrow(st.v[i], 1, start[i], n)).copy());
+                }
                 bytes += 2L * c.kvHeads() * n * c.headDim() * 2;
             }
             return new Snapshot(ks, vs, start, length, bytes);
@@ -326,8 +359,13 @@ public final class InklingDraft {
         }
         for (int i = 0; i < s.k.length; i++) {
             long n = s.k[i].size(1);
-            o("aten::copy_", narrow(st.k[i], 1, s.start[i], n), s.k[i]);
-            o("aten::copy_", narrow(st.v[i], 1, s.start[i], n), s.v[i]);
+            if (st.ringLayer[i]) {
+                ringWrite(st.k[i], s.start[i], s.k[i]);
+                ringWrite(st.v[i], s.start[i], s.v[i]);
+            } else {
+                o("aten::copy_", narrow(st.k[i], 1, s.start[i], n), s.k[i]);
+                o("aten::copy_", narrow(st.v[i], 1, s.start[i], n), s.v[i]);
+            }
         }
         st.absorbed = s.length;
     }
@@ -352,22 +390,65 @@ public final class InklingDraft {
         return c.block() - 1;
     }
 
+    /** @return the hidden size of the target features the draft consumes. */
+    int hidden() {
+        return c.hidden();
+    }
+
     /** Target visits whose inputs are tapped, then the final-norm output. */
     int[] taps() {
         return c.taps();
     }
 
     State newState(int capacity) {
-        return new State(c, capacity, device);
+        return new State(c, capacity, device, ring);
+    }
+
+    /**
+     * Whether the sliding layers keep a ring of {@code window + block + 8} slots instead of one row per position (a fixed
+     * 4 MB instead of 20 KB per token for the four sliding layers of Inkling-2-Small's draft). Set before any state is
+     * created; the default is {@code smile.inkling.draft.ring} (off until it has been verified on GPUs).
+     */
+    void setRing(boolean ring) {
+        this.ring = ring;
+    }
+
+    /** @return whether new states use rings for the sliding layers. */
+    boolean ring() {
+        return ring;
+    }
+
+    /** Device bytes of a context state of {@code capacity} positions (rings counted at their fixed size). */
+    long contextBytes(int capacity) {
+        long perRow = 2L * c.kvHeads() * c.headDim() * 2L;
+        long bytes = 0;
+        for (int i = 0; i < c.layers(); i++) {
+            bytes += perRow * (ring && c.isLocal(i) ? c.ringRows() : capacity);
+        }
+        return bytes;
+    }
+
+    private Tensor ringIndex(int pos0, int n) {
+        return Tensor.of(DraftRing.slots(pos0, n, c.ringRows()), n).to(device);
+    }
+
+    /** Writes rows {@code [kvHeads, n, headDim]} of positions {@code pos0 ..} into a ring cache. */
+    private void ringWrite(Tensor cache, int pos0, Tensor rows) {
+        o("aten::index_copy_", cache, 1L, ringIndex(pos0, (int) rows.size(1)), rows);
+    }
+
+    /** Reads positions {@code pos0 .. pos0 + n - 1} of a ring cache: {@code [kvHeads, n, headDim]}. */
+    private Tensor ringRead(Tensor cache, int pos0, int n) {
+        return o("aten::index_select", cache, 1L, ringIndex(pos0, n));
+    }
+
+    /** The ring size passed to the kernels for a layer ({@code 0}: positions are rows). */
+    private int ringFor(int layer) {
+        return ring && c.isLocal(layer) ? c.ringRows() : 0;
     }
 
     private boolean isLocal(int layer) {
-        for (int l : c.local()) {
-            if (l == layer) {
-                return true;
-            }
-        }
-        return false;
+        return c.isLocal(layer);
     }
 
     /** {@code [n, 1, headDim / 2]} cos and sin of positions {@code start ..}. */
@@ -419,14 +500,24 @@ public final class InklingDraft {
         Tensor localTaps = taps.device().equals(device) ? taps : taps.to(device);
         Tensor[] cs = rope(start, n);
         for (int i = 0; i < c.layers(); i++) {
-            Tensor ctx = mix(localTaps, i, layer[i][DFLARE]);
+            // a ring keeps only the last rows of the chunk: the older ones are never read, so they are not even computed
+            int from = st.ringLayer[i] ? DraftRing.skip(n, c.ringRows()) : 0;
+            int m = n - from;
+            Tensor ctx = mix(from == 0 ? localTaps : narrow(localTaps, 0, from, m), i, layer[i][DFLARE]);
             Tensor kv = linear(ctx, layer[i][KV_CTX]);
             int kvw = c.kvHeads() * c.headDim();
-            Tensor k = headNorm(reshape(narrow(kv, 1, 0, kvw), n, c.kvHeads(), c.headDim()), layer[i][KNC]);
-            k = applyRope(k, cs[0], cs[1]);
-            Tensor v = reshape(narrow(kv, 1, kvw, kvw), n, c.kvHeads(), c.headDim());
-            o("aten::copy_", narrow(st.k[i], 1, start, n), contiguous(transpose(k, 0, 1)));
-            o("aten::copy_", narrow(st.v[i], 1, start, n), contiguous(transpose(v, 0, 1)));
+            Tensor k = headNorm(reshape(narrow(kv, 1, 0, kvw), m, c.kvHeads(), c.headDim()), layer[i][KNC]);
+            k = applyRope(k, from == 0 ? cs[0] : narrow(cs[0], 0, from, m), from == 0 ? cs[1] : narrow(cs[1], 0, from, m));
+            Tensor v = reshape(narrow(kv, 1, kvw, kvw), m, c.kvHeads(), c.headDim());
+            Tensor kRows = contiguous(transpose(k, 0, 1));
+            Tensor vRows = contiguous(transpose(v, 0, 1));
+            if (st.ringLayer[i]) {
+                ringWrite(st.k[i], start + from, kRows);
+                ringWrite(st.v[i], start + from, vRows);
+            } else {
+                o("aten::copy_", narrow(st.k[i], 1, start, n), kRows);
+                o("aten::copy_", narrow(st.v[i], 1, start, n), vRows);
+            }
         }
         st.absorbed = Math.max(st.absorbed, start + n);
         if (st.lastTap != null) {
@@ -471,14 +562,23 @@ public final class InklingDraft {
             Tensor q = applyRope(headNorm(reshape(narrow(qkv, 1, 0, heads * hd), block, heads, hd), w[QN]), cs[0], cs[1]);
             Tensor k = applyRope(headNorm(reshape(narrow(qkv, 1, heads * hd, kvh * hd), block, kvh, hd), w[KN]), cs[0], cs[1]);
             Tensor v = reshape(narrow(qkv, 1, (heads + kvh) * hd, kvh * hd), block, kvh, hd);
-            o("aten::copy_", narrow(st.k[i], 1, anchorPos, block), contiguous(transpose(k, 0, 1)));
-            o("aten::copy_", narrow(st.v[i], 1, anchorPos, block), contiguous(transpose(v, 0, 1)));
+            Tensor kRows = contiguous(transpose(k, 0, 1));
+            Tensor vRows = contiguous(transpose(v, 0, 1));
+            if (st.ringLayer[i]) {
+                ringWrite(st.k[i], anchorPos, kRows);
+                ringWrite(st.v[i], anchorPos, vRows);
+            } else {
+                o("aten::copy_", narrow(st.k[i], 1, anchorPos, block), kRows);
+                o("aten::copy_", narrow(st.v[i], 1, anchorPos, block), vRows);
+            }
             int end = anchorPos + block;
             int s0 = isLocal(i) ? Math.max(0, end - c.window() - block) : 0;
             long s = end - s0;
             int groups = heads / kvh;
-            Tensor keys = o("aten::repeat_interleave.self_int", narrow(st.k[i], 1, s0, s), (long) groups, 0L);
-            Tensor values = o("aten::repeat_interleave.self_int", narrow(st.v[i], 1, s0, s), (long) groups, 0L);
+            Tensor keySrc = st.ringLayer[i] ? ringRead(st.k[i], s0, (int) s) : narrow(st.k[i], 1, s0, s);
+            Tensor valueSrc = st.ringLayer[i] ? ringRead(st.v[i], s0, (int) s) : narrow(st.v[i], 1, s0, s);
+            Tensor keys = o("aten::repeat_interleave.self_int", keySrc, (long) groups, 0L);
+            Tensor values = o("aten::repeat_interleave.self_int", valueSrc, (long) groups, 0L);
             Tensor scores = mul(o("aten::matmul", f32(transpose(q, 0, 1)), f32(transpose(keys, 1, 2))), 1.0 / Math.sqrt(hd));
             Tensor probs = o("aten::softmax.int", scores, -1L, null);
             Tensor attn = bf16(o("aten::matmul", probs, f32(values)));                       // [heads, block, hd]
@@ -569,7 +669,7 @@ public final class InklingDraft {
             int kvw = kvh * hd;
             Tensor k = applyRope(headNorm(reshape(narrow(kv, 1, 0, kvw), (long) B * T, kvh, hd), layer[i][KNC]), cs[0], cs[1]);
             Tensor v = contiguous(narrow(kv, 1, kvw, kvw));
-            scatter(reshape(k, (long) B * T, kvw), v, ptrs, posAbs, stride, i, T, (long) B * T);
+            scatter(reshape(k, (long) B * T, kvw), v, ptrs, posAbs, stride, i, T, (long) B * T, ringFor(i));
         }
         // 2. the block of the new anchor
         Tensor aPos = add(p0, kept);
@@ -593,7 +693,7 @@ public final class InklingDraft {
             Tensor q = applyRope(headNorm(reshape(narrow(qkv, 1, 0, heads * hd), R, heads, hd), w[QN]), bs[0], bs[1]);
             Tensor k = applyRope(headNorm(reshape(narrow(qkv, 1, heads * hd, kvh * hd), R, kvh, hd), w[KN]), bs[0], bs[1]);
             Tensor v = contiguous(narrow(qkv, 1, (heads + kvh) * hd, kvh * hd));
-            scatter(reshape(k, R, kvh * hd), v, ptrs, blockPos, stride, i, block, R);
+            scatter(reshape(k, R, kvh * hd), v, ptrs, blockPos, stride, i, block, R, ringFor(i));
             boolean local = isLocal(i);
             int nsplit = local ? 1 : 8;
             int S = 4 * nsplit;
@@ -603,7 +703,7 @@ public final class InklingDraft {
             Tensor pacc = Tensor.empty(new Tensor.Options().dtype(smile.deep.tensor.ScalarType.Float).device(device), B, slots, S, 24, 128);
             Tensor attn = Tensor.empty(new Tensor.Options().dtype(smile.deep.tensor.ScalarType.BFloat16).device(device), R, heads * hd);
             long[] ap = {ptr(q), ptr(ptrs), ptr(end), ptr(attn), ptr(pm), ptr(pl), ptr(pacc)};
-            long[] aiv = {B, stride, i, local ? c.window() : 0, nsplit, heads, heads / kvh};
+            long[] aiv = {B, stride, i, local ? c.window() : 0, nsplit, heads, heads / kvh, ringFor(i)};
             smile.torch.InklingNative.op(17, ap, aiv, new double[0]);
             smile.torch.InklingNative.op(18, ap, aiv, new double[0]);
             Tensor out = linear(attn, w[O]);
@@ -656,8 +756,8 @@ public final class InklingDraft {
         return smile.torch.InklingNative.dataPtr(t);
     }
 
-    private void scatter(Tensor k, Tensor v, Tensor ptrs, Tensor pos, int stride, int layer, int rowsPer, long rows) {
-        smile.torch.InklingNative.op(16, new long[]{ptr(k), ptr(v), ptr(ptrs), ptr(pos)}, new long[]{rows, stride, layer, rowsPer},
-                new double[0]);
+    private void scatter(Tensor k, Tensor v, Tensor ptrs, Tensor pos, int stride, int layer, int rowsPer, long rows, int ring) {
+        smile.torch.InklingNative.op(16, new long[]{ptr(k), ptr(v), ptr(ptrs), ptr(pos)},
+                new long[]{rows, stride, layer, rowsPer, ring}, new double[0]);
     }
 }
