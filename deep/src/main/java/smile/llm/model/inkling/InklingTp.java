@@ -83,6 +83,8 @@ public final class InklingTp implements LanguageModel, ModelExecutor, AutoClosea
     /** Per image request: the image embeddings of the whole prompt on every rank and, per position, how many placeholders precede it. */
     private record ImageState(Tensor[] embeds, int[] before) { }
     private final Map<Integer, ImageState> images = new ConcurrentHashMap<>();
+    /** Per image request: the ids its prefix snapshots are keyed by (the plain ids cannot tell two images apart). */
+    private final Map<Integer, int[]> mediaKeys = new ConcurrentHashMap<>();
     /** Radix-style prefix reuse: whole-state snapshots (one per rank) at multiples of {@link #SNAPSHOT_EVERY} tokens. */
     private final InklingPrefixCache prefixCache;
     private final Map<Integer, InklingPrefixCache.Entry> prefixMatches = new ConcurrentHashMap<>();
@@ -839,12 +841,20 @@ public final class InklingTp implements LanguageModel, ModelExecutor, AutoClosea
                     : tiles.size() == 1 ? tiles.get(0).pixels().copy()
                     : Tensor.vstack(tiles.stream().map(InklingImageProcessor.Patches::pixels).toArray(Tensor[]::new));
             int[][] grids = tiles.stream().map(InklingImageProcessor.Patches::grid).toArray(int[][]::new);
-            return new InklingMultimodal(ids, pixels, grids);
+            String[] keys = tiles.stream().map(t -> InklingMultimodal.imageKey(t.pixels(), t.grid())).toArray(String[]::new);
+            return new InklingMultimodal(ids, pixels, grids,
+                    InklingMultimodal.mediaCacheKey(ids, visionArgs.imageToken(), grids, keys));
         } finally {
             for (var p : tiles) {
                 p.pixels().close();
             }
         }
+    }
+
+    /** Image prompts take part in prefix reuse, keyed by their images' content ({@link InklingMultimodal#cacheKey()}). */
+    @Override
+    public boolean supportsMultimodalPrefixReuse() {
+        return prefixCache != null && prefixReuse;
     }
 
     @Override
@@ -855,17 +865,25 @@ public final class InklingTp implements LanguageModel, ModelExecutor, AutoClosea
             throw new IllegalStateException("request " + requestId + " is at position " + st[0].length + ", not " + from);
         }
         int[] ids = mm.inputIds();
+        final int[] key = mm.cacheKey();
         boolean last = to == ids.length;
-        synchronized (lock) {
-            InklingDraft.State noDraft = draftStates.remove(requestId);      // image prompts are not speculated
-            if (noDraft != null) {
-                onDraftThread(() -> {
-                    noDraft.close();
-                    return null;
-                });
+        // the vision tower runs only when an image token is left to prefill: a prefix hit may cover every image
+        boolean needImages = false;
+        for (int i = from; i < to && !needImages; i++) {
+            needImages = ids[i] == visionArgs.imageToken();
+        }
+        // a snapshot just after the last image: another question about the same images resumes there
+        int mediaEnd = -1;
+        for (int i = ids.length - 1; i >= 0; i--) {
+            if (ids[i] == visionArgs.imageToken()) {
+                mediaEnd = i + 1;
+                break;
             }
+        }
+        synchronized (lock) {
+            mediaKeys.put(requestId, key);
             ImageState is = images.get(requestId);
-            if (is == null && mm.hasVision()) {
+            if (is == null && needImages && mm.hasVision()) {
                 // Encode images once on visionDevice, then fan compact embeddings out to every TP rank.
                 Tensor encoded;
                 if (visionRank >= 0) {
@@ -912,13 +930,41 @@ public final class InklingTp implements LanguageModel, ModelExecutor, AutoClosea
                 is = new ImageState(embeds, before);
                 images.put(requestId, is);
             }
-            ensureStatesCapacity(st, to, maxCap(requestId));
+            int stateMargin = draft != null && contexts[0].decoder != null ? InklingState.VERIFY_ROWS : 0;
+            ensureStatesCapacity(st, to + stateMargin, maxCap(requestId));
+            InklingDraft.State ds = draftStates.get(requestId);
+            if (ds != null) {
+                if (to > DRAFT_MAX_CONTEXT) {
+                    draftStates.remove(requestId);
+                    pending.remove(requestId);
+                    final InklingDraft.State dropped = ds;
+                    onDraftThread(() -> {
+                        dropped.close();
+                        return null;
+                    });
+                    ds = null;
+                } else {
+                    ensureDraftCapacity(ds, to + InklingState.VERIFY_ROWS + draft.drafts() + 1, draftMaxCap(requestId));
+                }
+            }
+            final InklingDraft.State fds = ds;
+            final int tapRank = draftTapRank();
             int limit = st[0].maxChunk(args);
             int pos = from;
             Tensor logits = null;
             while (pos < to) {
                 ensureHeadroom();
                 int end = Math.min(to, pos + limit);
+                if (prefixCache != null && prefixReuse) {
+                    // stop at the next position worth a snapshot: the state there is a prefix of later prompts
+                    int cut = nextSnapshot(pos);
+                    if (cut < ids.length && cut < end && cut <= SNAPSHOT_MAX) {
+                        end = cut;
+                    }
+                    if (mediaEnd > pos && mediaEnd < end && mediaEnd < ids.length && mediaEnd <= SNAPSHOT_MAX) {
+                        end = mediaEnd;
+                    }
+                }
                 long[] chunk = new long[end - pos];
                 List<Long> where = new ArrayList<>();
                 for (int i = 0; i < chunk.length; i++) {
@@ -931,12 +977,17 @@ public final class InklingTp implements LanguageModel, ModelExecutor, AutoClosea
                 final ImageState fis = is;
                 final int fpos = pos;
                 boolean wantLogits = last && end == to;
-                Tensor t = ranks.forward(st, chunk, wantLogits ? null : new int[0], null, null,
+                Tensor t = ranks.forward(st, chunk, wantLogits ? null : new int[0], null,
+                        fds == null ? null : r -> r == tapRank ? (taps -> draft.absorb(fds, taps, fpos)) : null,
                         positions == null ? null : r -> Ix.narrow(fis.embeds[r], 0, fis.before[fpos], positions.length), positions);
                 if (wantLogits) {
                     logits = t;
                 }
                 pos = end;
+                if (prefixCache != null && prefixReuse && (isSnapshotPosition(pos) || pos == mediaEnd)
+                        && pos < ids.length && pos <= SNAPSHOT_MAX) {
+                    store(st, fds, Arrays.copyOf(key, pos));
+                }
             }
             return logits;
         }
@@ -1743,10 +1794,15 @@ public final class InklingTp implements LanguageModel, ModelExecutor, AutoClosea
 
     private void finishImpl(int requestId, int[] sequenceTokens) {
         InklingState[] st = sessions.get(requestId);
-        if (st != null && prefixCache != null && prefixReuse && sequenceTokens != null && !images.containsKey(requestId)
+        if (st != null && prefixCache != null && prefixReuse && sequenceTokens != null
                 && st[0].length >= SNAPSHOT_MIN && st[0].length <= sequenceTokens.length) {
             // the whole conversation so far is the likely prefix of the next turn
             int[] tokens = Arrays.copyOf(sequenceTokens, st[0].length);
+            int[] media = mediaKeys.get(requestId);
+            if (media != null) {
+                // the image placeholders are the same for every image: key them by the images' content
+                System.arraycopy(media, 0, tokens, 0, Math.min(media.length, tokens.length));
+            }
             synchronized (lock) {
                 try {
                     store(st, draftStates.get(requestId), tokens);
@@ -1768,6 +1824,7 @@ public final class InklingTp implements LanguageModel, ModelExecutor, AutoClosea
                 prefixCache.release(hit);
             }
         }
+        mediaKeys.remove(requestId);
         ImageState is = images.remove(requestId);
         if (is != null) {
             synchronized (lock) {
