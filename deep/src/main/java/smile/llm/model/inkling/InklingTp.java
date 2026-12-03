@@ -93,7 +93,13 @@ public final class InklingTp implements LanguageModel, ModelExecutor, AutoClosea
     private static final int SNAPSHOT_MAX = Integer.getInteger("smile.inkling.prefix.max", 32768);
     private static final int SNAPSHOT_MIN = Integer.getInteger("smile.inkling.prefix.min", 256);
     /** Longest request (tokens) that gets a draft context. */
-    private static final int DRAFT_MAX_CONTEXT = Integer.getInteger("smile.inkling.draft.maxctx", 65536);
+    private static final int DRAFT_MAX_CONTEXT = Integer.getInteger("smile.inkling.draft.maxctx", 262144);
+    /**
+     * Memory (MB) all draft contexts together may hold on the draft's GPU (20 KiB per token): the default is what four requests
+     * of the former 65536-token limit used. A request whose draft context does not fit decodes without a draft.
+     */
+    private static final long DRAFT_BUDGET_MB = Long.getLong("smile.inkling.draft.budget.mb", 5120L);
+    private final DraftBudget draftBudget = new DraftBudget(DRAFT_BUDGET_MB << 20);
     private static final boolean SPECULATE = !"0".equals(System.getenv("SMILE_INKLING_SPECULATE"));
     /** The single DSpark draft on its configured device (in-group TP rank or external GPU), or {@code null} when absent. */
     private InklingDraft draft;
@@ -933,19 +939,10 @@ public final class InklingTp implements LanguageModel, ModelExecutor, AutoClosea
             int stateMargin = draft != null && contexts[0].decoder != null ? InklingState.VERIFY_ROWS : 0;
             ensureStatesCapacity(st, to + stateMargin, maxCap(requestId));
             InklingDraft.State ds = draftStates.get(requestId);
-            if (ds != null) {
-                if (to > DRAFT_MAX_CONTEXT) {
-                    draftStates.remove(requestId);
-                    pending.remove(requestId);
-                    final InklingDraft.State dropped = ds;
-                    onDraftThread(() -> {
-                        dropped.close();
-                        return null;
-                    });
-                    ds = null;
-                } else {
-                    ensureDraftCapacity(ds, to + InklingState.VERIFY_ROWS + draft.drafts() + 1, draftMaxCap(requestId));
-                }
+            if (ds != null && (to > DRAFT_MAX_CONTEXT
+                    || !ensureDraftCapacity(ds, to + InklingState.VERIFY_ROWS + draft.drafts() + 1, draftMaxCap(requestId)))) {
+                dropDraft(requestId);
+                ds = null;
             }
             final InklingDraft.State fds = ds;
             final int tapRank = draftTapRank();
@@ -1110,17 +1107,60 @@ public final class InklingTp implements LanguageModel, ModelExecutor, AutoClosea
         });
     }
 
-    /** Grows a request's draft state on demand to hold at least {@code required} positions. Called with {@code lock} held. */
-    private void ensureDraftCapacity(InklingDraft.State ds, int required, int maxCap) {
+    /**
+     * Grows a request's draft context to hold at least {@code required} positions, within the draft budget. Called with
+     * {@code lock} held.
+     *
+     * @return {@code false} if the budget cannot cover the growth (nothing changed; the caller drops the draft).
+     */
+    private boolean ensureDraftCapacity(InklingDraft.State ds, int required, int maxCap) {
         if (required <= ds.capacity) {
-            return;
+            return true;
         }
-        ensureHeadroom();
         int target = InklingState.nextCapacity(ds.capacity, required, maxCap);
+        long extra = draftBytes(target) - ds.reserved;
+        if (extra > 0 && !draftBudget.tryReserve(extra)) {
+            return false;
+        }
+        try {
+            ensureHeadroom();
+            onDraftThread(() -> {
+                ds.grow(target);
+                return null;
+            });
+        } catch (Throwable t) {
+            if (extra > 0) {
+                draftBudget.release(extra);
+            }
+            throw t;
+        }
+        ds.reserved += Math.max(0, extra);
+        return true;
+    }
+
+    private long draftBytes(int capacity) {
+        return (long) capacity * draft.bytesPerToken();
+    }
+
+    /** Closes a draft context and gives its bytes back to the budget. Called with {@code lock} held. */
+    private void closeDraft(InklingDraft.State ds) {
+        draftBudget.release(ds.reserved);
+        ds.reserved = 0;
         onDraftThread(() -> {
-            ds.grow(target);
+            ds.close();
             return null;
         });
+    }
+
+    /** Takes a request off speculation: it keeps decoding, without a draft. Called with {@code lock} held. */
+    private void dropDraft(int requestId) {
+        pending.remove(requestId);
+        InklingDraft.State ds = draftStates.remove(requestId);
+        if (ds != null) {
+            logger.info("Inkling: request {} decodes without a draft (draft context budget {} of {} MB used)", requestId,
+                    draftBudget.used() >> 20, DRAFT_BUDGET_MB);
+            closeDraft(ds);
+        }
     }
 
     private int bindImpl(int[] prompt, int totalCapacity) {
@@ -1150,11 +1190,19 @@ public final class InklingTp implements LanguageModel, ModelExecutor, AutoClosea
             timed("newStates, capacity " + stateInitCap, t0);
             long t1 = System.nanoTime();
             if (canDraft) {
-                try {
-                    ds = onDraftThread(() -> draft.newState(draftInitCap));
-                } catch (Throwable t) {
-                    giveBack(states);
-                    throw t;
+                long bytes = draftBytes(draftInitCap);
+                if (draftBudget.tryReserve(bytes)) {
+                    try {
+                        ds = onDraftThread(() -> draft.newState(draftInitCap));
+                        ds.reserved = bytes;
+                    } catch (Throwable t) {
+                        draftBudget.release(bytes);
+                        giveBack(states);
+                        throw t;
+                    }
+                } else {
+                    logger.info("Inkling: a request of {} tokens decodes without a draft (draft context budget {} of {} MB used)",
+                            promptLen, draftBudget.used() >> 20, DRAFT_BUDGET_MB);
                 }
             }
             timed("draft newState", t1);
@@ -1270,8 +1318,10 @@ public final class InklingTp implements LanguageModel, ModelExecutor, AutoClosea
             InklingDraft.State ds = draftStates.get(requestId);
             synchronized (lock) {
                 ensureStatesCapacity(st, prefixLen, maxCap(requestId));
-                if (ds != null && snap.draft() != null) {
-                    ensureDraftCapacity(ds, prefixLen, draftMaxCap(requestId));
+                boolean restoreDraft = ds != null && snap.draft() != null;
+                if (restoreDraft && !ensureDraftCapacity(ds, prefixLen, draftMaxCap(requestId))) {
+                    dropDraft(requestId);
+                    restoreDraft = false;
                 }
                 ranks.onRanks(r -> {
                     try (var guard = Tensor.noGradGuard()) {
@@ -1279,7 +1329,7 @@ public final class InklingTp implements LanguageModel, ModelExecutor, AutoClosea
                     }
                     return null;
                 });
-                if (ds != null && snap.draft() != null) {
+                if (restoreDraft) {
                     onDraftThread(() -> {
                         try (var guard = Tensor.noGradGuard()) {
                             draft.restore(ds, snap.draft());
@@ -1370,19 +1420,10 @@ public final class InklingTp implements LanguageModel, ModelExecutor, AutoClosea
             int stateMargin = draft != null && contexts[0].decoder != null ? InklingState.VERIFY_ROWS : 0;
             ensureStatesCapacity(st, to + stateMargin, maxCap(requestId));
             InklingDraft.State ds = draftStates.get(requestId);
-            if (ds != null) {
-                if (to > DRAFT_MAX_CONTEXT) {
-                    draftStates.remove(requestId);
-                    pending.remove(requestId);
-                    final InklingDraft.State dropped = ds;
-                    onDraftThread(() -> {
-                        dropped.close();
-                        return null;
-                    });
-                    ds = null;
-                } else {
-                    ensureDraftCapacity(ds, to + InklingState.VERIFY_ROWS + draft.drafts() + 1, draftMaxCap(requestId));
-                }
+            if (ds != null && (to > DRAFT_MAX_CONTEXT
+                    || !ensureDraftCapacity(ds, to + InklingState.VERIFY_ROWS + draft.drafts() + 1, draftMaxCap(requestId)))) {
+                dropDraft(requestId);
+                ds = null;
             }
             final InklingDraft.State fds = ds;
             final int tapRank = draftTapRank();
@@ -1600,20 +1641,16 @@ public final class InklingTp implements LanguageModel, ModelExecutor, AutoClosea
         synchronized (lock) {
             for (int i = 0; i < n; i++) {
                 if (positions[i] + rowsPer > DRAFT_MAX_CONTEXT) {
-                    pending.remove(requestIds[i]);
-                    InklingDraft.State dropped = draftStates.remove(requestIds[i]);
-                    if (dropped != null) {
-                        onDraftThread(() -> {
-                            dropped.close();
-                            return null;
-                        });
-                    }
+                    dropDraft(requestIds[i]);
                     throw new UnsupportedOperationException("request " + requestIds[i] + " reached draft max context " + DRAFT_MAX_CONTEXT);
                 }
             }
             for (int i = 0; i < n; i++) {
                 ensureStatesCapacity(states[i], states[i][0].length + rowsPer, maxCap(requestIds[i]));
-                ensureDraftCapacity(ds[i], states[i][0].length + rowsPer + block, draftMaxCap(requestIds[i]));
+                if (!ensureDraftCapacity(ds[i], states[i][0].length + rowsPer + block, draftMaxCap(requestIds[i]))) {
+                    dropDraft(requestIds[i]);
+                    throw new UnsupportedOperationException("request " + requestIds[i] + " outgrew the draft context budget");
+                }
             }
             int key = reqs * 64 + rowsPer;
             if (!contexts[0].verify.containsKey(key)) {
@@ -1838,10 +1875,7 @@ public final class InklingTp implements LanguageModel, ModelExecutor, AutoClosea
         InklingDraft.State ds = draftStates.remove(requestId);
         if (ds != null) {
             synchronized (lock) {
-                onDraftThread(() -> {
-                    ds.close();
-                    return null;
-                });
+                closeDraft(ds);
             }
         }
         InklingState[] s = sessions.remove(requestId);

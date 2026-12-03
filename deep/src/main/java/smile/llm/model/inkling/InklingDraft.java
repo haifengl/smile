@@ -56,6 +56,8 @@ public final class InklingDraft {
         Tensor lastTap;
         /** Drafts already computed for the next anchor (by the graphed round), or {@code null}. */
         int[] pending;
+        /** Bytes of the model's draft budget this context holds (maintained by the owner; {@code 0} if not budgeted). */
+        long reserved;
 
         State(Config c, int capacity, Device device) {
             this.capacity = capacity;
@@ -333,6 +335,16 @@ public final class InklingDraft {
     /** Device hosting the draft weights and state caches. */
     Device device() {
         return device;
+    }
+
+    /** Bytes of draft context (K and V of every draft layer, bf16) per token. */
+    static long bytesPerToken(Config c) {
+        return 2L * c.layers() * c.kvHeads() * c.headDim() * 2L;
+    }
+
+    /** @return the draft context bytes per token. */
+    long bytesPerToken() {
+        return bytesPerToken(c);
     }
 
     /** Draft tokens per round ({@code block - 1}). */
