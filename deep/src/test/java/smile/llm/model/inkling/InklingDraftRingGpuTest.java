@@ -61,6 +61,18 @@ public class InklingDraftRingGpuTest {
                 draft.absorb(ring, features, pos);
                 pos += n;
             }
+            // the chunked attention of the eager draft (long contexts) against the dense one: same blocks up to float32 rounding
+            int agree = 0, trials = 20;
+            for (int t = 0; t < trials; t++) {
+                int anchor = random.nextInt(vocab);
+                draft.setAttnChunk(1 << 30);
+                int[] denseBlock = draft.draft(plain, anchor, pos);
+                draft.setAttnChunk(700);
+                int[] chunkedBlock = draft.draft(plain, anchor, pos);
+                agree += java.util.Arrays.equals(denseBlock, chunkedBlock) ? 1 : 0;
+            }
+            draft.setAttnChunk(8192);
+            assertTrue(agree >= trials * 0.9, "chunked attention agreed with the dense one on only " + agree + " of " + trials + " blocks");
             for (int round = 0; round < 40; round++) {
                 int anchor = random.nextInt(vocab);
                 assertArrayEquals(draft.draft(plain, anchor, pos), draft.draft(ring, anchor, pos), "block at " + pos);

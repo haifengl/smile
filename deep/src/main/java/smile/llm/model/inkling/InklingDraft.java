@@ -584,11 +584,8 @@ public final class InklingDraft {
             int groups = heads / kvh;
             Tensor keySrc = st.ringLayer[i] ? ringRead(st.k[i], s0, (int) s) : narrow(st.k[i], 1, s0, s);
             Tensor valueSrc = st.ringLayer[i] ? ringRead(st.v[i], s0, (int) s) : narrow(st.v[i], 1, s0, s);
-            Tensor keys = o("aten::repeat_interleave.self_int", keySrc, (long) groups, 0L);
-            Tensor values = o("aten::repeat_interleave.self_int", valueSrc, (long) groups, 0L);
-            Tensor scores = mul(o("aten::matmul", f32(transpose(q, 0, 1)), f32(transpose(keys, 1, 2))), 1.0 / Math.sqrt(hd));
-            Tensor probs = o("aten::softmax.int", scores, -1L, null);
-            Tensor attn = bf16(o("aten::matmul", probs, f32(values)));                       // [heads, block, hd]
+            Tensor attn = s <= attnChunk ? denseAttention(q, keySrc, valueSrc, groups, hd)
+                    : chunkedAttention(q, keySrc, valueSrc, groups, hd, (int) s);              // [heads, block, hd]
             Tensor flat = reshape(contiguous(transpose(attn, 0, 1)), block, heads * hd);
             Tensor out = linear(flat, w[O]);
             x = fusedAddNorm(residual, out, w[POST]);
@@ -629,6 +626,55 @@ public final class InklingDraft {
             result[i] = (int) tokens[i];
         }
         return result;
+    }
+
+    /** Keys per step of the chunked attention of the eager draft (a longer context is not expanded in float32 at once). */
+    private int attnChunk = Integer.getInteger("smile.inkling.draft.attn.chunk", 8192);
+
+    /** Sets the key chunk of the eager draft's attention (for tests; the default is {@code smile.inkling.draft.attn.chunk}). */
+    void setAttnChunk(int chunk) {
+        this.attnChunk = Math.max(1, chunk);
+    }
+
+    /** Non-causal attention of the block over all keys at once: float32 scores and probabilities of {@code [heads, block, s]}. */
+    private Tensor denseAttention(Tensor q, Tensor keySrc, Tensor valueSrc, int groups, int hd) {
+        Tensor keys = o("aten::repeat_interleave.self_int", keySrc, (long) groups, 0L);
+        Tensor values = o("aten::repeat_interleave.self_int", valueSrc, (long) groups, 0L);
+        Tensor scores = mul(o("aten::matmul", f32(transpose(q, 0, 1)), f32(transpose(keys, 1, 2))), 1.0 / Math.sqrt(hd));
+        Tensor probs = o("aten::softmax.int", scores, -1L, null);
+        return bf16(o("aten::matmul", probs, f32(values)));
+    }
+
+    /**
+     * The same attention over key chunks with an online softmax (float32, so the result equals the dense one up to rounding)
+     * and a working set of a few hundred MB whatever the context: the dense form expands all keys and values of the global
+     * layer six times in float32, 4.5 GiB each at 200k tokens, which ran the draft's GPU out of memory.
+     */
+    private Tensor chunkedAttention(Tensor q, Tensor keySrc, Tensor valueSrc, int groups, int hd, int s) {
+        Tensor qf = f32(transpose(q, 0, 1));                                              // [heads, block, hd]
+        double scale = 1.0 / Math.sqrt(hd);
+        Tensor m = null, l = null, acc = null;
+        for (int off = 0; off < s; off += attnChunk) {
+            int len = Math.min(attnChunk, s - off);
+            Tensor kc = o("aten::repeat_interleave.self_int", narrow(keySrc, 1, off, len), (long) groups, 0L);
+            Tensor vc = o("aten::repeat_interleave.self_int", narrow(valueSrc, 1, off, len), (long) groups, 0L);
+            Tensor sc = mul(o("aten::matmul", qf, f32(transpose(kc, 1, 2))), scale);       // [heads, block, len]
+            Tensor mc = o("aten::amax", sc, new long[]{-1}, true);                          // [heads, block, 1]
+            Tensor mNew = m == null ? mc : o("aten::maximum", m, mc);
+            Tensor p = o("aten::exp", sub(sc, mNew));
+            Tensor lc = o("aten::sum.dim_IntList", p, new long[]{-1}, true);
+            Tensor pv = o("aten::matmul", p, f32(vc));                                      // [heads, block, hd]
+            if (m == null) {
+                l = lc;
+                acc = pv;
+            } else {
+                Tensor a = o("aten::exp", sub(m, mNew));
+                l = add(mul(l, a), lc);
+                acc = add(mul(acc, a), pv);
+            }
+            m = mNew;
+        }
+        return bf16(o("aten::div.Tensor", acc, l));
     }
 
     /** Entries of a request's pointer row. */
