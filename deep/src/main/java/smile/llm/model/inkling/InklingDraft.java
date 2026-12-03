@@ -508,22 +508,13 @@ public final class InklingDraft {
         Tensor[] cs = rope(start, n);
         for (int i = 0; i < c.layers(); i++) {
             // a ring keeps only the last rows of the chunk: the older ones are never read, so they are not even computed
-            int from = st.ringLayer[i] ? DraftRing.skip(n, c.ringRows()) : 0;
-            int m = n - from;
-            Tensor ctx = mix(from == 0 ? localTaps : narrow(localTaps, 0, from, m), i, layer[i][DFLARE]);
-            Tensor kv = linear(ctx, layer[i][KV_CTX]);
-            int kvw = c.kvHeads() * c.headDim();
-            Tensor k = headNorm(reshape(narrow(kv, 1, 0, kvw), m, c.kvHeads(), c.headDim()), layer[i][KNC]);
-            k = applyRope(k, from == 0 ? cs[0] : narrow(cs[0], 0, from, m), from == 0 ? cs[1] : narrow(cs[1], 0, from, m));
-            Tensor v = reshape(narrow(kv, 1, kvw, kvw), m, c.kvHeads(), c.headDim());
-            Tensor kRows = contiguous(transpose(k, 0, 1));
-            Tensor vRows = contiguous(transpose(v, 0, 1));
-            if (st.ringLayer[i]) {
-                ringWrite(st.k[i], start + from, kRows);
-                ringWrite(st.v[i], start + from, vRows);
-            } else {
-                o("aten::copy_", narrow(st.k[i], 1, start, n), kRows);
-                o("aten::copy_", narrow(st.v[i], 1, start, n), vRows);
+            int first = st.ringLayer[i] ? DraftRing.skip(n, c.ringRows()) : 0;
+            // pieces of a bounded number of rows, each in its own scope: the float32 working copies of a 4096-row chunk
+            // (several GB for the five layers) are not all alive at once, which matters on the draft's GPU
+            for (int off = first; off < n; off += absorbRows) {
+                int layerIndex = i, from = off, m = Math.min(absorbRows, n - off);
+                inScope(() -> absorbPiece(st, layerIndex, narrow(localTaps, 0, from, m), narrow(cs[0], 0, from, m),
+                        narrow(cs[1], 0, from, m), start + from, m));
             }
         }
         st.absorbed = Math.max(st.absorbed, start + n);
@@ -531,6 +522,28 @@ public final class InklingDraft {
             st.lastTap.close();
         }
         st.lastTap = keep(contiguous(o("aten::select.int", localTaps, 0L, (long) n - 1)).copy());
+    }
+
+    /** Rows of the target features per piece of {@link #absorb}. */
+    private int absorbRows = Math.max(1, Integer.getInteger("smile.inkling.draft.absorb.rows", 1024));
+
+    /** The context rows of {@code m} positions starting at {@code pos} for one draft layer. */
+    private void absorbPiece(State st, int i, Tensor taps, Tensor cos, Tensor sin, int pos, int m) {
+        Tensor ctx = mix(taps, i, layer[i][DFLARE]);
+        Tensor kv = linear(ctx, layer[i][KV_CTX]);
+        int kvw = c.kvHeads() * c.headDim();
+        Tensor k = headNorm(reshape(narrow(kv, 1, 0, kvw), m, c.kvHeads(), c.headDim()), layer[i][KNC]);
+        k = applyRope(k, cos, sin);
+        Tensor v = reshape(narrow(kv, 1, kvw, kvw), m, c.kvHeads(), c.headDim());
+        Tensor kRows = contiguous(transpose(k, 0, 1));
+        Tensor vRows = contiguous(transpose(v, 0, 1));
+        if (st.ringLayer[i]) {
+            ringWrite(st.k[i], pos, kRows);
+            ringWrite(st.v[i], pos, vRows);
+        } else {
+            o("aten::copy_", narrow(st.k[i], 1, pos, m), kRows);
+            o("aten::copy_", narrow(st.v[i], 1, pos, m), vRows);
+        }
     }
 
     private Tensor fusedAddNorm(Tensor[] residual, Tensor x, Tensor w) {

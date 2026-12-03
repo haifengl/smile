@@ -949,7 +949,8 @@ public final class InklingTp implements LanguageModel, ModelExecutor, AutoClosea
                 dropDraft(requestId);
                 ds = null;
             }
-            final InklingDraft.State fds = ds;
+            final InklingDraft.State[] dref = {ds};         // null once the draft is dropped
+            final boolean[] draftFailed = {false};
             final int tapRank = draftTapRank();
             int limit = st[0].maxChunk(args);
             int pos = from;
@@ -980,15 +981,21 @@ public final class InklingTp implements LanguageModel, ModelExecutor, AutoClosea
                 final int fpos = pos;
                 boolean wantLogits = last && end == to;
                 Tensor t = ranks.forward(st, chunk, wantLogits ? null : new int[0], null,
-                        fds == null ? null : r -> r == tapRank ? (taps -> draft.absorb(fds, taps, fpos)) : null,
+                        dref[0] == null ? null : r -> r == tapRank
+                                ? (taps -> draftFailed[0] |= !absorbSafely(dref[0], taps, fpos)) : null,
                         positions == null ? null : r -> Ix.narrow(fis.embeds[r], 0, fis.before[fpos], positions.length), positions);
+                if (draftFailed[0]) {
+                    dropDraft(requestId);
+                    dref[0] = null;
+                    draftFailed[0] = false;
+                }
                 if (wantLogits) {
                     logits = t;
                 }
                 pos = end;
                 if (prefixCache != null && prefixReuse && (isSnapshotPosition(pos) || pos == mediaEnd)
                         && pos < ids.length && pos <= SNAPSHOT_MAX) {
-                    store(st, fds, Arrays.copyOf(key, pos));
+                    store(st, dref[0], Arrays.copyOf(key, pos));
                 }
             }
             return logits;
@@ -1137,6 +1144,9 @@ public final class InklingTp implements LanguageModel, ModelExecutor, AutoClosea
             if (extra > 0) {
                 draftBudget.release(extra);
             }
+            if (t instanceof RuntimeException && isOutOfMemory(t)) {
+                return false;                       // the caller drops the draft: the request decodes without one
+            }
             throw t;
         }
         ds.reserved += Math.max(0, extra);
@@ -1145,6 +1155,36 @@ public final class InklingTp implements LanguageModel, ModelExecutor, AutoClosea
 
     private long draftBytes(int capacity) {
         return draft.contextBytes(capacity);
+    }
+
+    /** Whether a failure is a CUDA out-of-memory error (anywhere in its cause chain). */
+    static boolean isOutOfMemory(Throwable t) {
+        for (int depth = 0; t != null && depth < 8; depth++, t = t.getCause()) {
+            String m = t.getMessage();
+            if (m != null && m.toLowerCase(java.util.Locale.ROOT).contains("out of memory")) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /**
+     * Absorbs target features into a request's draft context. The draft is optional, so running out of memory on its GPU
+     * is not a failure of the request: the caller drops the draft and the request decodes without speculation.
+     *
+     * @return {@code false} if the GPU ran out of memory (the draft context is then incomplete).
+     */
+    private boolean absorbSafely(InklingDraft.State ds, Tensor taps, int at) {
+        try {
+            draft.absorb(ds, taps, at);
+            return true;
+        } catch (RuntimeException e) {
+            if (!isOutOfMemory(e)) {
+                throw e;
+            }
+            logger.warn("Inkling: the draft ran out of GPU memory absorbing the context at position {}; the request goes on without a draft", at);
+            return false;
+        }
     }
 
     /** Closes a draft context and gives its bytes back to the budget. Called with {@code lock} held. */
@@ -1202,8 +1242,12 @@ public final class InklingTp implements LanguageModel, ModelExecutor, AutoClosea
                         ds.reserved = bytes;
                     } catch (Throwable t) {
                         draftBudget.release(bytes);
-                        giveBack(states);
-                        throw t;
+                        ds = null;
+                        if (!(t instanceof RuntimeException && isOutOfMemory(t))) {
+                            giveBack(states);
+                            throw t;
+                        }
+                        logger.warn("Inkling: no GPU memory for the draft context of a request of {} tokens; it decodes without a draft", promptLen);
                     }
                 } else {
                     logger.info("Inkling: a request of {} tokens decodes without a draft (draft context budget {} of {} MB used)",
@@ -1430,7 +1474,8 @@ public final class InklingTp implements LanguageModel, ModelExecutor, AutoClosea
                 dropDraft(requestId);
                 ds = null;
             }
-            final InklingDraft.State fds = ds;
+            final InklingDraft.State[] dref = {ds};         // null once the draft is dropped
+            final boolean[] draftFailed = {false};
             final int tapRank = draftTapRank();
             int limit = st[0].maxChunk(args);
             int pos = from;
@@ -1452,13 +1497,19 @@ public final class InklingTp implements LanguageModel, ModelExecutor, AutoClosea
                 boolean wantLogits = last && end == to;
                 final int at = pos;
                 Tensor t = ranks.forward(st, ids, wantLogits ? null : new int[0], null,
-                        fds == null ? null : r -> r == tapRank ? (taps -> draft.absorb(fds, taps, at)) : null);
+                        dref[0] == null ? null : r -> r == tapRank
+                                ? (taps -> draftFailed[0] |= !absorbSafely(dref[0], taps, at)) : null);
+                if (draftFailed[0]) {
+                    dropDraft(requestId);
+                    dref[0] = null;
+                    draftFailed[0] = false;
+                }
                 if (wantLogits) {
                     logits = t;
                 }
                 pos = end;
                 if (prefixCache != null && prefixReuse && isSnapshotPosition(pos) && pos < prompt.length && pos <= SNAPSHOT_MAX) {
-                    store(st, fds, Arrays.copyOf(prompt, pos));
+                    store(st, dref[0], Arrays.copyOf(prompt, pos));
                 }
             }
             return logits;
@@ -1682,11 +1733,20 @@ public final class InklingTp implements LanguageModel, ModelExecutor, AutoClosea
             if (next == null) {
                 // first round of a request: its drafts come from the context absorbed during prefill
                 int idx = i;
-                next = onDraftThread(() -> {
-                    try (var guard = Tensor.noGradGuard()) {
-                        return scoped0(() -> draft.draft(ds[idx], lastTokens[idx], states[idx][0].length));
+                try {
+                    next = onDraftThread(() -> {
+                        try (var guard = Tensor.noGradGuard()) {
+                            return scoped0(() -> draft.draft(ds[idx], lastTokens[idx], states[idx][0].length));
+                        }
+                    });
+                } catch (RuntimeException e) {
+                    if (!isOutOfMemory(e)) {
+                        throw e;
                     }
-                });
+                    // the draft is optional: this request decodes plainly from now on
+                    dropDraft(requestIds[i]);
+                    throw new UnsupportedOperationException("request " + requestIds[i] + " ran the draft out of GPU memory", e);
+                }
             }
             rows[i][0] = lastTokens[i];
             System.arraycopy(next, 0, rows[i], 1, rowsPer - 1);

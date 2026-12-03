@@ -179,7 +179,7 @@ public final class Aten {
 
     private static String lastError() {
         MemorySegment p = smile_torch_h.smile_last_error();
-        return p.equals(MemorySegment.NULL) ? "unknown error" : p.reinterpret(4096).getString(0);
+        return p.equals(MemorySegment.NULL) ? "unknown error" : p.reinterpret(Long.MAX_VALUE).getString(0);   // CUDA out-of-memory texts exceed 4096 bytes
     }
 
     private static void push(Arena arena, MemorySegment a, Object arg) throws Throwable {
