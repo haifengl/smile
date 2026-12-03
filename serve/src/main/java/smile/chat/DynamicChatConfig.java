@@ -77,6 +77,25 @@ public final class DynamicChatConfig {
         return defaultValue;
     }
 
+    private static Optional<Double> optOptionalDouble(JsonObject json, JsonObject nested, Optional<Double> defaultValue, String... keys) {
+        for (String k : keys) {
+            for (JsonObject src : new JsonObject[]{nested, json}) {
+                if (src != null && src.containsKey(k)) {
+                    Object val = src.getValue(k);
+                    if (val == null) return Optional.empty();
+                    if (val instanceof Number n) return Optional.of(n.doubleValue());
+                    String s = val.toString().trim();
+                    if (s.isEmpty()) return Optional.empty();
+                    try {
+                        return Optional.of(Double.parseDouble(s));
+                    } catch (NumberFormatException ignored) {
+                    }
+                }
+            }
+        }
+        return defaultValue;
+    }
+
     private static double optDouble(JsonObject json, JsonObject nested, double defaultValue, String... keys) {
         for (String k : keys) {
             if (nested != null && nested.containsKey(k)) {
@@ -141,6 +160,8 @@ public final class DynamicChatConfig {
                 "vision_device", "visionDevice", "vision-device", "vision.device");
         Optional<Integer> dsparkDevice = optOptionalInt(overrides, nested, base.dsparkDevice(),
                 "dspark_device", "dsparkDevice", "dspark-device", "dspark.device");
+        Optional<Double> temperature = optOptionalDouble(overrides, nested, base.temperature(), "temperature");
+        Optional<Double> topP = optOptionalDouble(overrides, nested, base.topP(), "top_p", "topP", "top-p");
         int tensorParallelSize = optInt(overrides, nested, base.tensorParallelSize(), "tensor_parallel_size", "tensorParallelSize", "tensor-parallel-size");
         int pipelineParallelSize = optInt(overrides, nested, base.pipelineParallelSize(), "pipeline_parallel_size", "pipelineParallelSize", "pipeline-parallel-size");
         int modelLoaderThreads = optInt(overrides, nested, base.modelLoaderThreads(), "model_loader_threads", "modelLoaderThreads", "model-loader-threads");
@@ -164,6 +185,8 @@ public final class DynamicChatConfig {
             @Override public String devices() { return devices; }
             @Override public Optional<Integer> visionDevice() { return visionDevice; }
             @Override public Optional<Integer> dsparkDevice() { return dsparkDevice; }
+            @Override public Optional<Double> temperature() { return temperature; }
+            @Override public Optional<Double> topP() { return topP; }
             @Override public int tensorParallelSize() { return tensorParallelSize; }
             @Override public int pipelineParallelSize() { return pipelineParallelSize; }
             @Override public int modelLoaderThreads() { return modelLoaderThreads; }

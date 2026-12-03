@@ -164,6 +164,26 @@ public interface ChatServiceConfig {
     Optional<Integer> dsparkDevice();
 
     /**
+     * Server-wide default sampling temperature for requests that do not set one. Precedence for a
+     * request: its own {@code temperature}, then this property, then {@code temperature} from the
+     * checkpoint's {@code generation_config.json}, then {@code 1.0}. Must be {@code >= 0}
+     * ({@code 0} is greedy); an invalid value is ignored with a warning.
+     *
+     * <p>Property: {@code smile.chat.temperature} (env {@code SMILE_CHAT_TEMPERATURE}).
+     */
+    Optional<Double> temperature();
+
+    /**
+     * Server-wide default nucleus-sampling threshold for requests that do not set {@code top_p}.
+     * Same precedence as {@link #temperature()}: request, this property, {@code top_p} from
+     * {@code generation_config.json}, then {@code 1.0} (no truncation). Must be in {@code (0, 1]}.
+     *
+     * <p>Property: {@code smile.chat.top-p} (env {@code SMILE_CHAT_TOP_P}).
+     */
+    @WithName("top-p")
+    Optional<Double> topP();
+
+    /**
      * Tensor-parallel size. When greater than 1 and {@link #devices()} has a
      * single entry {@code d}, ranks use consecutive devices
      * {@code d .. d+tensorParallelSize-1}. When {@link #devices()} lists

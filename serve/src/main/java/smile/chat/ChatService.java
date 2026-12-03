@@ -103,6 +103,8 @@ public class ChatService implements OpenAiModelContributor {
      * name). Independent of family-prefixed {@code toString()} labels.
      */
     private volatile String modelId = "unknown";
+    /** Sampling parameters for requests that set none; resolved when a model is loaded. */
+    private volatile SamplingDefaults sampling = SamplingDefaults.FALLBACK;
     /** OpenAI {@code owned_by} value for the loaded model. */
     private volatile String ownedBy = ModelObject.UNKNOWN_OWNER;
     /** Unix epoch seconds when the model finished loading. */
@@ -205,6 +207,23 @@ public class ChatService implements OpenAiModelContributor {
                     modelSpec);
             throw new BadRequestException("Cannot load model '" + modelSpec + "': no suitable Torch/CUDA or ONNX Runtime GenAI provider available");
         }
+
+        // After the load, so a Hugging Face repo id has been downloaded into the cache.
+        SamplingDefaults resolved = SamplingDefaults.resolve(
+                SamplingDefaults.checkpointDir(modelSpec).orElse(null), effConfig.temperature(), effConfig.topP());
+        this.sampling = resolved;
+        logger.infof("Sampling defaults for requests that set none: temperature=%s, top_p=%s (%s)",
+                resolved.temperature(), resolved.topP(), resolved.source());
+    }
+
+    /** The request's temperature, or the server default when it sets none. */
+    private double temperature(CompletionRequest request) {
+        return request.temperature != null ? request.temperature : sampling.temperature();
+    }
+
+    /** The request's top-p, or the server default when it sets none. */
+    private double topP(CompletionRequest request) {
+        return request.topP != null ? request.topP : sampling.topP();
     }
 
     /**
@@ -936,7 +955,7 @@ public class ChatService implements OpenAiModelContributor {
                     int maxGenLen = request.resolveMaxTokens(model.maxSeqLen(), mm.inputIds().length);
                     promptLen = mm.inputIds().length;
                     genReq = smile.llm.engine.GenerationRequest.ofMultimodal(
-                            mm, maxGenLen, request.temperature, request.topP,
+                            mm, maxGenLen, temperature(request), topP(request),
                             request.logprobs, request.seed, listener, chatOptions,
                             speculative, speculativeTokens);
                 } else if (model instanceof smile.llm.model.glm.Glm glm && glm.isMultimodal()) {
@@ -952,7 +971,7 @@ public class ChatService implements OpenAiModelContributor {
                     int maxGenLen = request.resolveMaxTokens(model.maxSeqLen(), mm.inputIds().length);
                     promptLen = mm.inputIds().length;
                     genReq = smile.llm.engine.GenerationRequest.ofMultimodal(
-                            mm, maxGenLen, request.temperature, request.topP,
+                            mm, maxGenLen, temperature(request), topP(request),
                             request.logprobs, request.seed, listener, chatOptions,
                             speculative, speculativeTokens);
                 } else if (model instanceof smile.llm.model.inkling.Inkling inkling && inkling.isMultimodal()) {
@@ -968,7 +987,7 @@ public class ChatService implements OpenAiModelContributor {
                     int maxGenLen = request.resolveMaxTokens(model.maxSeqLen(), mm.inputIds().length);
                     promptLen = mm.inputIds().length;
                     genReq = smile.llm.engine.GenerationRequest.ofMultimodal(
-                            mm, maxGenLen, request.temperature, request.topP,
+                            mm, maxGenLen, temperature(request), topP(request),
                             request.logprobs, request.seed, listener, chatOptions,
                             speculative, speculativeTokens);
                 } else if (model instanceof smile.llm.model.inkling.InklingTp tp && tp.isMultimodal()) {
@@ -983,7 +1002,7 @@ public class ChatService implements OpenAiModelContributor {
                     int maxGenLen = request.resolveMaxTokens(model.maxSeqLen(), mm.inputIds().length);
                     promptLen = mm.inputIds().length;
                     genReq = smile.llm.engine.GenerationRequest.ofMultimodal(
-                            mm, maxGenLen, request.temperature, request.topP,
+                            mm, maxGenLen, temperature(request), topP(request),
                             request.logprobs, request.seed, listener, chatOptions,
                             speculative, speculativeTokens);
                 } else if (!(model instanceof Qwen qwen) || !qwen.isMultimodal()) {
@@ -997,7 +1016,7 @@ public class ChatService implements OpenAiModelContributor {
                     int maxGenLen = request.resolveMaxTokens(model.maxSeqLen(), mm.inputIds().length);
                     promptLen = mm.inputIds().length;
                     genReq = smile.llm.engine.GenerationRequest.ofMultimodal(
-                            mm, maxGenLen, request.temperature, request.topP,
+                            mm, maxGenLen, temperature(request), topP(request),
                             request.logprobs, request.seed, listener, chatOptions,
                             speculative, speculativeTokens);
                 }
@@ -1008,7 +1027,7 @@ public class ChatService implements OpenAiModelContributor {
                     int maxGenLen = request.resolveMaxTokens(model.maxSeqLen(), prompt.length);
                     promptLen = prompt.length;
                     genReq = smile.llm.engine.GenerationRequest.ofTokens(
-                            prompt, maxGenLen, request.temperature, request.topP,
+                            prompt, maxGenLen, temperature(request), topP(request),
                             request.logprobs, request.seed, listener, chatOptions,
                             speculative, speculativeTokens);
                 }
@@ -1017,7 +1036,7 @@ public class ChatService implements OpenAiModelContributor {
                 int maxGenLen = request.resolveMaxTokens(model.maxSeqLen(), 0);
                 promptLen = 0;
                 genReq = smile.llm.engine.GenerationRequest.ofTokens(
-                        new int[0], maxGenLen, request.temperature, request.topP,
+                        new int[0], maxGenLen, temperature(request), topP(request),
                         request.logprobs, request.seed, listener, chatOptions,
                         speculative, speculativeTokens);
             }
@@ -1054,7 +1073,7 @@ public class ChatService implements OpenAiModelContributor {
                 if (model instanceof GenAiChatModel) {
                     Message[] materialized = GenAiMediaMaterializer.materialize(messages);
                     ChatCompletion result = model.chat(materialized, genReq.maxGenLen(),
-                            request.temperature, request.topP, request.logprobs, request.seed,
+                            temperature(request), topP(request), request.logprobs, request.seed,
                             listener, handle::isAborted);
                     result = smile.llm.tool.ToolCallPostProcessor.apply(result, chatOptions);
                     if (!handle.isAborted()) {
@@ -1069,7 +1088,7 @@ public class ChatService implements OpenAiModelContributor {
                         "Multimodal chat requires a GenAI vision model or Qwen VL + InferenceEngine");
             }
             ChatCompletion result = model.generate(genReq.promptTokens(), genReq.maxGenLen(),
-                    request.temperature, request.topP, request.logprobs, request.seed,
+                    temperature(request), topP(request), request.logprobs, request.seed,
                     listener, handle::isAborted);
             result = smile.llm.tool.ToolCallPostProcessor.apply(result, chatOptions);
             if (!handle.isAborted()) {

@@ -64,10 +64,17 @@ public class CompletionRequest {
      * Takes precedence when non-null.
      */
     public Integer maxCompletionTokens;
-    /** Sampling temperature; higher values → more random. Default: {@code 0.6}. */
-    public double temperature = 0.6;
-    /** Nucleus-sampling top-p threshold. Default: {@code 0.9}. */
-    public double topP = 0.9;
+    /**
+     * Sampling temperature; higher values → more random, {@code 0} is greedy. When {@code null} or
+     * omitted the server default applies ({@link SamplingDefaults}: {@code smile.chat.temperature},
+     * else the checkpoint's {@code generation_config.json}, else {@code 1.0}).
+     */
+    public Double temperature;
+    /**
+     * Nucleus-sampling top-p threshold, in {@code (0, 1]}. When {@code null} or omitted the server
+     * default applies (same sources as {@link #temperature}; {@code 1.0} = no truncation).
+     */
+    public Double topP;
     /** Whether to include log-probabilities in the response. Default: {@code false}. */
     public boolean logprobs = false;
     /** Random seed for reproducible generation ({@code 0} = non-deterministic). */

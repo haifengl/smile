@@ -19,6 +19,7 @@ package smile.chat;
 
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.Optional;
 import io.quarkus.test.junit.QuarkusTest;
 import io.restassured.http.ContentType;
 import io.vertx.core.json.JsonObject;
@@ -229,6 +230,26 @@ public class ChatServiceTest {
                 });
             }
         }
+    }
+
+    @Test
+    public void testGivenSamplingOverridesThenOverlayCarriesThem() {
+        ChatServiceConfig set = DynamicChatConfig.overlay(chatServiceConfig, "m",
+                new JsonObject().put("temperature", 0.4).put("top_p", 0.7));
+        assertEquals(Optional.of(0.4), set.temperature());
+        assertEquals(Optional.of(0.7), set.topP());
+
+        ChatServiceConfig camel = DynamicChatConfig.overlay(chatServiceConfig, "m",
+                new JsonObject().put("topP", "0.6"));
+        assertEquals(Optional.of(0.6), camel.topP());
+
+        ChatServiceConfig cleared = DynamicChatConfig.overlay(chatServiceConfig, "m",
+                new JsonObject().put("temperature", (Object) null));
+        assertTrue(cleared.temperature().isEmpty());
+
+        ChatServiceConfig untouched = DynamicChatConfig.overlay(chatServiceConfig, "m", null);
+        assertEquals(chatServiceConfig.temperature(), untouched.temperature());
+        assertEquals(chatServiceConfig.topP(), untouched.topP());
     }
 
     @Test
