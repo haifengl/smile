@@ -92,11 +92,16 @@ public final class InklingTp implements LanguageModel, ModelExecutor, AutoClosea
     private static final int SNAPSHOT_EVERY = Integer.getInteger("smile.inkling.prefix.every", 4096);
     private static final int SNAPSHOT_MAX = Integer.getInteger("smile.inkling.prefix.max", 32768);
     private static final int SNAPSHOT_MIN = Integer.getInteger("smile.inkling.prefix.min", 256);
-    /** Longest request (tokens) that gets a draft context. */
-    private static final int DRAFT_MAX_CONTEXT = Integer.getInteger("smile.inkling.draft.maxctx", 262144);
+    /**
+     * Longest request (tokens) that gets a draft context. Measured on 8 x A100-80GB: with a draft at 99k tokens a request
+     * decodes 21 % faster than without (69.5 against 57.2 tok/s; 2x at short context), and a 198k-token request with a draft
+     * ran the draft's GPU out of memory (the context is 4 GB there and absorbing a 4096-token chunk needs several GB more),
+     * so the default stays at 65536.
+     */
+    private static final int DRAFT_MAX_CONTEXT = Integer.getInteger("smile.inkling.draft.maxctx", 65536);
     /**
      * Memory (MB) all draft contexts together may hold on the draft's GPU (20 KiB per token): the default is what four requests
-     * of the former 65536-token limit used. A request whose draft context does not fit decodes without a draft.
+     * of the 65536-token limit use. A request whose draft context does not fit decodes without a draft.
      */
     private static final long DRAFT_BUDGET_MB = Long.getLong("smile.inkling.draft.budget.mb", 5120L);
     private final DraftBudget draftBudget = new DraftBudget(DRAFT_BUDGET_MB << 20);
