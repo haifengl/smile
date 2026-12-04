@@ -290,6 +290,9 @@ public class ChatCompletionResource {
                         var choice = new ChatCompletionChunk.Choice(0, delta, null, reason);
                         var event = new ChatCompletionChunk(id, "chat.completion.chunk", created, modelName, List.of(choice));
                         emitter.emit(toJson(event));
+                        if (request.includeUsage()) {
+                            emitter.emit(toJson(ChatCompletionChunk.usage(id, created, modelName, ChatCompletionObject.usageOf(completion))));
+                        }
                         emitter.emit("[DONE]");
                         emitter.complete();
                     });
@@ -395,6 +398,9 @@ public class ChatCompletionResource {
                         var event = new ChatCompletionChunk(
                                 id, "chat.completion.chunk", created, modelName, List.of(choice));
                         emitter.emit(toJson(event));
+                        if (request.includeUsage()) {
+                            emitter.emit(toJson(ChatCompletionChunk.usage(id, created, modelName, ChatCompletionObject.usageOf(completion))));
+                        }
                         emitter.emit("[DONE]");
                         emitter.complete();
                     }

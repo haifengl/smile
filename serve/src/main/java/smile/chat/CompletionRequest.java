@@ -85,6 +85,11 @@ public class CompletionRequest {
      * OpenAI {@code chat.completion} JSON body.
      */
     public Boolean stream = Boolean.FALSE;
+    /**
+     * OpenAI {@code stream_options}. With {@code {"include_usage": true}} a streaming response ends with one more chunk,
+     * before {@code [DONE]}, whose {@code choices} is empty and whose {@code usage} holds the token counts.
+     */
+    public StreamOptions streamOptions;
     /** OpenAI tools array; may be {@code null}. */
     public JsonNode tools;
     /**
@@ -148,6 +153,19 @@ public class CompletionRequest {
             requested = 0;
         }
         return Math.min(requested, remaining);
+    }
+
+    /** The {@code stream_options} object ({@code include_usage}; unknown options are ignored). */
+    @com.fasterxml.jackson.annotation.JsonIgnoreProperties(ignoreUnknown = true)
+    @JsonNaming(PropertyNamingStrategies.SnakeCaseStrategy.class)
+    public static class StreamOptions {
+        /** Whether the stream ends with a chunk carrying the token usage. */
+        public Boolean includeUsage;
+    }
+
+    /** @return whether a streaming response must end with a usage chunk ({@code stream_options.include_usage}). */
+    public boolean includeUsage() {
+        return streamOptions != null && Boolean.TRUE.equals(streamOptions.includeUsage);
     }
 
     /**

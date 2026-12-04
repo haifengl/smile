@@ -37,7 +37,8 @@ import io.quarkus.runtime.annotations.RegisterForReflection;
  * @param object  always {@code "chat.completion.chunk"}.
  * @param created the Unix timestamp (seconds) when the request was created.
  * @param model   the model that generated the completion.
- * @param choices the list of completion choices (one element for non-batch requests).
+ * @param choices the list of completion choices (one element for non-batch requests; empty in the usage chunk).
+ * @param usage   token usage, only in the last chunk of a request with {@code stream_options.include_usage}; omitted otherwise.
  *
  * @author Haifeng Li
  */
@@ -49,7 +50,18 @@ public record ChatCompletionChunk(
         String object,
         long created,
         String model,
-        List<Choice> choices) {
+        List<Choice> choices,
+        @JsonInclude(JsonInclude.Include.NON_NULL) ChatCompletionObject.Usage usage) {
+
+    /** A chunk without usage. */
+    public ChatCompletionChunk(String id, String object, long created, String model, List<Choice> choices) {
+        this(id, object, created, model, choices, null);
+    }
+
+    /** The extra last chunk of a stream with {@code include_usage}: no choices, only the token counts. */
+    public static ChatCompletionChunk usage(String id, long created, String model, ChatCompletionObject.Usage usage) {
+        return new ChatCompletionChunk(id, "chat.completion.chunk", created, model, List.of(), usage);
+    }
 
     /**
      * A single completion choice within the chunk.

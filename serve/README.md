@@ -2038,6 +2038,7 @@ stopping peer in-flight generations.
 | `logprobs` | `boolean` | `false` | Include log-probabilities |
 | `seed` | `long` | `0` | Random seed (0 = non-deterministic) |
 | `stream` | `boolean` | `false` | `true` → SSE chunks; `false`/omitted → single `chat.completion` JSON |
+| `stream_options` | `object` | _(none)_ | `{"include_usage": true}` adds one last chunk before `data: [DONE]`: `choices` is `[]` and `usage` holds `prompt_tokens`, `completion_tokens` and `total_tokens`. The other chunks carry no `usage` field. Other options are ignored |
 | `tools` | `array` | — | OpenAI tool definitions (`type: function`) for Qwen3.8 / Qwen3.5 / Qwen3 |
 | `tool_choice` | `string\|object` | `auto` | `auto` / `none` / `required` / `{"type":"function","function":{"name":"…"}}` |
 | `parallel_tool_calls` | `boolean` | `true` | Allow multiple tool calls in one assistant turn |

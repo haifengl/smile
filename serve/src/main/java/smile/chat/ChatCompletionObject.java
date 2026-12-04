@@ -59,18 +59,26 @@ public record ChatCompletionObject(
      */
     public static ChatCompletionObject of(String id, long created, String modelName,
                                           ChatCompletion completion) {
-        FinishReason reason = completion != null ? completion.reason() : FinishReason.stop;
+        return of(id, created, modelName, completion, usageOf(completion));
+    }
+
+    /** Token counts of a completion (zeros when it is {@code null}). */
+    public static Usage usageOf(ChatCompletion completion) {
         int promptTokens = completion != null && completion.promptTokens() != null
                 ? completion.promptTokens().length : 0;
         int completionTokens = completion != null && completion.completionTokens() != null
                 ? completion.completionTokens().length : 0;
+        return new Usage(promptTokens, completionTokens, promptTokens + completionTokens);
+    }
 
+    private static ChatCompletionObject of(String id, long created, String modelName,
+                                           ChatCompletion completion, Usage usage) {
+        FinishReason reason = completion != null ? completion.reason() : FinishReason.stop;
         Choice choice = new Choice(
                 0,
                 ChatMessageObject.of(completion),
                 null,
                 reason);
-        Usage usage = new Usage(promptTokens, completionTokens, promptTokens + completionTokens);
         return new ChatCompletionObject(id, "chat.completion", created, modelName, List.of(choice), usage);
     }
 
