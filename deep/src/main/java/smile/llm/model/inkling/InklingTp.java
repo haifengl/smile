@@ -110,7 +110,13 @@ public final class InklingTp implements LanguageModel, ModelExecutor, AutoClosea
     private InklingDraft draft;
     private final Device draftDevice;
     private final int draftRank;
-    private final Map<Integer, DraftGraph> draftGraphs = new java.util.HashMap<>();
+    /**
+     * Whether the draft is split over all the ranks of the group (6 of 48 query heads, 1 of 8 key/value heads and 1/8 of the
+     * FFN columns each, so a draft context costs 1/8 of its bytes per GPU and no GPU is the tightest one) instead of living
+     * whole on one GPU. Every rank then absorbs the taps and runs the draft in lockstep (two all-reduces per draft layer).
+     */
+    private final boolean draftSharded;
+    private final Map<Integer, DraftGraph> draftGraphs = new java.util.concurrent.ConcurrentHashMap<>();
     private InklingDraft.State padDraft;
     private boolean specDisabled;
     /** Per request: the single draft context on {@link #draftDevice}, and the drafts already computed for its next anchor. */
@@ -213,18 +219,26 @@ public final class InklingTp implements LanguageModel, ModelExecutor, AutoClosea
         }
     }
 
+    /** Key of a rank's draft graph for a verify shape. */
+    private int graphKey(int shapeKey, int rank) {
+        return draftSharded ? shapeKey * 16 + rank : shapeKey;
+    }
+
     /** The captured commit + absorb + draft (or draft-only when DSpark is on an external GPU) of one (requests, rows) shape. */
     private final class DraftGraph {
         final int reqs, rowsPer;
         final VerifyGraph verify;
         final InklingDraft draft;
         final boolean external;
+        /** The rank whose slice of the draft contexts this graph reads (0 unless the draft is sharded). */
+        final int rank;
         final Tensor anchor, p0, ptrs, rowT, row8, first, freq;
         final Tensor extTaps, extAccepted;
         Tensor out;
         java.lang.foreign.MemorySegment graph;
 
-        DraftGraph(Device dev, InklingDraft draft, VerifyGraph verify, int reqs, int rowsPer, boolean external) {
+        DraftGraph(Device dev, InklingDraft draft, VerifyGraph verify, int reqs, int rowsPer, boolean external, int rank) {
+            this.rank = rank;
             this.verify = verify;
             this.draft = draft;
             this.reqs = reqs;
@@ -267,7 +281,7 @@ public final class InklingTp implements LanguageModel, ModelExecutor, AutoClosea
             int[] pv = new int[reqs];
             for (int i = 0; i < reqs; i++) {
                 boolean real = i < ds.length;
-                long[] row = (real ? ds[i] : padDraft).pointers();
+                long[] row = InklingDraft.part(real ? ds[i] : padDraft, rank).pointers();
                 System.arraycopy(row, 0, pt, i * stride, stride);
                 av[i] = real ? anchors[i] : 0;
                 pv[i] = real ? states[i].length : 0;
@@ -298,8 +312,10 @@ public final class InklingTp implements LanguageModel, ModelExecutor, AutoClosea
         AuxDevicePlacement.Target dsparkTarget = resolved.dspark();
         this.visionDevice = visionTarget.device();
         this.visionRank = visionTarget.tpRank();
-        this.draftDevice = dsparkTarget.device();
-        this.draftRank = dsparkTarget.tpRank();
+        this.draftSharded = Boolean.getBoolean("smile.inkling.draft.shard") && devices.length > 1 && resolved.loadDraft()
+                && !dsparkTarget.explicit() && dsparkTarget.tpRank() >= 0;
+        this.draftDevice = draftSharded ? Device.CUDA(devices[0]) : dsparkTarget.device();
+        this.draftRank = draftSharded ? 0 : dsparkTarget.tpRank();
         // the budget is per rank (every rank holds its share of each snapshot)
         long cacheMb = Long.getLong("smile.inkling.prefix.cache.mb", 4096L);
         this.prefixCache = cacheMb > 0 ? new InklingPrefixCache(cacheMb << 20) : null;
@@ -341,7 +357,23 @@ public final class InklingTp implements LanguageModel, ModelExecutor, AutoClosea
             logger.info("Inkling decode: fused kernels on {} ranks", devices.length);
             if (SPECULATE && resolved.loadDraft()) {
                 int tapRank = draftTapRank();
-                if (draftRank >= 0) {
+                if (draftSharded) {
+                    List<InklingDraft> slices = ranks.onRanks(r -> {
+                        try {
+                            InklingDraft d = InklingDraft.load(dir.toString(), ranks.model(r), contexts[r].device, ranks.model(r).shard);
+                            if (d != null) {
+                                ranks.model(r).tapIds = d.taps();
+                            }
+                            return d;
+                        } catch (IOException e) {
+                            throw new java.io.UncheckedIOException(e);
+                        }
+                    });
+                    if (slices.get(0) != null) {
+                        this.draft = InklingDraft.join(slices.toArray(new InklingDraft[0]), ranks);
+                        this.padDraft = draft.newState(64);
+                    }
+                } else if (draftRank >= 0) {
                     this.draft = ranks.onRank(draftRank, () -> {
                         try {
                             InklingDraft d = InklingDraft.load(dir.toString(), ranks.model(draftRank), draftDevice);
@@ -364,7 +396,8 @@ public final class InklingTp implements LanguageModel, ModelExecutor, AutoClosea
                 }
                 if (this.draft != null) {
                     logger.info("Inkling DSpark draft loaded on {} ({} drafts per block, {} taps)",
-                            dsparkTarget.describe(), draft.drafts(), draft.taps().length);
+                            draftSharded ? "all " + devices.length + " ranks (heads and FFN sharded)" : dsparkTarget.describe(),
+                            draft.drafts(), draft.taps().length);
                 }
             }
             if (GRAPHS && smile.torch.Native.cudaGraphAvailable()) {
@@ -395,7 +428,8 @@ public final class InklingTp implements LanguageModel, ModelExecutor, AutoClosea
 
     /** Runs a draft operation on the draft rank's thread (if in-group) or directly (if external GPU). */
     private <T> T onDraftThread(Supplier<T> task) {
-        return draftRank >= 0 ? ranks.onRank(draftRank, task) : task.get();
+        // a sharded draft's operations fan out to the ranks themselves
+        return draftRank >= 0 && !draftSharded ? ranks.onRank(draftRank, task) : task.get();
     }
 
     /**
@@ -587,7 +621,7 @@ public final class InklingTp implements LanguageModel, ModelExecutor, AutoClosea
             RankContext c = contexts[r];
             int nb = reqs * rowsPer;
             try (var guard = Tensor.noGradGuard()) {
-                VerifyGraph g = new VerifyGraph(c, nb, rowsPer, r == tapRank ? draft.taps().length : 0);
+                VerifyGraph g = new VerifyGraph(c, nb, rowsPer, draftSharded || r == tapRank ? draft.taps().length : 0);
                 g.fill(c, new InklingState[0], new int[0][]);
                 Tensor warm = Ix.stepScoped(() -> c.decoder.forward(nb, rowsPer, g.ids, g.pos, g.tbl, null, g.taps));
                 smile.torch.Aten.one("aten::sum", warm).doubleValue();
@@ -601,8 +635,8 @@ public final class InklingTp implements LanguageModel, ModelExecutor, AutoClosea
                 }
                 g.logits.detachFromScopes();
                 c.verify.put(key, g);
-                if (!externalDraft && r == draftRank) {
-                    DraftGraph dg = new DraftGraph(c.device, draft, g, reqs, rowsPer, false);
+                if (!externalDraft && (draftSharded || r == draftRank)) {
+                    DraftGraph dg = new DraftGraph(c.device, draft.slice(r), g, reqs, rowsPer, false, r);
                     dg.fill(c.device, new InklingDraft.State[0], new InklingState[0], new int[0]);
                     Tensor w2 = Ix.stepScoped(() -> dg.body(c));
                     smile.torch.Aten.one("aten::sum", w2).doubleValue();
@@ -615,7 +649,7 @@ public final class InklingTp implements LanguageModel, ModelExecutor, AutoClosea
                         smile.torch.Native.cudaGraphCaptureEnd(dg.graph);
                     }
                     dg.out.detachFromScopes();
-                    draftGraphs.put(key, dg);
+                    draftGraphs.put(graphKey(key, r), dg);
                 }
                 return true;
             } catch (RuntimeException e) {
@@ -627,7 +661,7 @@ public final class InklingTp implements LanguageModel, ModelExecutor, AutoClosea
         if (draftOk && externalDraft) {
             try (var guard = Tensor.noGradGuard()) {
                 VerifyGraph g0 = contexts[tapRank].verify.get(key);
-                DraftGraph dg = new DraftGraph(draftDevice, draft, g0, reqs, rowsPer, true);
+                DraftGraph dg = new DraftGraph(draftDevice, draft, g0, reqs, rowsPer, true, 0);
                 dg.fill(draftDevice, new InklingDraft.State[0], new InklingState[0], new int[0]);
                 Tensor w2 = Ix.stepScoped(() -> dg.body(null));
                 smile.torch.Aten.one("aten::sum", w2).doubleValue();
@@ -640,7 +674,7 @@ public final class InklingTp implements LanguageModel, ModelExecutor, AutoClosea
                     smile.torch.Native.cudaGraphCaptureEnd(dg.graph);
                 }
                 dg.out.detachFromScopes();
-                draftGraphs.put(key, dg);
+                draftGraphs.put(graphKey(key, 0), dg);
             } catch (RuntimeException e) {
                 logger.warn("Inkling external draft graph capture failed on {} for {} x {}: {}",
                         draftDevice, reqs, rowsPer, e.toString());
@@ -981,8 +1015,7 @@ public final class InklingTp implements LanguageModel, ModelExecutor, AutoClosea
                 final int fpos = pos;
                 boolean wantLogits = last && end == to;
                 Tensor t = ranks.forward(st, chunk, wantLogits ? null : new int[0], null,
-                        dref[0] == null ? null : r -> r == tapRank
-                                ? (taps -> draftFailed[0] |= !absorbSafely(dref[0], taps, fpos)) : null,
+                        dref[0] == null ? null : tapSinks(dref[0], fpos, draftFailed),
                         positions == null ? null : r -> Ix.narrow(fis.embeds[r], 0, fis.before[fpos], positions.length), positions);
                 if (draftFailed[0]) {
                     dropDraft(requestId);
@@ -1137,7 +1170,7 @@ public final class InklingTp implements LanguageModel, ModelExecutor, AutoClosea
         try {
             ensureHeadroom();
             onDraftThread(() -> {
-                ds.grow(target);
+                draft.grow(ds, target);
                 return null;
             });
         } catch (Throwable t) {
@@ -1174,9 +1207,14 @@ public final class InklingTp implements LanguageModel, ModelExecutor, AutoClosea
      *
      * @return {@code false} if the GPU ran out of memory (the draft context is then incomplete).
      */
-    private boolean absorbSafely(InklingDraft.State ds, Tensor taps, int at) {
+    private java.util.function.IntFunction<java.util.function.Consumer<Tensor>> tapSinks(InklingDraft.State ds, int at, boolean[] failed) {
+        final int tapRank = draftTapRank();
+        return r -> draftSharded || r == tapRank ? (taps -> failed[0] |= !absorbSafely(r, ds, taps, at)) : null;
+    }
+
+    private boolean absorbSafely(int rank, InklingDraft.State ds, Tensor taps, int at) {
         try {
-            draft.absorb(ds, taps, at);
+            draft.slice(rank).absorb(InklingDraft.part(ds, rank), taps, at);
             return true;
         } catch (RuntimeException e) {
             if (!isOutOfMemory(e)) {
@@ -1192,7 +1230,7 @@ public final class InklingTp implements LanguageModel, ModelExecutor, AutoClosea
         draftBudget.release(ds.reserved);
         ds.reserved = 0;
         onDraftThread(() -> {
-            ds.close();
+            draft.closeState(ds);
             return null;
         });
     }
@@ -1497,8 +1535,7 @@ public final class InklingTp implements LanguageModel, ModelExecutor, AutoClosea
                 boolean wantLogits = last && end == to;
                 final int at = pos;
                 Tensor t = ranks.forward(st, ids, wantLogits ? null : new int[0], null,
-                        dref[0] == null ? null : r -> r == tapRank
-                                ? (taps -> draftFailed[0] |= !absorbSafely(dref[0], taps, at)) : null);
+                        dref[0] == null ? null : tapSinks(dref[0], at, draftFailed));
                 if (draftFailed[0]) {
                     dropDraft(requestId);
                     dref[0] = null;
@@ -1789,7 +1826,6 @@ public final class InklingTp implements LanguageModel, ModelExecutor, AutoClosea
             return null;
         });
         int nd = draft.drafts();
-        DraftGraph dg = draftGraphs.get(key);
         final boolean externalDraft = draftRank < 0;
         List<long[]> next = ranks.onRanks(r -> {
             RankContext c = contexts[r];
@@ -1804,12 +1840,13 @@ public final class InklingTp implements LanguageModel, ModelExecutor, AutoClosea
                 try {
                     smile.torch.Aten.call("aten::copy_", g.accepted, Tensor.of(kept, reqs).to(c.device), false);
                     long[] drafted = null;
-                    if (!externalDraft && r == draftRank) {
-                        dg.fill(c.device, ds, mine, anchors);
-                        smile.torch.Native.cudaGraphReplay(dg.graph);
-                        drafted = dg.out.to(Device.CPU()).longArray();
+                    if (!externalDraft && (draftSharded || r == draftRank)) {
+                        DraftGraph rg = draftGraphs.get(graphKey(key, r));
+                        rg.fill(c.device, ds, mine, anchors);
+                        smile.torch.Native.cudaGraphReplay(rg.graph);
+                        drafted = rg.out.to(Device.CPU()).longArray();
                         for (int i = 0; i < n; i++) {
-                            ds[i].absorbed = mine[i].length + kept[i];
+                            InklingDraft.part(ds[i], r).absorbed = mine[i].length + kept[i];
                         }
                     } else {
                         c.decoder.commit(reqs, rowsPer, g.tbl, g.accepted);
@@ -1846,6 +1883,7 @@ public final class InklingTp implements LanguageModel, ModelExecutor, AutoClosea
                         av[i] = real ? anchors[i] : 0;
                         pv[i] = real ? refStates[i].length - kept[i] : 0;
                     }
+                    DraftGraph dg = draftGraphs.get(graphKey(key, 0));
                     smile.torch.Aten.call("aten::copy_", dg.extAccepted, Tensor.of(kept, reqs).to(draftDevice), false);
                     smile.torch.Aten.call("aten::copy_", dg.extTaps, g0.taps.to(draftDevice), false);
                     smile.torch.Aten.call("aten::copy_", dg.ptrs, Tensor.of(pt, pt.length).to(draftDevice), false);
@@ -2006,7 +2044,7 @@ public final class InklingTp implements LanguageModel, ModelExecutor, AutoClosea
                 }
                 draftGraphs.clear();
                 if (padDraft != null) {
-                    padDraft.close();
+                    draft.closeState(padDraft);
                     padDraft = null;
                 }
                 return null;

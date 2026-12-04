@@ -20,6 +20,7 @@ import java.io.File;
 import java.io.IOException;
 import java.nio.file.Path;
 import java.util.HashSet;
+import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import smile.deep.tensor.Device;
@@ -75,6 +76,8 @@ public final class InklingDraft {
         long reserved;
         /** Which layers keep a ring of {@link Config#ringRows()} slots instead of one row per position. */
         final boolean[] ringLayer;
+        /** Sharded draft: this context's slice on every rank ({@code peers[r]} lives on rank {@code r}; this is rank 0's), else {@code null}. */
+        State[] peers;
 
         State(Config c, int capacity, Device device) {
             this(c, capacity, device, false);
@@ -167,6 +170,12 @@ public final class InklingDraft {
     }
 
     private final Config c;
+    /** This rank's share when the draft is sharded over the target's ranks ({@link InklingShard#SINGLE} otherwise). */
+    private final InklingShard shard;
+    /** Sharded draft: the slice of every rank ({@code slices[r]} lives on rank {@code r}); this object is {@code slices[0]}. */
+    private InklingDraft[] slices;
+    /** Sharded draft: runs a task on every rank's thread. */
+    private InklingRanks ranks;
     private boolean ring = Boolean.getBoolean("smile.inkling.draft.ring");
     private final InklingModelArgs args;
     private final Device device;
@@ -185,7 +194,22 @@ public final class InklingDraft {
 
     private static final int QKV = 0, KV_CTX = 1, O = 2, GATE_UP = 3, DOWN = 4, IN = 5, POST = 6, DFLARE = 7, QN = 8, KN = 9, KNC = 10;
 
-    private InklingDraft(Config c, InklingModel model, Device device, Map<String, Tensor> t) {
+    /** A rank's slice of a checkpoint matrix: {@code part} of {@code parts} equal blocks along {@code dim}, as an own copy. */
+    private static Tensor block(Tensor w, int dim, int index, int size) {
+        return contiguous(narrow(w, dim, (long) index * size, size)).copy();
+    }
+
+    private InklingDraft(Config global, InklingModel model, Device device, Map<String, Tensor> t) {
+        this(global, model, device, t, InklingShard.SINGLE);
+    }
+
+    private InklingDraft(Config global, InklingModel model, Device device, Map<String, Tensor> t, InklingShard shard) {
+        this.shard = shard;
+        int size = shard.size(), rk = shard.rank();
+        // a slice has its share of the query heads (with their key/value head) and of the FFN columns; everything else is whole
+        Config c = size == 1 ? global : new Config(global.hidden(), global.layers(), shard.part(global.heads()),
+                shard.part(global.kvHeads()), global.headDim(), shard.part(global.intermediate()), global.eps(), global.ropeTheta(),
+                global.local(), global.window(), global.block(), global.rank(), global.taps());
         this.c = c;
         this.args = model.args;
         this.device = device;
@@ -200,15 +224,26 @@ public final class InklingDraft {
         for (int i = 0; i < c.layers(); i++) {
             String p = "layers." + i + ".";
             String a = p + "self_attn.";
+            int qw = c.heads() * c.headDim(), kw = c.kvHeads() * c.headDim();
             layer[i] = new Tensor[]{
-                    keep(cat(0, t.get(a + "q_proj.weight"), t.get(a + "k_proj.weight"), t.get(a + "v_proj.weight"))),
-                    keep(cat(0, t.get(a + "k_proj_ctx.weight"), t.get(a + "v_proj_ctx.weight"))),
-                    keep(t.get(a + "o_proj.weight")),
-                    keep(cat(0, t.get(p + "mlp.gate_proj.weight"), t.get(p + "mlp.up_proj.weight"))),
-                    keep(t.get(p + "mlp.down_proj.weight")),
+                    keep(cat(0, block(t.get(a + "q_proj.weight"), 0, rk, qw), block(t.get(a + "k_proj.weight"), 0, rk, kw),
+                            block(t.get(a + "v_proj.weight"), 0, rk, kw))),
+                    keep(cat(0, block(t.get(a + "k_proj_ctx.weight"), 0, rk, kw), block(t.get(a + "v_proj_ctx.weight"), 0, rk, kw))),
+                    keep(size == 1 ? t.get(a + "o_proj.weight") : block(t.get(a + "o_proj.weight"), 1, rk, qw)),
+                    keep(cat(0, block(t.get(p + "mlp.gate_proj.weight"), 0, rk, c.intermediate()),
+                            block(t.get(p + "mlp.up_proj.weight"), 0, rk, c.intermediate()))),
+                    keep(size == 1 ? t.get(p + "mlp.down_proj.weight") : block(t.get(p + "mlp.down_proj.weight"), 1, rk, c.intermediate())),
                     keep(f32(t.get(p + "input_layernorm.weight"))), keep(f32(t.get(p + "post_attention_layernorm.weight"))),
                     keep(f32(t.get(p + "dflare_norm.weight"))), keep(f32(t.get(a + "q_norm.weight"))),
                     keep(f32(t.get(a + "k_norm.weight"))), keep(f32(t.get(a + "k_norm_ctx.weight")))};
+            if (size > 1) {
+                // the slices are own copies: free the full-size matrices now (each rank loads the whole file)
+                for (String n : new String[]{a + "q_proj.weight", a + "k_proj.weight", a + "v_proj.weight", a + "k_proj_ctx.weight",
+                        a + "v_proj_ctx.weight", a + "o_proj.weight", p + "mlp.gate_proj.weight", p + "mlp.up_proj.weight",
+                        p + "mlp.down_proj.weight"}) {
+                    t.get(n).close();
+                }
+            }
         }
         alpha = keep(o("aten::softmax.int", f32(t.get("fuse_weight")), -1L, null));
         maskEmbed = keep(t.get("mask_embed"));
@@ -253,6 +288,16 @@ public final class InklingDraft {
      * @throws IOException if the files cannot be read.
      */
     static InklingDraft load(String dir, InklingModel model, Device device) throws IOException {
+        return load(dir, model, device, InklingShard.SINGLE);
+    }
+
+    /**
+     * Loads one rank's slice of a checkpoint's draft ({@link InklingShard#SINGLE}: the whole draft).
+     *
+     * @param shard this rank's share of the draft's heads and FFN columns; the attention and FFN outputs are partial sums
+     *              that every call of {@link #draft} or {@link #round} completes with an all-reduce, so all ranks must run them together.
+     */
+    static InklingDraft load(String dir, InklingModel model, Device device, InklingShard shard) throws IOException {
         File mtp = new File(dir, "mtp.safetensors");
         JsonNode m = new ObjectMapper().readTree(new File(dir, "config.json")).get("mtp_config");
         if (!mtp.exists() || m == null || !"rnn_hidden".equals(m.path("markov_head_type").asString(""))) {
@@ -272,7 +317,8 @@ public final class InklingDraft {
                 m.get("block_size").asInt(), m.get("markov_rank").asInt(), taps);
         Set<String> names = new HashSet<>(SafeTensors.listTensors(mtp.getPath()));
         Map<String, Tensor> t = SafeTensors.read(mtp.getPath(), device, names).tensors();
-        return new InklingDraft(c, model, device, t);
+        InklingDraft d = new InklingDraft(c, model, device, t, shard);
+        return d;
     }
 
     /**
@@ -285,9 +331,20 @@ public final class InklingDraft {
      * @param length positions covered.
      * @param bytes  device memory held.
      */
-    record Snapshot(Tensor[] k, Tensor[] v, int[] start, int length, long bytes) implements AutoCloseable {
+    record Snapshot(Tensor[] k, Tensor[] v, int[] start, int length, long bytes, Snapshot[] peers) implements AutoCloseable {
+        Snapshot(Tensor[] k, Tensor[] v, int[] start, int length, long bytes) {
+            this(k, v, start, length, bytes, null);
+        }
+
         @Override
         public void close() {
+            if (peers != null) {
+                for (Snapshot p : peers) {
+                    if (p != null && p != this) {
+                        p.close();
+                    }
+                }
+            }
             for (int i = 0; i < k.length; i++) {
                 if (k[i] != null) {
                     k[i].close();
@@ -319,6 +376,15 @@ public final class InklingDraft {
      * @return the snapshot (the caller closes it).
      */
     Snapshot snapshot(State st, int length) {
+        if (slices != null) {
+            List<Snapshot> parts = everyRank(r -> slices[r].snapshotLocal(st.peers[r], length));
+            Snapshot first = parts.get(0);
+            return new Snapshot(first.k(), first.v(), first.start(), first.length(), first.bytes(), parts.toArray(new Snapshot[0]));
+        }
+        return snapshotLocal(st, length);
+    }
+
+    private Snapshot snapshotLocal(State st, int length) {
         if (st.absorbed < length) {
             throw new IllegalStateException("draft context ends at " + st.absorbed + ", the snapshot wants " + length);
         }
@@ -359,6 +425,17 @@ public final class InklingDraft {
      * @param s  the snapshot.
      */
     void restore(State st, Snapshot s) {
+        if (slices != null) {
+            everyRank(r -> {
+                slices[r].restoreLocal(st.peers[r], s.peers()[r]);
+                return null;
+            });
+            return;
+        }
+        restoreLocal(st, s);
+    }
+
+    private void restoreLocal(State st, Snapshot s) {
         if (st.absorbed != 0 || s.length > st.capacity) {
             throw new IllegalStateException("cannot restore a draft context of " + s.length + " positions into one at " + st.absorbed);
         }
@@ -408,8 +485,84 @@ public final class InklingDraft {
     }
 
     State newState(int capacity) {
+        if (slices != null) {
+            List<State> parts = everyRank(r -> slices[r].newStateLocal(capacity));
+            State[] all = parts.toArray(new State[0]);
+            all[0].peers = all;
+            return all[0];
+        }
+        return newStateLocal(capacity);
+    }
+
+    private State newStateLocal(int capacity) {
         return new State(c, capacity, device, ring);
     }
+
+    /** Runs a task on every rank's thread, without gradients (the caller's guard does not reach the rank threads). */
+    private <T> List<T> everyRank(java.util.function.IntFunction<T> task) {
+        return ranks.onRanks(r -> {
+            try (var guard = Tensor.noGradGuard()) {
+                return task.apply(r);
+            }
+        });
+    }
+
+    /** Joins the per-rank slices of a sharded draft ({@code slices[r]} was loaded on rank {@code r}); returns the one of rank 0. */
+    static InklingDraft join(InklingDraft[] slices, InklingRanks ranks) {
+        slices[0].slices = slices;
+        slices[0].ranks = ranks;
+        return slices[0];
+    }
+
+    /** @return whether the draft is split over the ranks of the target (every operation then runs on all of them). */
+    boolean sharded() {
+        return slices != null;
+    }
+
+    /** @return the draft of rank {@code r} (this one when not sharded). */
+    InklingDraft slice(int r) {
+        return slices == null ? this : slices[r];
+    }
+
+    /** @return rank {@code r}'s part of a request's context (the context itself when not sharded). */
+    static State part(State st, int r) {
+        return st.peers == null ? st : st.peers[r];
+    }
+
+    /** Grows a request's context to {@code capacity} positions on every rank holding a part of it. */
+    void grow(State st, int capacity) {
+        if (slices != null) {
+            everyRank(r -> {
+                st.peers[r].grow(capacity);
+                return null;
+            });
+        } else {
+            st.grow(capacity);
+        }
+    }
+
+    /** Frees a request's context on every rank holding a part of it. */
+    void closeState(State st) {
+        if (slices != null && st.peers != null) {
+            everyRank(r -> {
+                st.peers[r].close();
+                return null;
+            });
+        } else {
+            st.close();
+        }
+    }
+
+    /** Records that positions {@code [0, n)} have context rows (on every part). */
+    static void markAbsorbed(State st, int n) {
+        st.absorbed = n;
+        if (st.peers != null) {
+            for (State p : st.peers) {
+                p.absorbed = n;
+            }
+        }
+    }
+
 
     /**
      * Whether the sliding layers keep a ring of {@code window + block + 8} slots instead of one row per position (a fixed
@@ -418,6 +571,11 @@ public final class InklingDraft {
      */
     void setRing(boolean ring) {
         this.ring = ring;
+        if (slices != null) {
+            for (InklingDraft d : slices) {
+                d.ring = ring;
+            }
+        }
     }
 
     /** @return whether new states use rings for the sliding layers. */
@@ -561,6 +719,13 @@ public final class InklingDraft {
      * @return the draft tokens for positions {@code anchorPos + 1 ..}.
      */
     int[] draft(State st, int anchor, int anchorPos) {
+        if (slices != null) {
+            return everyRank(r -> scopedTask(() -> slices[r].draftLocal(st.peers[r], anchor, anchorPos))).get(0);
+        }
+        return draftLocal(st, anchor, anchorPos);
+    }
+
+    private int[] draftLocal(State st, int anchor, int anchorPos) {
         if (st.absorbed < anchorPos) {
             throw new IllegalStateException("draft context ends at " + st.absorbed + ", the anchor is at " + anchorPos);
         }
@@ -601,10 +766,12 @@ public final class InklingDraft {
                     : chunkedAttention(q, keySrc, valueSrc, groups, hd, (int) s);              // [heads, block, hd]
             Tensor flat = reshape(contiguous(transpose(attn, 0, 1)), block, heads * hd);
             Tensor out = linear(flat, w[O]);
+            shard.allReduce(out);                                                    // partial sum over this rank's heads
             x = fusedAddNorm(residual, out, w[POST]);
             Tensor gu = linear(x, w[GATE_UP]);
             Tensor g = f32(narrow(gu, 1, 0, c.intermediate())), u = f32(narrow(gu, 1, c.intermediate(), c.intermediate()));
             x = linear(bf16(mul(mul(g, sigmoid(g)), u)), w[DOWN]);
+            shard.allReduce(x);                                                      // partial sum over this rank's FFN columns
         }
         Tensor hidden = bf16(mul(finalNorm, unweightedRms(add(f32(residual[0]), f32(x)), c.eps())));   // [block, D]
         Tensor rows = narrow(hidden, 0, 1, block - 1);
@@ -773,10 +940,12 @@ public final class InklingDraft {
             smile.torch.InklingNative.op(17, ap, aiv, new double[0]);
             smile.torch.InklingNative.op(18, ap, aiv, new double[0]);
             Tensor out = linear(attn, w[O]);
+            shard.allReduce(out);
             x = fusedAddNorm(residual, out, w[POST]);
             Tensor gu = linear(x, w[GATE_UP]);
             Tensor g = f32(narrow(gu, 1, 0, c.intermediate())), u = f32(narrow(gu, 1, c.intermediate(), c.intermediate()));
             x = linear(bf16(mul(mul(g, sigmoid(g)), u)), w[DOWN]);
+            shard.allReduce(x);                                                      // partial sum over this rank's FFN columns
         }
         Tensor hidden = bf16(mul(finalNorm, unweightedRms(add(f32(residual[0]), f32(x)), c.eps())));      // [B * block, D]
         Tensor rows = reshape(narrow(reshape(hidden, B, block, hid), 1, 1, block - 1), (long) B * (block - 1), hid);
