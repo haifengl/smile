@@ -34,6 +34,16 @@ final class InklingKernels {
     static final boolean ENABLED = !"0".equals(System.getenv("SMILE_INKLING_FUSED_PREFILL")) && InklingNative.isAvailable();
     /** Prefill chunks use the fused decoder (tests switch it to compare with the reference path). */
     static volatile boolean prefill = ENABLED;
+    /** Whether looped models (Inkling-2-Mini) also take the fused prefill ({@code SMILE_INKLING_FUSED_PREFILL_LOOPED=0} disables). */
+    /**
+     * Whether a prefill chunk's attention runs the query-blocked tile kernel instead of the row kernel: for 3 query heads per KV
+     * head (Inkling-2-Mini) by default, for 6 (Inkling-2-Small's ranks) only with {@code SMILE_INKLING_ATTN_TILE=all} until that
+     * layout has been checked on 8 GPUs; {@code SMILE_INKLING_ATTN_TILE=0} always uses the row kernel.
+     */
+    static volatile boolean attnTile = !"0".equals(System.getenv("SMILE_INKLING_ATTN_TILE"));
+    /** The tile kernel also for 6 query heads per KV head. */
+    static volatile boolean attnTileWide = "all".equals(System.getenv("SMILE_INKLING_ATTN_TILE"));
+    static volatile boolean prefillLooped = !"0".equals(System.getenv("SMILE_INKLING_FUSED_PREFILL_LOOPED"));
 
     private InklingKernels() { }
 

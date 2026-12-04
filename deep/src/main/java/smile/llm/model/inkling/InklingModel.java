@@ -215,7 +215,7 @@ public final class InklingModel implements AutoCloseable {
         Tensor.push(scope);
         try {
             boolean looped = args.numPasses() > 1 && args.coreEnd() > args.coreStart();
-            if (InklingKernels.prefill && device.isCUDA() && InklingDecoder.available() && imageRows == null && !looped
+            if (InklingKernels.prefill && device.isCUDA() && InklingDecoder.available() && imageRows == null && (!looped || InklingKernels.prefillLooped)
                     && tokens.length >= FUSED_PREFILL_MIN) {
                 if (prefillDecoder == null) {
                     prefillDecoder = new InklingDecoder(this);

@@ -48,7 +48,8 @@ public final class InklingNative {
         SymbolLookup lookup = smile_torch_h.SYMBOL_LOOKUP;
         String lib = System.getProperty("smile.inkling.lib", System.getenv("SMILE_INKLING_LIB"));
         Optional<MemorySegment> op = lookup.find("smile_inkling_op");
-        if (op.isEmpty() && lib != null && Files.exists(Path.of(lib))) {
+        // an explicitly configured library (a development build of smile_inkling_ops.cu) wins over the one inside libsmile_torch
+        if (lib != null && Files.exists(Path.of(lib))) {
             lookup = SymbolLookup.libraryLookup(Path.of(lib), ARENA);
             op = lookup.find("smile_inkling_op");
         }

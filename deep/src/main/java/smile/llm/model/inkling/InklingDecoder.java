@@ -38,7 +38,7 @@ import static smile.llm.model.inkling.Ix.*;
  */
 final class InklingDecoder {
     private static final int OP_ATTNRES = 1, OP_RMS = 2, OP_GATE_DOWN = 3, OP_GATE_APPLY = 4, OP_CONV = 5, OP_PREP = 6,
-            OP_ATTN = 7, OP_MERGE = 8, OP_ROUTE = 9, OP_EMBED = 11, OP_SOFTCAP = 12;
+            OP_ATTN = 7, OP_ATTN_TILE = 22, OP_MERGE = 8, OP_ROUTE = 9, OP_EMBED = 11, OP_SOFTCAP = 12;
     /** Timing experiments only ({@code -Dsmile.inkling.debug.skip=moe,attn,proj}): the results are wrong. */
     private static final String SKIP = System.getProperty("smile.inkling.debug.skip", "");
     private static final int LOCAL_SPLITS = Integer.getInteger("smile.inkling.local.splits", 8);
@@ -159,22 +159,30 @@ final class InklingDecoder {
         return y;
     }
 
+    /** Rows from which the message gates run as GEMMs ({@code smile.inkling.gates.gemm.min.rows}); fewer rows use the row kernels. */
+    private static final int GATE_GEMM_MIN = Integer.getInteger("smile.inkling.gates.gemm.min.rows", 64);
+
     /**
      * Message gates: {@code out_g = (1 - tanh(forget_g . gd)) * h_g + tanh(gain_g . gd) * m_g}.
      *
-     * @param h       destination base addresses (float32 rows).
-     * @param m       message base addresses.
+     * @param hBase  float32 tensor holding the destination states; gate {@code i} reads rows of {@code dim} values starting at
+     *               element {@code hOff[i]} with a row stride of {@code hStride} elements.
+     * @param mBase  float32 tensor holding the messages, addressed like {@code hBase} with {@code mOff} and {@code mStride}.
      */
-    private Tensor[] gates(int nb, InklingLayer layer, int[] which, long[] h, long hStride, long[] m, long mStride) {
+    private Tensor[] gates(int nb, InklingLayer layer, int[] which, Tensor hBase, long[] hOff, long hStride, Tensor mBase,
+                           long[] mOff, long mStride) {
         int n = which.length;
+        if (nb >= GATE_GEMM_MIN) {
+            return gatesBatched(nb, layer, which, hBase, hOff, hStride, mBase, mOff, mStride);
+        }
         long[] ptrs = new long[7 * n];
         Tensor[] out = new Tensor[n];
         for (int i = 0; i < n; i++) {
             Tensor[] g = layer.gates[which[i]];
             out[i] = empty(ScalarType.Float, nb, dim);
             Tensor gd = empty(ScalarType.Float, nb, args.gateRank());
-            ptrs[i] = h[i];
-            ptrs[n + i] = m[i];
+            ptrs[i] = p(hBase) + 4L * hOff[i];
+            ptrs[n + i] = p(mBase) + 4L * mOff[i];
             ptrs[2 * n + i] = p(g[0]);
             ptrs[3 * n + i] = p(g[1]);
             ptrs[4 * n + i] = p(g[2]);
@@ -185,6 +193,28 @@ final class InklingDecoder {
         double[] dv = {args.normEps()};
         InklingNative.op(OP_GATE_DOWN, ptrs, iv, dv);
         InklingNative.op(OP_GATE_APPLY, ptrs, iv, dv);
+        return out;
+    }
+
+    /**
+     * The message gates of a chunk with tensor-core / cuBLAS GEMMs instead of one block per output element: the row kernels
+     * read the gate weights again for every row, which is most of a prefill's time on a looped model. Same arithmetic as the
+     * kernels: the normalized states are rounded to bf16, the down projection accumulates in float32 and is rounded to
+     * bf16, the forget and gain projections and the mix run in float32.
+     */
+    private Tensor[] gatesBatched(int nb, InklingLayer layer, int[] which, Tensor hBase, long[] hOff, long hStride, Tensor mBase,
+                                  long[] mOff, long mStride) {
+        Tensor[] out = new Tensor[which.length];
+        for (int i = 0; i < which.length; i++) {
+            Tensor[] g = layer.gates[which[i]];
+            Tensor h = o("aten::as_strided", hBase, new long[]{nb, dim}, new long[]{hStride, 1L}, Long.valueOf(hOff[i]));
+            Tensor m = o("aten::as_strided", mBase, new long[]{nb, dim}, new long[]{mStride, 1L}, Long.valueOf(mOff[i]));
+            Tensor x = cat(1, bf16(unweightedRms(h, args.normEps())), bf16(unweightedRms(m, args.normEps())));   // [nb, 2 dim]
+            Tensor gd = f32(linear(x, g[0]));                                                                      // [nb, rank], bf16-rounded
+            Tensor forget = o("aten::matmul", gd, o("aten::t", g[1]));                                             // [nb, dim]
+            Tensor gain = o("aten::matmul", gd, o("aten::t", g[2]));
+            out[i] = add(mul(o("aten::rsub.Scalar", tanh(forget), 1.0), h), mul(tanh(gain), m));
+        }
         return out;
     }
 
@@ -374,9 +404,8 @@ final class InklingDecoder {
                 st.add(h);
                 Tensor a = attnRes(nb, st, layer.attnQuery, 1);
                 if (messages) {
-                    long pa = p(a), pm = p(msg);
-                    Tensor[] g = gates(nb, layer, new int[]{0, 1, 2}, new long[]{pa, pa, pa}, dim,
-                            new long[]{pm, pm + 4L * dim, pm + 8L * dim}, 4L * dim);
+                    Tensor[] g = gates(nb, layer, new int[]{0, 1, 2}, a, new long[]{0, 0, 0}, dim,
+                            msg, new long[]{0, dim, 2L * dim}, 4L * dim);
                     Tensor[] y = rms(nb, new long[]{p(g[0]), p(g[1]), p(g[2])},
                             new Tensor[]{layer.inputNorm, layer.inputNorm, layer.inputNorm}, dim, false, false, null);
                     qIn = y[0];
@@ -401,8 +430,8 @@ final class InklingDecoder {
             long[] src = {pa, pa + 4L * dim, pa + 8L * dim};
             long stride = 3L * dim;
             if (messages) {
-                long pm = p(msg);
-                Tensor[] g = gates(nb, layer, new int[]{0, 1, 2}, src, stride, new long[]{pm, pm + 4L * dim, pm + 8L * dim}, 4L * dim);
+                Tensor[] g = gates(nb, layer, new int[]{0, 1, 2}, a, new long[]{0, dim, 2L * dim}, stride,
+                        msg, new long[]{0, dim, 2L * dim}, 4L * dim);
                 src = new long[]{p(g[0]), p(g[1]), p(g[2])};
                 stride = dim;
             }
@@ -496,7 +525,10 @@ final class InklingDecoder {
                 extO == null ? 0 : p(extO), extLse == null ? 0 : p(extLse)};
         long[] aiv = {nb, ldq, at.offGate(), local ? args.slidingWindow() : 0, splits, heads, kvHeads, tstride, flash ? far : 0};
         if (!SKIP.contains("attn")) {
-            InklingNative.op(OP_ATTN, ap, aiv, new double[0]);
+            // a prefill chunk: tiles of 8 consecutive rows share every key / value load (the row kernel reads them per row)
+            boolean tile = prefillMode && InklingKernels.attnTile && nb >= 16
+                    && (heads / kvHeads == 3 || (heads / kvHeads == 6 && InklingKernels.attnTileWide));
+            InklingNative.op(tile ? OP_ATTN_TILE : OP_ATTN, ap, aiv, new double[0]);
             if (splits > 1) {
                 InklingNative.op(OP_MERGE, ap, aiv, new double[0]);
             }
@@ -538,7 +570,7 @@ final class InklingDecoder {
             x = attnResRms(nb, st, layer.mlpQuery, new Tensor[]{layer.postNorm}, true, x32)[0];
         } else {
             Tensor m = attnRes(nb, st, layer.mlpQuery, 1);
-            Tensor[] g = gates(nb, layer, new int[]{3}, new long[]{p(m)}, dim, new long[]{p(msg) + 12L * dim}, 4L * dim);
+            Tensor[] g = gates(nb, layer, new int[]{3}, m, new long[]{0}, dim, msg, new long[]{3L * dim}, 4L * dim);
             InklingDebug.tap("mlpin", app, g[0]);
             x = rms(nb, new long[]{p(g[0])}, new Tensor[]{layer.postNorm}, dim, false, true, x32)[0];
         }

@@ -593,6 +593,7 @@ struct AttnArgs {
     int H, G, qd, reld;                      // query heads, KV heads, H * 128, H * 16 of this rank
     int tstride;                             // see PrepArgs
     int lowkey;                              // global layers: the first key attended (keys below it are in the external segment)
+    int nb;                                  // rows (the tile kernel)
     const bf16* ext_o;                       // [nb, qd] normalized attention over the external keys, or null
     const float* ext_lse;                    // [nb, H] natural log of its softmax denominator
 };
@@ -849,6 +850,168 @@ __global__ void attn_kernel(AttnArgs a) {
             const float Ms = fmaxf(M, sink);
             const float f = __expf(M - Ms);
             const float L2 = L * f + __expf(sink - Ms);
+            const float o = rnd(A * f / L2);
+            const float gate = 1.f / (1.f + __expf(-__bfloat162float(a.yq[(int64_t) b * a.ldq + a.off_gate + hq * 128 + t])));
+            a.out[(int64_t) b * a.qd + hq * 128 + t] = __float2bfloat16(o * gate);
+        } else {
+            const int64_t idx = ((int64_t) b * a.H + hq) * a.nsplit + z;
+            if (t == 0) { a.pm[idx] = M; a.pl[idx] = L; }
+            a.pacc[idx * 128 + t] = A;
+        }
+    }
+}
+
+/**
+ * Prefill attention of one KV head for a tile of TQ_ROWS consecutive query rows of one request: the K/V rows of a key tile
+ * are staged once in shared memory and shared by the 8 x Q query vectors (the row kernel above re-reads them for every row).
+ * Same arithmetic as {@link attn_kernel}: scores = q.k * 128^-0.5 + relative bias of the distance (< 1024), an online softmax,
+ * and the same epilogue (sink and output gate when nsplit is 1, partial results for {@link merge_kernel} otherwise).
+ * Grid (ceil(nb / 8), KV heads, nsplit), block 128: thread t scores key (t % 16) of the row (t / 16) for its Q heads, then
+ * owns the head dimension t of every query vector in the value accumulation. The rows are positions pos[b0] + r of the one
+ * request whose table row is tbl[0] (prefill, tstride 0).
+ */
+constexpr int TQ_ROWS = 8;
+constexpr int TQ_KEYS = 16;
+
+template <int Q>
+__global__ void __launch_bounds__(128) attn_tile_kernel(AttnArgs a) {
+    constexpr int R = TQ_ROWS, TK = TQ_KEYS, V = R * Q;
+    const int t = threadIdx.x;
+    const int b0 = blockIdx.x * R, g = blockIdx.y, z = blockIdx.z;
+    const int rows = min(R, a.nb - b0);
+    const int pos0 = a.pos[b0];
+    const int64_t* e = a.tbl;
+    const bf16* kc = (const bf16*) e[0];
+    const bf16* vc = (const bf16*) e[1];
+    const int cap = (int) e[6];
+    const bool fp8 = e[7] != 0;
+    const int lo_u = a.window ? max(0, pos0 - a.window + 1) : a.lowkey;
+    const int hi_u = pos0 + rows - 1;                     // last key of the last row
+    const int n = hi_u + 1 - lo_u;
+    const int chunk = (n + a.nsplit - 1) / a.nsplit;
+    const int k0 = lo_u + z * chunk, k1 = min(hi_u + 1, k0 + chunk);
+
+    __shared__ float Qs[V][128];
+    __shared__ float Ks[TK][129];
+    __shared__ float Vs[TK][128];
+    __shared__ float Ps[V][TK];
+    __shared__ float Rs[V][16];
+    __shared__ float Ms[V], Ls[V], Al[V];
+
+    for (int i = t; i < V * 128; i += 128) {
+        const int v = i >> 7, d = i & 127, r = v / Q, hh = v % Q;
+        Qs[v][d] = r < rows ? __bfloat162float(a.qn[(int64_t) (b0 + r) * a.qd + (Q * g + hh) * 128 + d]) : 0.f;
+    }
+    for (int i = t; i < V * 16; i += 128) {
+        const int v = i >> 4, d = i & 15, r = v / Q, hh = v % Q;
+        Rs[v][d] = r < rows ? a.rel[(int64_t) (b0 + r) * a.reld + (Q * g + hh) * 16 + d] : 0.f;
+    }
+    if (t < V) { Ms[t] = -1e30f; Ls[t] = 0.f; Al[t] = 1.f; }
+    float acc[V];
+#pragma unroll
+    for (int v = 0; v < V; v++) acc[v] = 0.f;
+
+    const int kk = t & (TK - 1), vg = t / TK;             // key slot and query row of this thread's scores
+    const int row = vg;
+    const bool rowOk = row < rows;
+    const int posr = pos0 + row;
+    const int lor = a.window ? max(0, posr - a.window + 1) : a.lowkey;
+    __syncthreads();
+
+    for (int kt = k0; kt < k1; kt += TK) {
+        // stage the key and value rows of the tile (TK x 128), converted to float
+        for (int i = t; i < TK * 32; i += 128) {
+            const int key = i >> 5, c = i & 31, j = kt + key;
+            float kf[4] = {0.f, 0.f, 0.f, 0.f}, vf[4] = {0.f, 0.f, 0.f, 0.f};
+            if (j < k1) {
+                const int slot = a.window ? j % cap : j;
+                const int64_t off = ((int64_t) g * cap + slot) * 128 + c * 4;
+                load4v(kc, off, fp8, kf);
+                load4v(vc, off, fp8, vf);
+            }
+#pragma unroll
+            for (int u = 0; u < 4; u++) { Ks[key][c * 4 + u] = kf[u]; Vs[key][c * 4 + u] = vf[u]; }
+        }
+        __syncthreads();
+        // scores of key kk for the Q heads of row vg
+        const int j = kt + kk;
+        const bool valid = rowOk && j < k1 && j <= posr && j >= lor;
+        float s[Q];
+#pragma unroll
+        for (int hh = 0; hh < Q; hh++) s[hh] = 0.f;
+        for (int d = 0; d < 128; d++) {
+            const float kv = Ks[kk][d];
+#pragma unroll
+            for (int hh = 0; hh < Q; hh++) s[hh] += Qs[vg * Q + hh][d] * kv;
+        }
+        float bias[Q];
+#pragma unroll
+        for (int hh = 0; hh < Q; hh++) bias[hh] = 0.f;
+        const int dist = posr - j;
+        if (valid && dist < 1024) {
+            const uint4* pp = reinterpret_cast<const uint4*>(a.projT + (int64_t) dist * 16);
+            const uint4 u0 = pp[0], u1 = pp[1];
+            const __nv_bfloat162* b0p = reinterpret_cast<const __nv_bfloat162*>(&u0);
+            const __nv_bfloat162* b1p = reinterpret_cast<const __nv_bfloat162*>(&u1);
+            float pw[16];
+#pragma unroll
+            for (int i = 0; i < 4; i++) {
+                pw[2 * i] = __low2float(b0p[i]); pw[2 * i + 1] = __high2float(b0p[i]);
+                pw[8 + 2 * i] = __low2float(b1p[i]); pw[8 + 2 * i + 1] = __high2float(b1p[i]);
+            }
+#pragma unroll
+            for (int hh = 0; hh < Q; hh++) {
+#pragma unroll
+                for (int d = 0; d < 16; d++) bias[hh] += Rs[vg * Q + hh][d] * pw[d];
+            }
+        }
+        // online softmax over the 16 keys of the tile (the 16 lanes of this thread's row), per head
+#pragma unroll
+        for (int hh = 0; hh < Q; hh++) {
+            const float sc = valid ? s[hh] * 0.08838834764831845f + bias[hh] : -INFINITY;
+            float mx = sc;
+#pragma unroll
+            for (int o = TK / 2; o > 0; o >>= 1) mx = fmaxf(mx, __shfl_xor_sync(0xffffffffu, mx, o));
+            const int v = vg * Q + hh;
+            const float mold = Ms[v];
+            const float mnew = fmaxf(mold, mx);
+            const float p = valid ? __expf(sc - mnew) : 0.f;
+            float ps = p;
+#pragma unroll
+            for (int o = TK / 2; o > 0; o >>= 1) ps += __shfl_xor_sync(0xffffffffu, ps, o);
+            Ps[v][kk] = p;
+            if (kk == 0) {
+                const float al = __expf(mold - mnew);
+                Al[v] = al;
+                Ls[v] = Ls[v] * al + ps;
+                Ms[v] = mnew;
+            }
+        }
+        __syncthreads();
+        // value accumulation: thread t owns head dimension t of every query vector
+        float vv[TK];
+#pragma unroll
+        for (int key = 0; key < TK; key++) vv[key] = Vs[key][t];
+#pragma unroll
+        for (int v = 0; v < V; v++) {
+            float x = acc[v] * Al[v];
+#pragma unroll
+            for (int key = 0; key < TK; key++) x += Ps[v][key] * vv[key];
+            acc[v] = x;
+        }
+        __syncthreads();
+    }
+#pragma unroll
+    for (int v = 0; v < V; v++) {
+        const int r = v / Q, hh = v % Q;
+        if (r >= rows) continue;
+        const int b = b0 + r, hq = Q * g + hh;
+        const float M = Ms[v], L = Ls[v], A = acc[v];
+        if (a.nsplit == 1) {
+            const float sink = a.sink[(int64_t) b * a.H + hq];
+            const float Msk = fmaxf(M, sink);
+            const float f = __expf(M - Msk);
+            const float L2 = L * f + __expf(sink - Msk);
             const float o = rnd(A * f / L2);
             const float gate = 1.f / (1.f + __expf(-__bfloat162float(a.yq[(int64_t) b * a.ldq + a.off_gate + hq * 128 + t])));
             a.out[(int64_t) b * a.qd + hq * 128 + t] = __float2bfloat16(o * gate);
@@ -1175,6 +1338,7 @@ enum Op {
     OP_DRAFT_MERGE = 18,
     OP_PEER = 20,
     OP_STATE_LAST3 = 21,
+    OP_ATTN_TILE = 22,
 };
 
 extern "C" __attribute__((visibility("default"))) int smile_inkling_set_device(int device) {
@@ -1269,6 +1433,7 @@ extern "C" __attribute__((visibility("default"))) int smile_inkling_op(int op, c
             return 0;
         }
         case OP_ATTN:
+        case OP_ATTN_TILE:
         case OP_MERGE: {
             // p: qn, rel, sink, yq, projT, tbl, pos, out, pm, pl, pacc; iv: nb, ldq, off_gate, window, nsplit
             AttnArgs a;
@@ -1281,8 +1446,20 @@ extern "C" __attribute__((visibility("default"))) int smile_inkling_op(int op, c
             a.ldq = iv[1]; a.off_gate = (int) iv[2]; a.window = (int) iv[3]; a.nsplit = (int) iv[4];
             a.H = ni > 5 ? (int) iv[5] : 24; a.G = ni > 6 ? (int) iv[6] : 8; a.tstride = ni > 7 ? (int) iv[7] : 8;
             a.qd = a.H * 128; a.reld = a.H * 16;
+            a.nb = (int) iv[0];
             const int per = a.H / a.G;
-            if (op == OP_ATTN) {
+            if (op == OP_ATTN_TILE) {
+                // prefill rows: tiles of consecutive positions of one request (table row 0)
+                const dim3 grid((unsigned) ((iv[0] + TQ_ROWS - 1) / TQ_ROWS), a.G, a.nsplit);
+                if (per == 3) {
+                    attn_tile_kernel<3><<<grid, 128, 0, stream>>>(a);
+                } else if (per == 6) {
+                    attn_tile_kernel<6><<<grid, 128, 0, stream>>>(a);
+                } else {
+                    g_error = "attn tile: query heads per KV head must be 3 or 6";
+                    return -3;
+                }
+            } else if (op == OP_ATTN) {
                 if (per == 3) {
                     attn_kernel<3><<<dim3(iv[0], a.G, a.nsplit), 128, 0, stream>>>(a);
                 } else if (per == 6) {

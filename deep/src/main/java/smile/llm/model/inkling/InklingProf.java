@@ -41,7 +41,7 @@ final class InklingProf {
     private static final ThreadLocal<Boolean> ACTIVE = ThreadLocal.withInitial(() -> false);
 
     private static boolean recording() {
-        return ON && ACTIVE.get() && Thread.currentThread().getName().endsWith("rank-0");
+        return ON && ACTIVE.get() && (Thread.currentThread().getName().endsWith("rank-0") || Thread.currentThread().getName().equals("inkling-worker"));
     }
 
     /** Starts a section: waits for the device and takes the time. */
@@ -82,6 +82,7 @@ final class InklingProf {
             TOTAL.entrySet().stream().sorted((a, b) -> Double.compare(b.getValue(), a.getValue()))
                     .forEach(e -> sb.append(String.format("  %s %.0f (%.0f%%)", e.getKey(), e.getValue(), 100 * e.getValue() / sum)));
             logger.info(sb.toString());
+            System.err.println(sb);                // the test JVMs have no logging backend configured
             TOTAL.clear();
         }
     }
