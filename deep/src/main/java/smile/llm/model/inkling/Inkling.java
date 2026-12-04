@@ -86,6 +86,9 @@ public final class Inkling implements LanguageModel, ModelExecutor, AutoCloseabl
     private final Map<Integer, InklingDraft.State> drafts = new ConcurrentHashMap<>();
     /** Longest request (tokens) that keeps a DSpark draft context (longer requests decode plainly). */
     private static final int DRAFT_MAX_CONTEXT = Integer.getInteger("smile.inkling.draft.maxctx", 65536);
+    /** Memory (MB) all draft contexts together may hold on the GPU; a request whose context does not fit decodes without a draft. */
+    private static final long DRAFT_BUDGET_MB = Long.getLong("smile.inkling.draft.budget.mb", 4096L);
+    private final DraftBudget draftBudget = new DraftBudget(DRAFT_BUDGET_MB << 20);
     /** Free device bytes below which the allocator cache is emptied before growing caches or prefilling a chunk. */
     private static final long MIN_FREE = Long.getLong("smile.inkling.min.free.mb", 2048L) << 20;
     private static final boolean SPECULATE = !"0".equals(System.getenv("SMILE_INKLING_SPECULATE"));
@@ -96,6 +99,8 @@ public final class Inkling implements LanguageModel, ModelExecutor, AutoCloseabl
     /** Per multimodal request: the image embeddings of the whole prompt and, per position, how many placeholders precede it. */
     private record ImageState(Tensor embeds, int[] before) { }
     private final Map<Integer, ImageState> images = new ConcurrentHashMap<>();
+    /** Per multimodal request: its prefix-cache key (image placeholders replaced by ids derived from the images' content). */
+    private final Map<Integer, int[]> mediaKeys = new ConcurrentHashMap<>();
     private static final boolean GRAPHS = !"0".equals(System.getenv("SMILE_INKLING_GRAPH"));
     private static final int MAX_GRAPH_BATCH = Integer.getInteger("smile.inkling.graph.maxbatch", 16);
     /** Decode graphs for batches 1, 2, 4 .. this size are captured at load; larger ones when first needed. */
@@ -258,10 +263,59 @@ public final class Inkling implements LanguageModel, ModelExecutor, AutoCloseabl
         }
     }
 
-    private void ensureDraftCapacity(InklingDraft.State ds, int required, int maxCap) {
-        if (required > ds.capacity) {
+    /**
+     * Grows a draft context to hold {@code required} positions. The draft is optional: when the budget or the GPU's memory is
+     * exhausted the caller drops it ({@link #dropDraft}) and the request decodes without speculation.
+     *
+     * @return {@code false} if the context could not grow.
+     */
+    private boolean ensureDraftCapacity(InklingDraft.State ds, int required, int maxCap) {
+        if (required <= ds.capacity) {
+            return true;
+        }
+        int target = InklingState.nextCapacity(ds.capacity, required, maxCap);
+        long extra = draft.contextBytes(target) - ds.reserved;
+        if (extra > 0 && !draftBudget.tryReserve(extra)) {
+            return false;
+        }
+        try {
             ensureHeadroom();
-            ds.ensureCapacity(required, maxCap);
+            ds.grow(target);
+        } catch (RuntimeException e) {
+            if (extra > 0) {
+                draftBudget.release(extra);
+            }
+            if (InklingTp.isOutOfMemory(e)) {
+                return false;
+            }
+            throw e;
+        }
+        ds.reserved += Math.max(0, extra);
+        return true;
+    }
+
+    /** Takes a request off speculation (on the worker thread): its draft context is freed and it decodes plainly. */
+    private void dropDraft(int requestId) {
+        InklingDraft.State ds = drafts.remove(requestId);
+        if (ds != null) {
+            logger.info("Inkling: request {} decodes without a draft", requestId);
+            draftBudget.release(ds.reserved);
+            ds.reserved = 0;
+            ds.close();
+        }
+    }
+
+    /** Absorbs target features into a draft context; {@code false} if the GPU ran out of memory (the caller drops the draft). */
+    private boolean absorbSafely(InklingDraft.State ds, Tensor taps, int at) {
+        try {
+            draft.absorb(ds, taps, at);
+            return true;
+        } catch (RuntimeException e) {
+            if (!InklingTp.isOutOfMemory(e)) {
+                throw e;
+            }
+            logger.warn("Inkling: the draft ran out of GPU memory absorbing the context at position {}; the request goes on without a draft", at);
+            return false;
         }
     }
 
@@ -529,12 +583,19 @@ public final class Inkling implements LanguageModel, ModelExecutor, AutoCloseabl
                     : tiles.size() == 1 ? tiles.get(0).pixels().copy()
                     : Tensor.vstack(tiles.stream().map(InklingImageProcessor.Patches::pixels).toArray(Tensor[]::new));
             int[][] grids = tiles.stream().map(InklingImageProcessor.Patches::grid).toArray(int[][]::new);
-            return new InklingMultimodal(ids, pixels, grids);
+            String[] keys = tiles.stream().map(t -> InklingMultimodal.imageKey(t.pixels(), t.grid())).toArray(String[]::new);
+            return new InklingMultimodal(ids, pixels, grids, InklingMultimodal.mediaCacheKey(ids, visionArgs.imageToken(), grids, keys));
         } finally {
             for (var p : tiles) {
                 p.pixels().close();
             }
         }
+    }
+
+    /** Image prompts take part in prefix reuse, keyed by their images' content ({@link InklingMultimodal#cacheKey()}). */
+    @Override
+    public boolean supportsMultimodalPrefixReuse() {
+        return prefixCache != null && prefixReuse;
     }
 
     @Override
@@ -545,18 +606,28 @@ public final class Inkling implements LanguageModel, ModelExecutor, AutoCloseabl
             throw new IllegalStateException("request " + requestId + " is at position " + st.length + ", not " + from);
         }
         int[] ids = mm.inputIds();
+        final int[] key = mm.cacheKey();
         boolean last = to == ids.length;
-        InklingDraft.State noDraft = drafts.remove(requestId);      // image prompts are not speculated
-        if (noDraft != null) {
-            onWorker(() -> {
-                noDraft.close();
-                return null;
-            });
+        // the vision tower runs only when an image token is left to prefill: a prefix hit may cover every image
+        boolean needImages = false;
+        for (int i = from; i < to && !needImages; i++) {
+            needImages = ids[i] == visionArgs.imageToken();
         }
+        // a snapshot just after the last image: another question about the same images resumes there
+        int mediaEnd = -1;
+        for (int i = ids.length - 1; i >= 0; i--) {
+            if (ids[i] == visionArgs.imageToken()) {
+                mediaEnd = i + 1;
+                break;
+            }
+        }
+        final int mediaEndAt = mediaEnd;
+        final boolean encodeImages = needImages;
+        mediaKeys.put(requestId, key);
         return onWorker(() -> {
             try (var guard = Tensor.noGradGuard()) {
                 ImageState is = images.get(requestId);
-                if (is == null && mm.hasVision()) {
+                if (is == null && encodeImages && mm.hasVision()) {
                     // encode every image once on visionDevice, then move compact embeddings to main device if needed
                     Tensor embeds = Ix.keep(Ix.stepScoped(() -> {
                         Tensor encoded = vision.encode(mm.pixels(), mm.grids());
@@ -574,13 +645,33 @@ public final class Inkling implements LanguageModel, ModelExecutor, AutoCloseabl
                     is = new ImageState(embeds, before);
                     images.put(requestId, is);
                 }
-                ensureStateCapacity(st, to, maxCap(requestId));
+                int stateMargin = draft != null && decoder != null ? InklingState.VERIFY_ROWS : 0;
+                ensureStateCapacity(st, to + stateMargin, maxCap(requestId));
+                // image requests speculate like text ones: the draft context is built from the taps of every chunk
+                InklingDraft.State ds = drafts.get(requestId);
+                if (ds != null && (to > DRAFT_MAX_CONTEXT
+                        || !ensureDraftCapacity(ds, to + InklingState.VERIFY_ROWS + draft.drafts() + 1, draftMaxCap(requestId)))) {
+                    dropDraft(requestId);
+                    ds = null;
+                }
+                final InklingDraft.State[] dref = {ds};         // null once the draft is dropped
+                final boolean[] draftFailed = {false};
                 int limit = st.maxChunk(args);
                 int pos = from;
                 Tensor logits = null;
                 while (pos < to) {
                     ensureHeadroom();
                     int end = Math.min(to, pos + limit);
+                    if (prefixCache != null && prefixReuse) {
+                        // stop at the next position worth a snapshot: the state there is a prefix of later prompts
+                        int cut = (pos / SNAPSHOT_EVERY + 1) * SNAPSHOT_EVERY;
+                        if (cut < ids.length && cut < end && cut <= SNAPSHOT_MAX) {
+                            end = cut;
+                        }
+                        if (mediaEndAt > pos && mediaEndAt < end && mediaEndAt < ids.length && mediaEndAt <= SNAPSHOT_MAX) {
+                            end = mediaEndAt;
+                        }
+                    }
                     long[] chunk = new long[end - pos];
                     java.util.List<Long> where = new ArrayList<>();
                     for (int i = 0; i < chunk.length; i++) {
@@ -596,11 +687,22 @@ public final class Inkling implements LanguageModel, ModelExecutor, AutoCloseabl
                         rows = Ix.narrow(is.embeds, 0, is.before[pos], positions.length);
                     }
                     boolean wantLogits = last && end == to;
-                    Tensor t = model.forward(st, chunk, wantLogits ? null : new int[0], null, rows, positions);
+                    final int at = pos;
+                    Tensor t = model.forward(st, chunk, wantLogits ? null : new int[0], null, rows, positions,
+                            dref[0] == null ? null : taps -> draftFailed[0] |= !absorbSafely(dref[0], taps, at));
+                    if (draftFailed[0]) {
+                        dropDraft(requestId);
+                        dref[0] = null;
+                        draftFailed[0] = false;
+                    }
                     if (wantLogits) {
                         logits = t;
                     }
                     pos = end;
+                    if (prefixCache != null && prefixReuse && (pos % SNAPSHOT_EVERY == 0 || pos == mediaEndAt)
+                            && pos < ids.length && pos <= SNAPSHOT_MAX) {
+                        store(st, Arrays.copyOf(key, pos));
+                    }
                 }
                 return logits;
             }
@@ -660,11 +762,22 @@ public final class Inkling implements LanguageModel, ModelExecutor, AutoCloseabl
             InklingState state = model.newState(stateInitCap);
             InklingDraft.State ds = null;
             if (canDraft) {
-                try {
-                    ds = draft.newState(draftInitCap);
-                } catch (Throwable t) {
-                    state.close();
-                    throw t;
+                long bytes = draft.contextBytes(draftInitCap);
+                if (draftBudget.tryReserve(bytes)) {
+                    try {
+                        ds = draft.newState(draftInitCap);
+                        ds.reserved = bytes;
+                    } catch (Throwable t) {
+                        draftBudget.release(bytes);
+                        if (!(t instanceof RuntimeException && InklingTp.isOutOfMemory(t))) {
+                            state.close();
+                            throw t;
+                        }
+                        logger.warn("Inkling: no GPU memory for the draft context of a request of {} tokens; it decodes without a draft", promptLen);
+                    }
+                } else {
+                    logger.info("Inkling: a request of {} tokens decodes without a draft (draft context budget {} of {} MB used)",
+                            promptLen, draftBudget.used() >> 20, DRAFT_BUDGET_MB);
                 }
             }
             return new Bound(state, ds);
@@ -759,16 +872,13 @@ public final class Inkling implements LanguageModel, ModelExecutor, AutoCloseabl
                 int stateMargin = draft != null && decoder != null ? InklingState.VERIFY_ROWS : 0;
                 ensureStateCapacity(st, to + stateMargin, maxCap(requestId));
                 InklingDraft.State ds = drafts.get(requestId);
-                if (ds != null) {
-                    if (to > DRAFT_MAX_CONTEXT) {
-                        drafts.remove(requestId);
-                        ds.close();
-                        ds = null;
-                    } else {
-                        ensureDraftCapacity(ds, to + InklingState.VERIFY_ROWS + draft.drafts() + 1, draftMaxCap(requestId));
-                    }
+                if (ds != null && (to > DRAFT_MAX_CONTEXT
+                        || !ensureDraftCapacity(ds, to + InklingState.VERIFY_ROWS + draft.drafts() + 1, draftMaxCap(requestId)))) {
+                    dropDraft(requestId);
+                    ds = null;
                 }
-                final InklingDraft.State fds = ds;
+                final InklingDraft.State[] dref = {ds};         // null once the draft is dropped
+                final boolean[] draftFailed = {false};
                 int limit = st.maxChunk(args);
                 int pos = from;
                 Tensor logits = null;
@@ -789,7 +899,12 @@ public final class Inkling implements LanguageModel, ModelExecutor, AutoCloseabl
                     boolean wantLogits = last && end == to;
                     final int at = pos;
                     Tensor t = model.forward(st, ids, wantLogits ? null : new int[0], null, null, null,
-                            fds == null ? null : taps -> draft.absorb(fds, taps, at));
+                            dref[0] == null ? null : taps -> draftFailed[0] |= !absorbSafely(dref[0], taps, at));
+                    if (draftFailed[0]) {
+                        dropDraft(requestId);
+                        dref[0] = null;
+                        draftFailed[0] = false;
+                    }
                     if (wantLogits) {
                         logits = t;
                     }
@@ -1174,13 +1289,11 @@ public final class Inkling implements LanguageModel, ModelExecutor, AutoCloseabl
         int block = draft.drafts() + 1;
         for (int i = 0; i < n; i++) {
             if (positions[i] + rowsPer > DRAFT_MAX_CONTEXT) {
-                InklingDraft.State dropped = drafts.remove(requestIds[i]);
-                if (dropped != null) {
-                    onWorker(() -> {
-                        dropped.close();
-                        return null;
-                    });
-                }
+                final int dropId = requestIds[i];
+                onWorker(() -> {
+                    dropDraft(dropId);
+                    return null;
+                });
                 throw new UnsupportedOperationException("request " + requestIds[i] + " reached draft max context " + DRAFT_MAX_CONTEXT);
             }
         }
@@ -1189,7 +1302,10 @@ public final class Inkling implements LanguageModel, ModelExecutor, AutoCloseabl
             try (var guard = Tensor.noGradGuard()) {
                 for (int i = 0; i < n; i++) {
                     ensureStateCapacity(states[i], states[i].length + rowsPer, maxCap(requestIds[i]));
-                    ensureDraftCapacity(ds[i], states[i].length + rowsPer + block, draftMaxCap(requestIds[i]));
+                    if (!ensureDraftCapacity(ds[i], states[i].length + rowsPer + block, draftMaxCap(requestIds[i]))) {
+                        dropDraft(requestIds[i]);
+                        throw new UnsupportedOperationException("request " + requestIds[i] + " outgrew the draft context budget");
+                    }
                 }
                 return speculateRound(states, ds, lastTokens, rowsPer, reqs, temperatures, topps);
             }
@@ -1205,7 +1321,21 @@ public final class Inkling implements LanguageModel, ModelExecutor, AutoCloseabl
         for (int i = 0; i < n; i++) {
             if (ds[i].pending == null) {
                 int idx = i;
-                ds[i].pending = scoped(() -> draft.draft(ds[idx], lastTokens[idx], states[idx].length));
+                try {
+                    ds[i].pending = scoped(() -> draft.draft(ds[idx], lastTokens[idx], states[idx].length));
+                } catch (RuntimeException e) {
+                    if (!InklingTp.isOutOfMemory(e)) {
+                        throw e;
+                    }
+                    // the draft is optional: this request decodes plainly from now on
+                    for (var entry : drafts.entrySet()) {
+                        if (entry.getValue() == ds[idx]) {
+                            dropDraft(entry.getKey());
+                            break;
+                        }
+                    }
+                    throw new UnsupportedOperationException("the draft ran out of GPU memory", e);
+                }
             }
             rows[i][0] = lastTokens[i];
             System.arraycopy(ds[i].pending, 0, rows[i], 1, rowsPer - 1);
@@ -1309,10 +1439,15 @@ public final class Inkling implements LanguageModel, ModelExecutor, AutoCloseabl
     @Override
     public void finish(int requestId, int[] sequenceTokens) {
         InklingState st = sessions.get(requestId);
-        if (st != null && prefixCache != null && prefixReuse && sequenceTokens != null && !images.containsKey(requestId)
+        if (st != null && prefixCache != null && prefixReuse && sequenceTokens != null
                 && st.length >= SNAPSHOT_MIN && st.length <= sequenceTokens.length) {
             // the whole conversation so far is the likely prefix of the next turn
             int[] tokens = Arrays.copyOf(sequenceTokens, st.length);
+            int[] media = mediaKeys.get(requestId);
+            if (media != null) {
+                // the image placeholders are the same for every image: key them by the images' content
+                System.arraycopy(media, 0, tokens, 0, Math.min(media.length, tokens.length));
+            }
             onWorker(() -> {
                 try (var guard = Tensor.noGradGuard()) {
                     store(st, tokens);
@@ -1334,6 +1469,7 @@ public final class Inkling implements LanguageModel, ModelExecutor, AutoCloseabl
                 prefixCache.release(hit);
             }
         }
+        mediaKeys.remove(requestId);
         ImageState is = images.remove(requestId);
         if (is != null) {
             onWorker(() -> {
@@ -1343,6 +1479,8 @@ public final class Inkling implements LanguageModel, ModelExecutor, AutoCloseabl
         }
         InklingDraft.State ds = drafts.remove(requestId);
         if (ds != null) {
+            draftBudget.release(ds.reserved);
+            ds.reserved = 0;
             onWorker(() -> {
                 ds.close();
                 return null;
