@@ -993,6 +993,6 @@ public final class InklingDraft {
 
     private void scatter(Tensor k, Tensor v, Tensor ptrs, Tensor pos, int stride, int layer, int rowsPer, long rows, int ring) {
         smile.torch.InklingNative.op(16, new long[]{ptr(k), ptr(v), ptr(ptrs), ptr(pos)},
-                new long[]{rows, stride, layer, rowsPer, ring}, new double[0]);
+                new long[]{rows, stride, layer, rowsPer, ring, c.kvHeads()}, new double[0]);
     }
 }

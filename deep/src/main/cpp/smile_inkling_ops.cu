@@ -1043,17 +1043,18 @@ __global__ void softcap_kernel(const bf16* __restrict__ x, float* __restrict__ o
  * With {@code ring > 0} the layer's cache is a ring of that many slots and position {@code p} lives in slot {@code p % ring}.
  */
 __global__ void draft_scatter_kernel(const bf16* __restrict__ K, const bf16* __restrict__ V, const int64_t* __restrict__ ptrs,
-                                     const int* __restrict__ pos, int stride, int layer, int rows_per, int ring) {
+                                     const int* __restrict__ pos, int stride, int layer, int rows_per, int ring, int kvh) {
     const int r = blockIdx.x;
     const int64_t* e = ptrs + (int64_t) (r / rows_per) * stride;
     bf16* kc = (bf16*) e[2 * layer];
     bf16* vc = (bf16*) e[2 * layer + 1];
     const int64_t cap = ring > 0 ? (int64_t) ring : e[stride - 1];
     const int p = ring > 0 ? pos[r] % ring : pos[r];
-    for (int i = threadIdx.x; i < 1024; i += blockDim.x) {
+    const int kvw = kvh * 128;
+    for (int i = threadIdx.x; i < kvw; i += blockDim.x) {
         const int h = i >> 7, d = i & 127;
-        kc[((int64_t) h * cap + p) * 128 + d] = K[(int64_t) r * 1024 + i];
-        vc[((int64_t) h * cap + p) * 128 + d] = V[(int64_t) r * 1024 + i];
+        kc[((int64_t) h * cap + p) * 128 + d] = K[(int64_t) r * kvw + i];
+        vc[((int64_t) h * cap + p) * 128 + d] = V[(int64_t) r * kvw + i];
     }
 }
 
@@ -1382,9 +1383,9 @@ extern "C" __attribute__((visibility("default"))) int smile_inkling_op(int op, c
             return 0;
         }
         case OP_DRAFT_SCATTER: {
-            // p: K, V, ptrs, pos; iv: rows, stride, layer, rows_per[, ring]
+            // p: K, V, ptrs, pos; iv: rows, stride, layer, rows_per[, ring[, key/value heads (8)]]
             draft_scatter_kernel<<<(int) iv[0], 256, 0, stream>>>((const bf16*) p[0], (const bf16*) p[1], (const int64_t*) p[2],
-                    (const int*) p[3], (int) iv[1], (int) iv[2], (int) iv[3], ni > 4 ? (int) iv[4] : 0);
+                    (const int*) p[3], (int) iv[1], (int) iv[2], (int) iv[3], ni > 4 ? (int) iv[4] : 0, ni > 5 ? (int) iv[5] : 8);
             CHECK_LAUNCH("draft_scatter");
             return 0;
         }
