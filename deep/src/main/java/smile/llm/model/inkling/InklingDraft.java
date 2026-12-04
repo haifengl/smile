@@ -176,7 +176,7 @@ public final class InklingDraft {
     private InklingDraft[] slices;
     /** Sharded draft: runs a task on every rank's thread. */
     private InklingRanks ranks;
-    private boolean ring = Boolean.getBoolean("smile.inkling.draft.ring");
+    private boolean ring = Boolean.parseBoolean(System.getProperty("smile.inkling.draft.ring", "true"));
     private final InklingModelArgs args;
     private final Device device;
     private final int vocab;
@@ -567,7 +567,7 @@ public final class InklingDraft {
     /**
      * Whether the sliding layers keep a ring of {@code window + block + 8} slots instead of one row per position (a fixed
      * 4 MB instead of 20 KB per token for the four sliding layers of Inkling-2-Small's draft). Set before any state is
-     * created; the default is {@code smile.inkling.draft.ring} (off until it has been verified on GPUs).
+     * created; the default is {@code smile.inkling.draft.ring}, on (4 KB instead of 20 KB per token for Inkling-2-Small's draft).
      */
     void setRing(boolean ring) {
         this.ring = ring;

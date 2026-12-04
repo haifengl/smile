@@ -93,12 +93,12 @@ public final class InklingTp implements LanguageModel, ModelExecutor, AutoClosea
     private static final int SNAPSHOT_MAX = Integer.getInteger("smile.inkling.prefix.max", 32768);
     private static final int SNAPSHOT_MIN = Integer.getInteger("smile.inkling.prefix.min", 256);
     /**
-     * Longest request (tokens) that gets a draft context. Measured on 8 x A100-80GB: with a draft at 99k tokens a request
-     * decodes 21 % faster than without (69.5 against 57.2 tok/s; 2x at short context), and a 198k-token request with a draft
-     * ran the draft's GPU out of memory (the context is 4 GB there and absorbing a 4096-token chunk needs several GB more),
-     * so the default stays at 65536.
+     * Longest request (tokens) that gets a draft context. The draft is sharded over the ranks and its sliding layers keep a
+     * ring, so a context costs 0.5 KiB per token per GPU (the one global layer; 20 KiB on one GPU before). Measured on
+     * 8 x A100-80GB: four concurrent requests of 198k tokens keep their drafts and every GPU peaks at 69 GB; one 198k request
+     * decodes at 82 tok/s. With a draft on one GPU, 99k tokens gained only 21 % over plain decode and 198k ran that GPU out of memory.
      */
-    private static final int DRAFT_MAX_CONTEXT = Integer.getInteger("smile.inkling.draft.maxctx", 65536);
+    private static final int DRAFT_MAX_CONTEXT = Integer.getInteger("smile.inkling.draft.maxctx", 262144);
     /**
      * Memory (MB) all draft contexts together may hold on the draft's GPU (20 KiB per token): the default is what four requests
      * of the 65536-token limit use. A request whose draft context does not fit decodes without a draft.
@@ -312,7 +312,7 @@ public final class InklingTp implements LanguageModel, ModelExecutor, AutoClosea
         AuxDevicePlacement.Target dsparkTarget = resolved.dspark();
         this.visionDevice = visionTarget.device();
         this.visionRank = visionTarget.tpRank();
-        this.draftSharded = Boolean.getBoolean("smile.inkling.draft.shard") && devices.length > 1 && resolved.loadDraft()
+        this.draftSharded = Boolean.parseBoolean(System.getProperty("smile.inkling.draft.shard", "true")) && devices.length > 1 && resolved.loadDraft()
                 && !dsparkTarget.explicit() && dsparkTarget.tpRank() >= 0;
         this.draftDevice = draftSharded ? Device.CUDA(devices[0]) : dsparkTarget.device();
         this.draftRank = draftSharded ? 0 : dsparkTarget.tpRank();
