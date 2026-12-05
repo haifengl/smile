@@ -58,9 +58,12 @@ import smile.torch.Native;
  * collectives need all ranks to be inside the same layer at once. One request's state is a {@link DeepSeekModel.Session}
  * per rank.
  *
- * <p>Current limits (the model code was written for validation first): a decode step over {@code B} requests is one batched
- * pass (the sequence-independent math runs once, attention state per row); a prompt is prefilled in one pass (the engine's chunks are
- * collected and the work happens with the last one); no prefix reuse, CUDA graphs, speculation or images.
+ * <p>Decode is batched (one pass over all sequences: the sequence-independent math runs once, the attention state per row) and
+ * runs as CUDA graphs; with the checkpoint's DSpark draft head requests are decoded speculatively
+ * ({@code speculateStep}). Current limits: a prompt is prefilled in one pass (the engine's chunks are collected and the work happens
+ * with the last one, so the activation memory grows with the prompt: on 8 x A100 80 GB a prompt of 5,251 tokens works and one of 10,452 tokens
+ * runs out of GPU memory, although the model's window is 1M tokens); prefix reuse is not supported ({@link #prefill} rejects a resumed prefix, every request
+ * prefills its whole prompt); the checkpoint's vision tower (a 32-layer ViT and its aligner, both checkpoints ship it) is not loaded, so images are not supported.
  *
  * @author Haifeng Li
  */
@@ -118,7 +121,7 @@ public final class DeepSeek implements LanguageModel, ModelExecutor, AutoCloseab
         int ranks = devices == null ? 1 : devices.length;
         AuxDevicePlacement resolved = placement != null ? placement : AuxDevicePlacement.resolve(devices);
         if (resolved.vision().explicit()) {
-            logger.info("DeepSeek-V4.1 has no vision tower; ignoring {}={}",
+            logger.info("DeepSeek-V4.1 images are not supported (its vision tower is not loaded); ignoring {}={}",
                     AuxDevicePlacement.VISION_DEVICE_PROPERTY, resolved.vision().device());
         }
         AuxDevicePlacement.Target dsparkTarget = resolved.dspark();
@@ -340,11 +343,42 @@ public final class DeepSeek implements LanguageModel, ModelExecutor, AutoCloseab
     }
 
     /** Runs {@code task(rank)} on every rank thread; returns rank 0's result, the others are discarded. */
+    /**
+     * Runs a task on this rank's thread. A CUDA out of memory (typically a long prompt prefilled in one pass) leaves the whole GPU in the
+     * caching allocator, so every later request, even a short one, would fail too: the rank gives its cached blocks back before the
+     * failure goes on.
+     */
+    private <T> T onRank(int rank, java.util.function.IntFunction<T> task) {
+        try {
+            return task.apply(rank);
+        } catch (RuntimeException | Error e) {
+            if (isOutOfMemory(e)) {
+                try {
+                    Dsv.device().emptyCache();
+                } catch (RuntimeException ignored) {
+                    // the original failure is the one to report
+                }
+            }
+            throw e;
+        }
+    }
+
+    /** Whether a failure is a CUDA out of memory error (anywhere in its cause chain). */
+    static boolean isOutOfMemory(Throwable t) {
+        for (int depth = 0; t != null && depth < 8; depth++, t = t.getCause()) {
+            String m = t.getMessage();
+            if (m != null && m.toLowerCase(java.util.Locale.ROOT).contains("out of memory")) {
+                return true;
+            }
+        }
+        return false;
+    }
+
     private <T> T onAllRanks(java.util.function.IntFunction<T> task, java.util.function.Consumer<T> discard) {
         List<Future<T>> futures = new ArrayList<>();
         for (int r = 0; r < workers.length; r++) {
             final int rank = r;
-            Callable<T> c = () -> task.apply(rank);
+            Callable<T> c = () -> onRank(rank, task);
             futures.add(workers[r].submit(c));
         }
         await(futures);
@@ -369,7 +403,22 @@ public final class DeepSeek implements LanguageModel, ModelExecutor, AutoCloseab
         }
         java.util.concurrent.atomic.AtomicReference<Tensor> extTap = externalDraftModel != null
                 ? new java.util.concurrent.atomic.AtomicReference<>() : null;
-        Tensor logits = onAllRanks(rank -> {
+        Tensor logits;
+        try {
+            logits = forwardOnRanks(s, ids, startPos, extTap);
+        } catch (RuntimeException e) {
+            if (isOutOfMemory(e) && ids.length > 1) {
+                throw new IllegalStateException("a prompt of " + ids.length + " tokens does not fit in the GPU memory left after loading the model "
+                        + "(it is prefilled in one pass); the GPU caches were released, shorter prompts still work", e);
+            }
+            throw e;
+        }
+        return finishForward(s, ids, extTap, logits);
+    }
+
+    private Tensor forwardOnRanks(DeepSeekModel.Session[] s, int[] ids, int startPos,
+                                  java.util.concurrent.atomic.AtomicReference<Tensor> extTap) {
+        return onAllRanks(rank -> {
             try (var guard = Tensor.noGradGuard()) {
                 DeepSeekModel m = replicas[rank];
                 m.use(s[rank]);
@@ -390,6 +439,10 @@ public final class DeepSeek implements LanguageModel, ModelExecutor, AutoCloseab
                 });
             }
         }, Tensor::close);
+    }
+
+    private Tensor finishForward(DeepSeekModel.Session[] s, int[] ids,
+                                 java.util.concurrent.atomic.AtomicReference<Tensor> extTap, Tensor logits) {
         if (extTap != null && extTap.get() != null) {
             Tensor tap = extTap.get();
             try {
@@ -559,10 +612,53 @@ public final class DeepSeek implements LanguageModel, ModelExecutor, AutoCloseab
         return tokenizer.tryDecode(tokens, skipSpecial);
     }
 
+    /**
+     * Longest prompt (tokens) {@link #prefill} takes. A prompt is prefilled in one pass, and its temporaries grow with the prompt:
+     * measured on 8 x A100 80 GB (the peak above what the loaded model holds) 2.2 GB per 1000 tokens plus 0.25 GB per (1000 tokens)^2
+     * (the indexer's score matrices), so about 5,900 tokens fit in the 24 GB left. A longer prompt would run the GPU out of memory
+     * after seconds of work, so it is refused up front. {@code -Dsmile.deepseek.prefill.max.tokens} sets the limit ({@code 0}: from
+     * the free memory at the first request, a negative value: no limit).
+     */
+    private static final int PREFILL_MAX_TOKENS = Integer.getInteger("smile.deepseek.prefill.max.tokens", 0);
+    private volatile int prefillLimit = -1;
+
+    /**
+     * The prompt length one prefill pass can take, from the memory free on the first GPU (less 3 GB for the CUDA graphs that are
+     * captured later and 10 % of safety).
+     *
+     * @return the limit in tokens, {@link Integer#MAX_VALUE} on CPU or when switched off.
+     */
+    public int maxPrefillTokens() {
+        if (PREFILL_MAX_TOKENS != 0 || !onCuda) {
+            return PREFILL_MAX_TOKENS > 0 ? PREFILL_MAX_TOKENS : Integer.MAX_VALUE;
+        }
+        int limit = prefillLimit;
+        if (limit < 0) {
+            long free;
+            try {
+                free = workers[0].submit(() -> Native.cudaMemGetInfo(Dsv.device().index())[0]).get();
+            } catch (InterruptedException | ExecutionException e) {
+                return Integer.MAX_VALUE;
+            }
+            double gb = Math.max(0, (free - (3L << 30)) * 0.9 / (1 << 30));
+            double a = 2.2, b = 0.25;                                  // GB per 1000 tokens, GB per (1000 tokens)^2
+            double thousands = (-a + Math.sqrt(a * a + 4 * b * gb)) / (2 * b);
+            limit = (int) Math.max(512, thousands * 1000);
+            prefillLimit = limit;
+            logger.info("DeepSeek prefill takes prompts of up to {} tokens ({} MB free on the first GPU); -D{}=<tokens> sets it",
+                    limit, free >> 20, "smile.deepseek.prefill.max.tokens");
+        }
+        return limit;
+    }
+
     @Override
     public int bind(int[] prompt, int totalCapacity) {
         if (totalCapacity > args.maxSeqLen()) {
             throw new IllegalArgumentException("capacity " + totalCapacity + " exceeds max_seq_len " + args.maxSeqLen());
+        }
+        if (prompt != null && prompt.length > maxPrefillTokens()) {
+            throw new IllegalArgumentException("a prompt of " + prompt.length + " tokens is longer than the " + maxPrefillTokens()
+                    + " tokens DeepSeek-V4.1 can prefill in one pass with the GPU memory left after loading the model");
         }
         int slots = workers.length + (externalDraftModel != null ? 1 : 0);
         DeepSeekModel.Session[] s = new DeepSeekModel.Session[slots];
@@ -1455,7 +1551,7 @@ public final class DeepSeek implements LanguageModel, ModelExecutor, AutoCloseab
         List<Future<T>> futures = new ArrayList<>();
         for (int r = 0; r < workers.length; r++) {
             final int rank = r;
-            Callable<T> c = () -> task.apply(rank);
+            Callable<T> c = () -> onRank(rank, task);
             futures.add(workers[r].submit(c));
         }
         await(futures);
