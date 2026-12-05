@@ -222,30 +222,6 @@ public interface ChatServiceConfig {
     String attentionBackend();
 
     /**
-     * Optional FlashInfer AOT / jit-cache directory (unused by the kernels, which are compiled into
-     * libsmile_torch; the GPU images no longer bundle one). Unset means auto-resolve
-     * ({@code /opt/flashinfer/aot}, env, then cache-dir) and is fine when none exists.
-     */
-    Optional<String> flashinferAotDir();
-
-    /**
-     * Directory searched for an extracted {@code aot} jit-cache. Unset uses {@code ~/.cache/smile/flashinfer}.
-     */
-    Optional<String> flashinferCacheDir();
-
-    /**
-     * Deprecated, ignored (a warning is logged when true): runtime download of the jit-cache was removed.
-     */
-    @WithDefault("false")
-    boolean flashinferDownload();
-
-    /**
-     * Deprecated, ignored: was the CUDA tag of the downloaded jit-cache wheel.
-     */
-    @WithDefault("cu134")
-    String flashinferCudaTag();
-
-    /**
      * When FlashInfer cannot be installed, fall back to {@code torch_native}.
      */
     @WithDefault("true")

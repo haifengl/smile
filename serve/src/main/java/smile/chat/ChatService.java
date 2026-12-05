@@ -49,7 +49,6 @@ import smile.deep.CUDA;
 import smile.llm.*;
 import smile.llm.attention.AttentionBackend;
 import smile.llm.attention.AttentionBackends;
-import smile.llm.attention.FlashInferArtifacts;
 import smile.llm.engine.DecodeCudaGraph;
 import smile.llm.model.llama.*;
 import smile.llm.model.minimax.MiniMax;
@@ -304,15 +303,6 @@ public class ChatService implements OpenAiModelContributor {
     private void loadTorchModel(ChatServiceConfig config, KvCacheConfig kvCache,
                                 String modelSpec, Path localPath, boolean localDir)
             throws Exception {
-        String cacheDir = config.flashinferCacheDir()
-                .filter(s -> !s.isBlank())
-                .orElseGet(() -> Path.of(System.getProperty("user.home"),
-                        ".cache", "smile", "flashinfer").toString());
-        FlashInferArtifacts.resolveAndInstall(
-                config.flashinferAotDir().orElse(null),
-                cacheDir,
-                config.flashinferDownload(),
-                config.flashinferCudaTag());
         AttentionBackend requested = AttentionBackend.parse(config.attentionBackend());
         AttentionBackends.install(requested);
         if (requested == AttentionBackend.FLASHINFER

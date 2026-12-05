@@ -191,10 +191,6 @@ public final class DynamicChatConfig {
             @Override public int pipelineParallelSize() { return pipelineParallelSize; }
             @Override public int modelLoaderThreads() { return modelLoaderThreads; }
             @Override public String attentionBackend() { return attentionBackend; }
-            @Override public Optional<String> flashinferAotDir() { return base.flashinferAotDir(); }
-            @Override public Optional<String> flashinferCacheDir() { return base.flashinferCacheDir(); }
-            @Override public boolean flashinferDownload() { return base.flashinferDownload(); }
-            @Override public String flashinferCudaTag() { return base.flashinferCudaTag(); }
             @Override public boolean flashinferAllowTorchFallback() { return base.flashinferAllowTorchFallback(); }
             @Override public String quantization() { return quantization; }
             @Override public boolean toolCallingEnabled() { return toolCallingEnabled; }
