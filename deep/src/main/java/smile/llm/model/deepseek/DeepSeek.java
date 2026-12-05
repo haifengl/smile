@@ -61,8 +61,8 @@ import smile.torch.Native;
  * <p>Decode is batched (one pass over all sequences: the sequence-independent math runs once, the attention state per row) and
  * runs as CUDA graphs; with the checkpoint's DSpark draft head requests are decoded speculatively
  * ({@code speculateStep}). A prompt is prefilled in chunks of at most {@code smile.deepseek.prefill.chunk} tokens (the engine's own chunks
- * are split further), so the activation memory does not grow with the prompt. Current limits: prefix reuse is not supported
- * ({@link #prefill} rejects a resumed prefix, every request prefills its whole prompt); the checkpoint's vision tower (a 32-layer ViT and its
+ * are split further), so the activation memory does not grow with the prompt. Prefix reuse (off unless
+ * {@link #setPrefixReuseEnabled}) resumes a prompt from the stored state of an earlier one. Current limit: the checkpoint's vision tower (a 32-layer ViT and its
  * aligner, both checkpoints ship it) is not loaded, so images are not supported.
  *
  * @author Haifeng Li
@@ -616,6 +616,136 @@ public final class DeepSeek implements LanguageModel, ModelExecutor, AutoCloseab
      * 2.2 GB per 1000 tokens, plus the indexer's score matrices, which grow with the chunk times the context so far), so a longer
      * prefill is run in chunks. {@code -Dsmile.deepseek.prefill.chunk} sets it.
      */
+    // ------------------------------------------------------------------ prefix reuse
+
+    /** Device memory (per rank) the stored prefix snapshots may hold, in MB; 0 turns prefix reuse off. */
+    private static final long PREFIX_CACHE_MB = Long.getLong("smile.deepseek.prefix.mb", 3072);
+    /** Prompts shorter than this do not store snapshots (re-prefilling them is cheap). */
+    private static final int SNAPSHOT_MIN = Integer.getInteger("smile.deepseek.prefix.min", 1024);
+    /** Snapshots are taken at every multiple of this up to {@link #SNAPSHOT_DENSE_UNTIL} tokens, then at multiples of 8x this. */
+    private static final int SNAPSHOT_EVERY = Integer.getInteger("smile.deepseek.prefix.every", 1024);
+    private static final int SNAPSHOT_DENSE_UNTIL = 32768;
+
+    private DeepSeekPrefixCache prefixCache;
+    private volatile boolean prefixReuse;
+    private final Map<Integer, DeepSeekPrefixCache.Entry> prefixMatches = new java.util.concurrent.ConcurrentHashMap<>();
+
+    /** One snapshot per rank. */
+    private record RankSnapshots(DeepSeekModel.Snapshot[] ranks) implements DeepSeekPrefixCache.Payload {
+        @Override
+        public long bytes() {
+            return ranks[0].bytes;
+        }
+
+        @Override
+        public void close() {
+            for (DeepSeekModel.Snapshot r : ranks) {
+                r.close();
+            }
+        }
+    }
+
+    /**
+     * Turns prefix reuse on or off: a request whose prompt starts with a prompt prefilled earlier resumes from the stored state of
+     * that prefix (taken every {@code smile.deepseek.prefix.every} tokens during prefill) instead of prefilling it again. Not
+     * available with an external draft model.
+     *
+     * @param enabled whether requests restore stored snapshots and prefill stores new ones.
+     */
+    public synchronized void setPrefixReuseEnabled(boolean enabled) {
+        if (enabled && prefixCache == null && PREFIX_CACHE_MB > 0 && externalDraftModel == null) {
+            prefixCache = new DeepSeekPrefixCache(PREFIX_CACHE_MB << 20);
+        }
+        prefixReuse = enabled && prefixCache != null;
+    }
+
+    /** Prefix-cache statistics (one line), empty when prefix reuse is off. */
+    public String prefixCacheStats() {
+        if (prefixCache == null) {
+            return "";
+        }
+        synchronized (prefixCache) {
+            return prefixCache.stats();
+        }
+    }
+
+    private static boolean isSnapshotPos(int pos) {
+        return pos >= SNAPSHOT_MIN && (pos <= SNAPSHOT_DENSE_UNTIL ? pos % SNAPSHOT_EVERY == 0 : pos % (8 * SNAPSHOT_EVERY) == 0);
+    }
+
+    /** The first snapshot position after {@code pos}. */
+    private static int nextSnapshotPos(int pos) {
+        int step = pos < SNAPSHOT_DENSE_UNTIL ? SNAPSHOT_EVERY : 8 * SNAPSHOT_EVERY;
+        int next = (pos / step + 1) * step;
+        return next < SNAPSHOT_MIN ? SNAPSHOT_MIN : next;
+    }
+
+    /** Stores the state of a request that has processed exactly the first {@code pos} tokens of {@code prompt}. */
+    private void storeSnapshot(int requestId, int[] prompt, int pos) {
+        int[] tokens = Arrays.copyOf(prompt, pos);
+        synchronized (prefixCache) {
+            if (prefixCache.has(tokens, pos)) {
+                return;
+            }
+        }
+        DeepSeekModel.Session[] s = sessions.get(requestId);
+        if (s == null) {
+            return;
+        }
+        try {
+            List<DeepSeekModel.Snapshot> snaps = gatherAllRanks(rank -> {
+                try (var guard = Tensor.noGradGuard()) {
+                    return Dsv.scoped0(() -> replicas[rank].snapshot(s[rank], pos));
+                }
+            });
+            RankSnapshots payload = new RankSnapshots(snaps.toArray(new DeepSeekModel.Snapshot[0]));
+            synchronized (prefixCache) {
+                if (!prefixCache.fits(payload.bytes())) {
+                    payload.close();
+                    return;
+                }
+                prefixCache.put(tokens, payload);
+            }
+        } catch (RuntimeException e) {
+            logger.warn("DeepSeek: could not store the prefix snapshot of {} tokens: {}", pos, e.toString());
+        }
+    }
+
+    @Override
+    public int prefixLen(int requestId) {
+        DeepSeekPrefixCache.Entry hit = prefixMatches.get(requestId);
+        return hit == null ? 0 : hit.length();
+    }
+
+    /** Loads the matched snapshot into the request's (empty) state; the engine then prefills from its length. */
+    @Override
+    public void warmPrefix(int requestId, int[] prompt, int prefixLen) {
+        DeepSeekPrefixCache.Entry hit = prefixMatches.remove(requestId);
+        if (hit == null) {
+            return;
+        }
+        try {
+            if (prefixLen != hit.length()) {
+                throw new IllegalStateException("request " + requestId + " resumes at " + prefixLen
+                        + " but its stored prefix has " + hit.length() + " tokens");
+            }
+            DeepSeekModel.Session[] s = sessions.get(requestId);
+            RankSnapshots snaps = (RankSnapshots) hit.snapshot;
+            gatherAllRanks(rank -> {
+                try (var guard = Tensor.noGradGuard()) {
+                    return Dsv.scoped0(() -> {
+                        replicas[rank].restore(s[rank], snaps.ranks()[rank]);
+                        return null;
+                    });
+                }
+            });
+        } finally {
+            synchronized (prefixCache) {
+                prefixCache.release(hit);
+            }
+        }
+    }
+
     private static final boolean PREFILL_TRACE = Boolean.getBoolean("smile.deepseek.prefill.trace");
 
     private long freeMemoryMb() {
@@ -664,20 +794,22 @@ public final class DeepSeek implements LanguageModel, ModelExecutor, AutoCloseab
         await(allocation);
         int id = nextId.getAndIncrement();
         sessions.put(id, s);
+        if (prefixReuse && prompt != null && prompt.length > 1) {
+            DeepSeekPrefixCache.Entry hit;
+            synchronized (prefixCache) {
+                // the last prompt token is always processed (its logits are sampled)
+                hit = prefixCache.acquire(prompt, prompt.length - 1);
+            }
+            if (hit != null) {
+                prefixMatches.put(id, hit);
+            }
+        }
         return id;
     }
 
     @Override
-    public int prefixLen(int requestId) {
-        return 0;
-    }
-
-    @Override
     public Tensor prefill(int requestId, int[] prompt, int prefixLen) {
-        if (prefixLen != 0) {
-            throw new UnsupportedOperationException("prefix reuse is not supported");
-        }
-        return prefillChunk(requestId, prompt, 0, prompt.length);
+        return prefillChunk(requestId, prompt, prefixLen, prompt.length);
     }
 
     @Override
@@ -686,7 +818,13 @@ public final class DeepSeek implements LanguageModel, ModelExecutor, AutoCloseab
         Tensor logits = null;
         for (int at = from; at < to; ) {
             int end = Math.min(to, at + PREFILL_CHUNK);
+            if (prefixReuse && end > nextSnapshotPos(at) && nextSnapshotPos(at) < prompt.length) {
+                end = nextSnapshotPos(at);                // stop where a snapshot is taken: the state there is a prefix of later prompts
+            }
             logits = forward(requestId, Arrays.copyOfRange(prompt, at, end), at);
+            if (prefixReuse && isSnapshotPos(end) && end < prompt.length) {
+                storeSnapshot(requestId, prompt, end);
+            }
             if (PREFILL_TRACE && onCuda) {
                 logger.info("prefill chunk {}..{}: {} MB free on the first GPU", at, end, freeMemoryMb());
             }
@@ -1360,7 +1498,11 @@ public final class DeepSeek implements LanguageModel, ModelExecutor, AutoCloseab
         for (int[] pr : prompts) {
             totalTokens += pr.length;
         }
-        if (n == 1 || totalTokens > PREFILL_CHUNK) {
+        boolean longOne = false;
+        for (int[] pr : prompts) {
+            longOne |= pr.length >= SNAPSHOT_MIN;
+        }
+        if (n == 1 || totalTokens > PREFILL_CHUNK || (prefixReuse && longOne)) {
             // one pass over all the prompts holds all their tokens at once: long ones go one by one, in chunks
             Tensor[] out = new Tensor[n];
             for (int i = 0; i < n; i++) {
@@ -1572,6 +1714,12 @@ public final class DeepSeek implements LanguageModel, ModelExecutor, AutoCloseab
 
     @Override
     public void evict(int requestId) {
+        DeepSeekPrefixCache.Entry unused = prefixMatches.remove(requestId);
+        if (unused != null) {
+            synchronized (prefixCache) {
+                prefixCache.release(unused);
+            }
+        }
         DeepSeekModel.Session[] s = sessions.remove(requestId);
         if (s == null) {
             return;
@@ -1602,6 +1750,11 @@ public final class DeepSeek implements LanguageModel, ModelExecutor, AutoCloseab
     public void close() throws IOException {
         for (ExecutorService w : workers) {
             w.shutdownNow();
+        }
+        if (prefixCache != null) {
+            synchronized (prefixCache) {
+                prefixCache.clear();
+            }
         }
         if (externalDraftWorker != null) {
             externalDraftWorker.shutdownNow();

@@ -354,6 +354,119 @@ public final class DeepSeekModel implements AutoCloseable {
         }
     }
 
+    /** A copy of a sequence's state after {@code length} tokens (one per rank), to resume from; see {@link #snapshot}. */
+    static final class Snapshot {
+        final int length;
+        private final Tensor[][] layers;
+        private final long[] history;
+        private final Tensor[] draftWindows;
+        private final Tensor lastTap;
+        private final int draftPos;
+        final long bytes;
+
+        private Snapshot(int length, Tensor[][] layers, long[] history, Tensor[] draftWindows, Tensor lastTap, int draftPos) {
+            this.length = length;
+            this.layers = layers;
+            this.history = history;
+            this.draftWindows = draftWindows;
+            this.lastTap = lastTap;
+            this.draftPos = draftPos;
+            long b = history == null ? 0 : 8L * length;
+            for (Tensor[] l : layers) {
+                for (Tensor t : l) {
+                    b += bytes(t);
+                }
+            }
+            if (draftWindows != null) {
+                for (Tensor t : draftWindows) {
+                    b += bytes(t);
+                }
+            }
+            this.bytes = b + bytes(lastTap);
+        }
+
+        private static long bytes(Tensor t) {
+            if (t == null) {
+                return 0;
+            }
+            long n = 1;
+            for (long d : t.shape()) {
+                n *= d;
+            }
+            return n * (t.dtype() == ScalarType.Float ? 4 : t.dtype() == ScalarType.Int64 ? 8 : 2);
+        }
+
+        void close() {
+            for (Tensor[] l : layers) {
+                for (Tensor t : l) {
+                    if (t != null) {
+                        t.close();
+                    }
+                }
+            }
+            if (draftWindows != null) {
+                for (Tensor t : draftWindows) {
+                    t.close();
+                }
+            }
+            if (lastTap != null) {
+                lastTap.close();
+            }
+        }
+    }
+
+    /**
+     * Copies the state of a sequence that has processed exactly {@code length} tokens (call outside any tensor scope).
+     *
+     * @return the copy; the caller owns it.
+     */
+    public Snapshot snapshot(Session s, int length) {
+        Tensor[][] layers = new Tensor[blocks.size()][];
+        for (int i = 0; i < layers.length; i++) {
+            layers[i] = blocks.get(i).snapshot(s.layers[i], length);
+        }
+        long[] hist = s.history == null ? null : java.util.Arrays.copyOf(s.history, length);
+        Tensor[] dw = null;
+        Tensor tap = null;
+        if (s.draft != null && s.lastTap != null) {
+            dw = new Tensor[s.draft.length];
+            for (int i = 0; i < dw.length; i++) {
+                dw[i] = o("aten::clone", s.draft[i].window());
+                dw[i].detachFromScopes();
+            }
+            tap = o("aten::clone", s.lastTap);
+            tap.detachFromScopes();
+        }
+        return new Snapshot(length, layers, hist, dw, tap, s.draftPos);
+    }
+
+    /** Loads a snapshot into the state of an empty sequence. */
+    public void restore(Session s, Snapshot snap) {
+        for (int i = 0; i < snap.layers.length; i++) {
+            blocks.get(i).restore(s.layers[i], snap.layers[i], snap.length);
+        }
+        if (s.history != null && snap.history != null) {
+            System.arraycopy(snap.history, 0, s.history, 0, snap.length);
+        }
+        if (snap.draftWindows != null && draft != null) {
+            if (s.draft == null) {
+                s.draft = draft.newState();
+                for (DeepSeekAttention.State st : s.draft) {
+                    st.detach();
+                }
+            }
+            for (int i = 0; i < snap.draftWindows.length; i++) {
+                Dsv.assign(s.draft[i].window(), snap.draftWindows[i]);
+            }
+            if (s.lastTap != null) {
+                s.lastTap.close();
+            }
+            s.lastTap = o("aten::clone", snap.lastTap);
+            s.lastTap.detachFromScopes();
+            s.draftPos = snap.draftPos;
+        }
+    }
+
     /**
      * Allocates the state of an empty sequence (call outside any tensor scope).
      *

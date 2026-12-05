@@ -70,6 +70,14 @@ final class DeepSeekBlock {
         return attention.newState(shared);
     }
 
+    Tensor[] snapshot(DeepSeekAttention.State s, long len) {
+        return attention.snapshot(s, len);
+    }
+
+    void restore(DeepSeekAttention.State s, Tensor[] snap, long len) {
+        attention.restore(s, snap, len);
+    }
+
     void use(DeepSeekAttention.State s) {
         attention.use(s);
     }

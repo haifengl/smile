@@ -331,6 +331,43 @@ final class DeepSeekAttention {
                 c[0], c[1], indexer == null ? null : indexer.newState(), shared);
     }
 
+    /**
+     * A copy of this layer's state of a sequence that has processed {@code len} tokens: the window ring, the compressor's partial group
+     * and the first {@code len / ratio} entries of the compressed keys and the indexer keys (the rest of those caches is not written yet).
+     *
+     * @return window, compressed KV, group state, group scores, indexer keys ({@code null} for what the layer does not have).
+     */
+    Tensor[] snapshot(State s, long len) {
+        long groups = ratio > 0 ? len / ratio : 0;
+        return new Tensor[]{copy(s.window(), -1), copy(s.compress(), groups), copy(s.kvState(), -1), copy(s.score(), -1),
+                copy(s.indexK(), groups)};
+    }
+
+    private static Tensor copy(Tensor t, long rows) {
+        if (t == null || rows == 0) {
+            return null;
+        }
+        Tensor c = Aten.one("aten::clone", rows < 0 ? t : narrow(t, 1, 0, rows));
+        c.detachFromScopes();
+        return c;
+    }
+
+    /** Loads a {@link #snapshot} taken at {@code len} tokens into the state {@code s} of an empty sequence. */
+    void restore(State s, Tensor[] snap, long len) {
+        long groups = ratio > 0 ? len / ratio : 0;
+        assign(s.window(), snap[0]);
+        if (snap[1] != null) {
+            assign(narrow(s.compress(), 1, 0, groups), snap[1]);
+        }
+        if (snap[2] != null) {
+            assign(s.kvState(), snap[2]);
+            assign(s.score(), snap[3]);
+        }
+        if (snap[4] != null) {
+            assign(narrow(s.indexK(), 1, 0, groups), snap[4]);
+        }
+    }
+
     /** Makes {@code s} the sequence this layer reads and writes. */
     void use(State s) {
         shared = s.shared();
