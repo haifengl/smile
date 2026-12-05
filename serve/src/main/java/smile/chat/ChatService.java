@@ -867,6 +867,17 @@ public class ChatService implements OpenAiModelContributor {
         var handle = submitCompletion(request, publisher, callerUserId, callerIp);
         try {
             return handle.future().join();
+        } catch (java.util.concurrent.CompletionException e) {
+            // a failure of this request alone: tell the client what it was instead of a bare internal error
+            for (Throwable t = e; t != null; t = t.getCause()) {
+                if (t instanceof smile.llm.GpuMemoryException) {
+                    throw new jakarta.ws.rs.WebApplicationException(t.getMessage(), e, 503);
+                }
+                if (t instanceof IllegalArgumentException) {
+                    throw new jakarta.ws.rs.BadRequestException(t.getMessage(), e);
+                }
+            }
+            throw e;
         } finally {
             if (publisher != null) {
                 publisher.close();
@@ -908,6 +919,11 @@ public class ChatService implements OpenAiModelContributor {
         Message[] messages = mediaService != null
                 ? mediaService.resolveInternalMedia(request.messages, callerUserId, callerIp)
                 : request.messages;
+        if (request.logprobs) {
+            // no model of this server returns log-probabilities over HTTP: say so instead of answering without them
+            throw new jakarta.ws.rs.BadRequestException(
+                    "logprobs are not supported by this server; omit logprobs or set it to false");
+        }
         smile.llm.ChatOptions chatOptions;
         try {
             chatOptions = request.toChatOptions();

@@ -431,7 +431,7 @@ public final class DeepSeek implements LanguageModel, ModelExecutor, AutoCloseab
             logits = forwardOnRanks(s, ids, startPos, extTap, imageChunk(mm, startPos, ids.length));
         } catch (RuntimeException e) {
             if (isOutOfMemory(e) && ids.length > 1) {
-                throw new IllegalStateException("a prefill chunk of " + ids.length + " tokens at position " + startPos
+                throw new smile.llm.GpuMemoryException("a prefill chunk of " + ids.length + " tokens at position " + startPos
                         + " does not fit in the GPU memory left after loading the model; the GPU caches were released, "
                         + "a smaller -Dsmile.deepseek.prefill.chunk or a shorter prompt may work", e);
             }

@@ -521,7 +521,12 @@ Long prompts, wall time of one request that asks for one record of a long list (
 | Prompt tokens / s | 3.3k | 4.1k | 4.9k | 4.6k |
 
 The prompt cost is close to linear up to 62k tokens and every answer was correct. A repeat of the 62k-token prompt takes 3.9 s
-instead of 12.8 s with prefix reuse. An 18-check HTTP script (plain, repeated request, multi-turn, tool call and tool-result round
+instead of 12.8 s with prefix reuse. With `smile.chat.max-seq-len=200000` and batch 4 (the model's native context is 1M; the KV pool of 8 x A100 80 GB
+holds about 0.9M positions) a 60k-token prompt takes 13 s and a 156k-token prompt 34 s (~4.5k tok/s), both answered correctly; four concurrent ~145k-token
+prompts finish together in 102 s; a prompt that fills the whole context window is refused with HTTP 400. Image prompts reuse prefixes too (keyed by
+the image content): a repeated image request takes 0.6 s instead of 2.4 s, and a follow-up turn with the image in the history 0.4 s.
+A request that does not fit in the GPU memory left after loading (for instance a long prompt prefilled in one pass with a very large
+`smile.chat.prefill-token-budget`) fails alone with HTTP 503 and a message; the GPU caches are released and the other requests are not affected. An 18-check HTTP script (plain, repeated request, multi-turn, tool call and tool-result round
 trip, streaming, 4 and 16 concurrent requests, retrieval from a 7k and a 62k prompt, prefix cache) passes with speculation on.
 
 The draft is only loaded when `smile.chat.speculative=true`. It lives on rank 1 by default (the vision tower on rank 2, nothing extra on rank 0; `smile.chat.dspark.device` and
@@ -2035,7 +2040,7 @@ stopping peer in-flight generations.
 | `max_completion_tokens` | `int` | — | Alias for `max_tokens`; takes precedence when set |
 | `temperature` | `double` | server default | Sampling temperature (higher = more random). Omit it to use the server default: `smile.chat.temperature`, else `generation_config.json`, else `1.0` |
 | `top_p` | `double` | server default | Nucleus-sampling threshold; omit it for the server default (`smile.chat.top-p`, else `generation_config.json`, else `1.0`) |
-| `logprobs` | `boolean` | `false` | Include log-probabilities |
+| `logprobs` | `boolean` | `false` | Not supported: `true` is rejected with HTTP 400 (the response would not carry the log-probabilities) |
 | `seed` | `long` | `0` | Random seed (0 = non-deterministic) |
 | `stream` | `boolean` | `false` | `true` → SSE chunks; `false`/omitted → single `chat.completion` JSON |
 | `stream_options` | `object` | _(none)_ | `{"include_usage": true}` adds one last chunk before `data: [DONE]`: `choices` is `[]` and `usage` holds `prompt_tokens`, `completion_tokens` and `total_tokens`. The other chunks carry no `usage` field. Other options are ignored |
