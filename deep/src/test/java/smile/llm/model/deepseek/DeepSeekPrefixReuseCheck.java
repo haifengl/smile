@@ -60,6 +60,17 @@ public class DeepSeekPrefixReuseCheck {
             int a = m.bind(p, n + steps + 2);
             float[] la = Dsv.host(m.prefill(a, p, m.prefixLen(a))).floatArray();
             System.out.println("REUSE first: prefixLen=" + m.prefixLen(a) + " " + m.prefixCacheStats());
+            // the noise floor: the same prompt prefilled cold a second and a third time (the full model is not deterministic run to run)
+            m.setPrefixReuseEnabled(false);
+            int d1 = m.bind(p, n + steps + 2);
+            float[] la2 = Dsv.host(m.prefill(d1, p, 0)).floatArray();
+            int d2 = m.bind(p, n + steps + 2);
+            float[] la3 = Dsv.host(m.prefill(d2, p, 0)).floatArray();
+            System.out.println("REUSE noise floor: cold vs cold relL2 " + relL2(la2, la) + " and " + relL2(la3, la) + " and " + relL2(la3, la2)
+                    + ", argmax " + argmax(la) + "/" + argmax(la2) + "/" + argmax(la3));
+            m.evict(d1);
+            m.evict(d2);
+            m.setPrefixReuseEnabled(true);
             // the same prompt again: resumes from the snapshot at 2048 (the last prompt token is always processed)
             int b = m.bind(p, n + steps + 2);
             int matched = m.prefixLen(b);
