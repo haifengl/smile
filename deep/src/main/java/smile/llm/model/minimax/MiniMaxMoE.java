@@ -405,6 +405,48 @@ public class MiniMaxMoE extends LayerBlock {
      * Device-side routing: the chosen experts {@code [T, topK]} (int64) and their combine weights
      * {@code [T, topK]} (float32), with no host read-back.
      */
+    private static final boolean EP_STATS = System.getenv("SMILE_MM_EP_STATS") != null;
+    private static final java.util.concurrent.atomic.DoubleAdder STAT_MAX = new java.util.concurrent.atomic.DoubleAdder();
+    private static final java.util.concurrent.atomic.DoubleAdder STAT_MEAN = new java.util.concurrent.atomic.DoubleAdder();
+    private static final java.util.concurrent.atomic.AtomicLong STAT_CALLS = new java.util.concurrent.atomic.AtomicLong();
+    private static final java.util.concurrent.ConcurrentHashMap<Integer, long[]> STAT_PER_EXPERT = new java.util.concurrent.ConcurrentHashMap<>();
+
+    /** Diagnostic ({@code SMILE_MM_EP_STATS}): how many routed (token, expert) pairs each rank's expert block gets in this layer. */
+    private void recordRankLoad(Tensor expertIds) {
+        long[] ids = expertIds.to(smile.deep.tensor.ScalarType.Int64).contiguous().to(smile.deep.tensor.Device.CPU()).longArray();
+        int world = Math.max(1, numExperts / Math.max(1, localExperts));
+        long[] perRank = new long[world];
+        long[] perExpert = STAT_PER_EXPERT.computeIfAbsent(numExperts, k -> new long[numExperts]);
+        for (long id : ids) {
+            perRank[(int) (id / localExperts)]++;
+            synchronized (perExpert) {
+                perExpert[(int) id]++;
+            }
+        }
+        long max = 0, sum = 0;
+        for (long c : perRank) {
+            max = Math.max(max, c);
+            sum += c;
+        }
+        STAT_MAX.add(max);
+        STAT_MEAN.add((double) sum / world);
+        STAT_CALLS.incrementAndGet();
+    }
+
+    /** The diagnostic's summary: the time of a layer follows its busiest rank, so the ratio is the MoE compute lost to imbalance. */
+    public static String rankLoadSummary() {
+        long[] perExpert = STAT_PER_EXPERT.values().stream().findFirst().orElse(new long[0]);
+        StringBuilder sb = new StringBuilder();
+        sb.append(String.format("EP stats: %d layer calls, busiest rank / mean rank = %.3f (1.000 = balanced)%n", STAT_CALLS.get(),
+                STAT_MAX.sum() / Math.max(1e-9, STAT_MEAN.sum())));
+        if (perExpert.length > 0) {
+            long total = java.util.Arrays.stream(perExpert).sum();
+            long top = java.util.Arrays.stream(perExpert).max().orElse(0);
+            sb.append(String.format("busiest expert %.2fx the mean over all layers%n", top * (double) perExpert.length / Math.max(1, total)));
+        }
+        return sb.toString();
+    }
+
     private Tensor[] routeOnDevice(Tensor flat) {
         Tensor x = flat.to(ScalarType.Float);
         Tensor w = routerWeight != null ? routerWeight : gateWeight.to(ScalarType.Float);
@@ -468,6 +510,9 @@ public class MiniMaxMoE extends LayerBlock {
         try {
             Tensor flat = input.reshape(tokens, dim);
             Tensor[] routed = routeOnDevice(flat);
+            if (EP_STATS && shard.rank() == 0 && tokens >= 256) {
+                recordRankLoad(routed[0]);
+            }
             int block = moeBlockSize(tokens);
             Tensor align = smile.torch.Native.moeAlignBlockSize(routed[0], expertStart, localExperts, block);
             Tensor gateUp = nvfp4
