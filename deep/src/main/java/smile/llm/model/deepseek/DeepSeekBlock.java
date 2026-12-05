@@ -172,8 +172,8 @@ final class DeepSeekBlock {
         attention.absorbDraftWindow(s, mainX, pos);
     }
 
-    void seedDraftWindow(DeepSeekAttention.State s, Tensor mainX) {
-        attention.seedDraftWindow(s, mainX);
+    void seedDraftWindow(DeepSeekAttention.State s, Tensor mainX, int startPos) {
+        attention.seedDraftWindow(s, mainX, startPos);
     }
 
     /** As {@link #forward} for the whole prompts of several new sequences, one after the other along the sequence axis. */

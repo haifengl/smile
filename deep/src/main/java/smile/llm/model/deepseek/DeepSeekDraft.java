@@ -104,10 +104,10 @@ final class DeepSeekDraft {
     }
 
     /** Seeds every stage's window ring from the main hidden states of a whole prompt ({@code tap [1, len, targets*dim]}). */
-    void seed(DeepSeekAttention.State[] states, Tensor tap) {
+    void seed(DeepSeekAttention.State[] states, Tensor tap, int startPos) {
         Tensor mx = mainX(tap);
         for (int s = 0; s < stages.size(); s++) {
-            stages.get(s).seedDraftWindow(states[s], mx);
+            stages.get(s).seedDraftWindow(states[s], mx, startPos);
         }
     }
 

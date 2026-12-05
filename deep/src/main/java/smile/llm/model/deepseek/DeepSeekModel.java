@@ -194,7 +194,7 @@ public final class DeepSeekModel implements AutoCloseable {
      *
      * @param tap {@code [1, len, targets * dim]} the prompt's main hidden states (may be a view of a larger tensor).
      */
-    void seedDraft(Session s, Tensor tap) {
+    void seedDraft(Session s, Tensor tap, int startPos) {
         if (draft == null) {
             return;
         }
@@ -204,14 +204,14 @@ public final class DeepSeekModel implements AutoCloseable {
                 st.detach();
             }
         }
-        draft.seed(s.draft, tap);
+        draft.seed(s.draft, tap, startPos);
         long len = tap.size(1);
         if (s.lastTap != null) {
             s.lastTap.close();
         }
         s.lastTap = o("aten::clone", o("aten::narrow", tap, 1L, len - 1, 1L));
         s.lastTap.detachFromScopes();
-        s.draftPos = (int) len - 1;
+        s.draftPos = startPos + (int) len - 1;
     }
 
     /**
@@ -517,7 +517,7 @@ public final class DeepSeekModel implements AutoCloseable {
             if (draft != null) {
                 int from = 0;
                 for (int i = 0; i < n; i++) {
-                    seedDraft(sessions[i], o("aten::narrow", tap, 1L, (long) from, (long) lens[i]));
+                    seedDraft(sessions[i], o("aten::narrow", tap, 1L, (long) from, (long) lens[i]), 0);
                     from += lens[i];
                 }
             } else {

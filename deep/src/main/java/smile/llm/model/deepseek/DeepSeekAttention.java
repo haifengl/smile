@@ -449,14 +449,18 @@ final class DeepSeekAttention {
         return mainKv(mainX, positions);
     }
 
-    void seedDraftWindow(State s, Tensor mainX) {
+    void seedDraftWindow(State s, Tensor mainX, int startPos) {
         use(s);
         long len = mainX.size(1);
         long[] pos = new long[(int) len];
         for (int i = 0; i < len; i++) {
-            pos[i] = i;
+            pos[i] = startPos + i;
         }
-        writeRing(mainKv(mainX, pos), len, window);
+        if (startPos == 0) {
+            writeRing(mainKv(mainX, pos), len, window);
+        } else {
+            writeRingAt(mainKv(mainX, pos), len, window, startPos);
+        }
     }
 
     /** Whether this layer keeps a compressor partial group (and so must be rolled back after a rejected verify tail). */
@@ -773,6 +777,19 @@ final class DeepSeekAttention {
         if (startPos == 0) {
             writeWindow(kv, seqLen);
             windowKv = kv;
+        } else if (seqLen > 1) {
+            // a prefill chunk after the first: the keys of the window behind it come from the ring (read before the chunk is written)
+            int w0 = (int) Math.min(startPos, window - 1);
+            windowKv = kv;
+            if (w0 > 0) {
+                long[] slots = new long[w0];
+                for (int j = 0; j < w0; j++) {
+                    slots[j] = (startPos - w0 + j) % ring;
+                }
+                windowKv = cat(1, o("aten::index_select", windowCache, 1L, Dsv.dev(Tensor.of(slots, w0))), kv);
+            }
+            writeRingAt(kv, seqLen, ring, startPos);
+            return new Tensor[]{windowKv, DeepSeekOps.windowTopkIdxsChunk(window, (int) seqLen, startPos, w0)};
         } else {
             assign(narrow(windowCache, 1, startPos % ring, 1), kv);
             windowKv = windowCache;
@@ -780,13 +797,32 @@ final class DeepSeekAttention {
         return new Tensor[]{windowKv, DeepSeekOps.windowTopkIdxs(window, ring, (int) seqLen, startPos)};
     }
 
+    /**
+     * {@link #writeRing} for tokens that start at position {@code startPos}: the last {@code min(seqLen, size)} keys go to the
+     * slots {@code position % size}.
+     */
+    static void writeRingAt(Tensor windowCache, Tensor kv, long seqLen, int size, int startPos) {
+        long m = Math.min(seqLen, size);
+        long[] slots = new long[(int) m];
+        for (int i = 0; i < m; i++) {
+            slots[i] = (startPos + seqLen - m + i) % size;
+        }
+        Aten.call("aten::index_copy_", windowCache, 1L, Dsv.dev(Tensor.of(slots, m)), narrow(kv, 1, seqLen - m, m));
+    }
+
+    private void writeRingAt(Tensor kv, long seqLen, int size, int startPos) {
+        writeRingAt(windowCache, kv, seqLen, size, startPos);
+    }
+
     /** Frequencies at the first position of each compression group completed by this call. */
     private Tensor groupFreqs(int startPos, long seqLen) {
-        if (startPos == 0) {
-            long groupsDone = seqLen / ratio;
+        if (startPos == 0 || seqLen > 1) {
+            // the groups this call completes: the first starts at the group boundary at or before startPos
+            long first = startPos - startPos % ratio;
+            long groupsDone = (startPos % ratio + seqLen) / ratio;
             long[] pos = new long[(int) groupsDone];
             for (int i = 0; i < pos.length; i++) {
-                pos[i] = (long) i * ratio;
+                pos[i] = first + (long) i * ratio;
             }
             return o("aten::index_select", freqs, 0L, Dsv.dev(Tensor.of(pos, pos.length)));
         }
@@ -914,10 +950,17 @@ final class DeepSeekAttention {
             Tensor kv = wkv.forward(xf);
             Tensor score = wgate.forward(xf);
             boolean should;
-            if (startPos == 0) {
-                should = seqLen >= ratio;
-                long rem = seqLen % ratio;
-                long cutoff = seqLen - rem;
+            if (startPos == 0 || seqLen > 1) {
+                // a prompt, or a chunk of one: the partial group saved by the previous chunk comes first
+                long rem0 = startPos % ratio;
+                if (rem0 > 0) {
+                    kv = cat(1, narrow(kvState, 1, 0, rem0), kv);
+                    score = cat(1, narrow(scoreState, 1, 0, rem0), score);
+                }
+                long total = rem0 + seqLen;
+                should = total >= ratio;
+                long rem = total % ratio;
+                long cutoff = total - rem;
                 if (rem > 0) {
                     assign(narrow(kvState, 1, 0, rem), narrow(kv, 1, cutoff, rem));
                     assign(narrow(scoreState, 1, 0, rem), narrow(score, 1, cutoff, rem));
@@ -1091,11 +1134,11 @@ final class DeepSeekAttention {
             }
             tt = Dsv.tick("idx.score", tt);
             Tensor lens;
-            if (startPos == 0) {
-                long n = seqLen / ratio;
+            if (startPos == 0 || seqLen > 1) {
+                long n = endPos / ratio;
                 long[] cl = new long[(int) seqLen];
                 for (int i = 0; i < cl.length; i++) {
-                    cl[i] = (i + 1) / ratio;
+                    cl[i] = (startPos + i + 1) / ratio;
                 }
                 lens = Dsv.dev(Tensor.of(cl, seqLen, 1));
                 Tensor mask = o("aten::ge.Tensor", Dsv.dev(o("aten::arange", n)), lens);
@@ -1140,13 +1183,17 @@ final class DeepSeekAttention {
             Tensor[] parts = new Tensor[(int) ((rows + chunk - 1) / chunk)];
             try {
                 for (int c = 0; c < parts.length; c++) {
-                    long r0 = c * chunk;
-                    long m = Math.min(chunk, rows - r0);
-                    Tensor qc = o("aten::narrow", q2, 0L, r0, m).reshape(m * h, hd);
-                    Tensor sc = o("aten::mm.dtype", qc, kt, ScalarType.Float).reshape(m, h, n);
-                    Tensor wc = o("aten::narrow", w2, 0L, r0, m);
-                    parts[c] = o("aten::sum.dim_IntList", o("aten::mul.Tensor", o("aten::relu", sc),
-                            DeepSeekOps.f32(wc).unsqueeze(-1)), new long[]{1});               // [m, n]
+                    final long r0 = c * chunk;
+                    final long m = Math.min(chunk, rows - r0);
+                    // each piece in its own scope: its [m, h, n] float32 temporaries would otherwise all stay alive until the layer ends
+                    // (at 36k keys a 2048-row chunk would hold ~29 GB)
+                    parts[c] = Dsv.scoped(() -> {
+                        Tensor qc = o("aten::narrow", q2, 0L, r0, m).reshape(m * h, hd);
+                        Tensor sc = o("aten::mm.dtype", qc, kt, ScalarType.Float).reshape(m, h, n);
+                        Tensor wc = o("aten::narrow", w2, 0L, r0, m);
+                        return o("aten::sum.dim_IntList", o("aten::mul.Tensor", o("aten::relu", sc),
+                                DeepSeekOps.f32(wc).unsqueeze(-1)), new long[]{1});           // [m, n]
+                    });
                 }
             } catch (RuntimeException e) {
                 scoreGemmUnavailable = true;

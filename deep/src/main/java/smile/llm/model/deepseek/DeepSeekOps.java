@@ -466,6 +466,24 @@ public final class DeepSeekOps {
         return windowTopkIdxs0(window, ring, seqLen, startPos);
     }
 
+    /**
+     * The window keys each query of a prefill chunk after the first attends to. The keys are {@code w0} saved ones (positions
+     * {@code startPos - w0 ..}) followed by the chunk's own, so a position {@code p} is key {@code p - (startPos - w0)}.
+     *
+     * @return int32 {@code [1, seqLen, window]}, {@code -1} for positions that do not exist or are still to come.
+     */
+    public static Tensor windowTopkIdxsChunk(int window, int seqLen, int startPos, int w0) {
+        int[] data = new int[seqLen * window];
+        int base0 = startPos - w0;
+        for (int i = 0; i < seqLen; i++) {
+            for (int j = 0; j < window; j++) {
+                int p = startPos + i - window + 1 + j;
+                data[i * window + j] = p < base0 ? -1 : p - base0;
+            }
+        }
+        return Dsv.dev(Tensor.of(data, 1, seqLen, window));
+    }
+
     private static Tensor windowTopkIdxs0(int window, int ring, int seqLen, int startPos) {
         int[] data;
         int rows;

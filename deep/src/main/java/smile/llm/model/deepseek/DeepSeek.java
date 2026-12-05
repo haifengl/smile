@@ -60,10 +60,10 @@ import smile.torch.Native;
  *
  * <p>Decode is batched (one pass over all sequences: the sequence-independent math runs once, the attention state per row) and
  * runs as CUDA graphs; with the checkpoint's DSpark draft head requests are decoded speculatively
- * ({@code speculateStep}). Current limits: a prompt is prefilled in one pass (the engine's chunks are collected and the work happens
- * with the last one, so the activation memory grows with the prompt: on 8 x A100 80 GB a prompt of 5,251 tokens works and one of 10,452 tokens
- * runs out of GPU memory, although the model's window is 1M tokens); prefix reuse is not supported ({@link #prefill} rejects a resumed prefix, every request
- * prefills its whole prompt); the checkpoint's vision tower (a 32-layer ViT and its aligner, both checkpoints ship it) is not loaded, so images are not supported.
+ * ({@code speculateStep}). A prompt is prefilled in chunks of at most {@code smile.deepseek.prefill.chunk} tokens (the engine's own chunks
+ * are split further), so the activation memory does not grow with the prompt. Current limits: prefix reuse is not supported
+ * ({@link #prefill} rejects a resumed prefix, every request prefills its whole prompt); the checkpoint's vision tower (a 32-layer ViT and its
+ * aligner, both checkpoints ship it) is not loaded, so images are not supported.
  *
  * @author Haifeng Li
  */
@@ -408,12 +408,13 @@ public final class DeepSeek implements LanguageModel, ModelExecutor, AutoCloseab
             logits = forwardOnRanks(s, ids, startPos, extTap);
         } catch (RuntimeException e) {
             if (isOutOfMemory(e) && ids.length > 1) {
-                throw new IllegalStateException("a prompt of " + ids.length + " tokens does not fit in the GPU memory left after loading the model "
-                        + "(it is prefilled in one pass); the GPU caches were released, shorter prompts still work", e);
+                throw new IllegalStateException("a prefill chunk of " + ids.length + " tokens at position " + startPos
+                        + " does not fit in the GPU memory left after loading the model; the GPU caches were released, "
+                        + "a smaller -Dsmile.deepseek.prefill.chunk or a shorter prompt may work", e);
             }
             throw e;
         }
-        return finishForward(s, ids, extTap, logits);
+        return finishForward(s, ids, startPos, extTap, logits);
     }
 
     private Tensor forwardOnRanks(DeepSeekModel.Session[] s, int[] ids, int startPos,
@@ -424,15 +425,13 @@ public final class DeepSeek implements LanguageModel, ModelExecutor, AutoCloseab
                 m.use(s[rank]);
                 return Dsv.scoped(() -> {
                     Tensor out = m.forward(ids, startPos, null);
-                    if (startPos == 0) {
-                        Tensor tap = m.takeTap();
-                        if (tap != null) {
-                            if (extTap != null && rank == 0) {
-                                tap.detachFromScopes();
-                                extTap.set(tap);
-                            } else {
-                                m.seedDraft(s[rank], tap);
-                            }
+                    Tensor tap = m.takeTap();
+                    if (tap != null) {
+                        if (extTap != null && rank == 0) {
+                            tap.detachFromScopes();
+                            extTap.set(tap);
+                        } else {
+                            m.seedDraft(s[rank], tap, startPos);
                         }
                     }
                     return out;
@@ -441,7 +440,7 @@ public final class DeepSeek implements LanguageModel, ModelExecutor, AutoCloseab
         }, Tensor::close);
     }
 
-    private Tensor finishForward(DeepSeekModel.Session[] s, int[] ids,
+    private Tensor finishForward(DeepSeekModel.Session[] s, int[] ids, int startPos,
                                  java.util.concurrent.atomic.AtomicReference<Tensor> extTap, Tensor logits) {
         if (extTap != null && extTap.get() != null) {
             Tensor tap = extTap.get();
@@ -449,7 +448,7 @@ public final class DeepSeek implements LanguageModel, ModelExecutor, AutoCloseab
                 onDraftWorker(() -> {
                     try (var guard = Tensor.noGradGuard()) {
                         Dsv.scoped0(() -> {
-                            externalDraftModel.seedDraft(s[draftSlot], tap.to(draftDevice));
+                            externalDraftModel.seedDraft(s[draftSlot], tap.to(draftDevice), startPos);
                             return null;
                         });
                     }
@@ -613,52 +612,26 @@ public final class DeepSeek implements LanguageModel, ModelExecutor, AutoCloseab
     }
 
     /**
-     * Longest prompt (tokens) {@link #prefill} takes. A prompt is prefilled in one pass, and its temporaries grow with the prompt:
-     * measured on 8 x A100 80 GB (the peak above what the loaded model holds) 2.2 GB per 1000 tokens plus 0.25 GB per (1000 tokens)^2
-     * (the indexer's score matrices), so about 5,900 tokens fit in the 24 GB left. A longer prompt would run the GPU out of memory
-     * after seconds of work, so it is refused up front. {@code -Dsmile.deepseek.prefill.max.tokens} sets the limit ({@code 0}: from
-     * the free memory at the first request, a negative value: no limit).
+     * Longest chunk (tokens) of a prompt one forward pass takes. A pass's temporaries grow with its tokens (measured on 8 x A100 80 GB:
+     * 2.2 GB per 1000 tokens, plus the indexer's score matrices, which grow with the chunk times the context so far), so a longer
+     * prefill is run in chunks. {@code -Dsmile.deepseek.prefill.chunk} sets it.
      */
-    private static final int PREFILL_MAX_TOKENS = Integer.getInteger("smile.deepseek.prefill.max.tokens", 0);
-    private volatile int prefillLimit = -1;
+    private static final boolean PREFILL_TRACE = Boolean.getBoolean("smile.deepseek.prefill.trace");
 
-    /**
-     * The prompt length one prefill pass can take, from the memory free on the first GPU (less 3 GB for the CUDA graphs that are
-     * captured later and 10 % of safety).
-     *
-     * @return the limit in tokens, {@link Integer#MAX_VALUE} on CPU or when switched off.
-     */
-    public int maxPrefillTokens() {
-        if (PREFILL_MAX_TOKENS != 0 || !onCuda) {
-            return PREFILL_MAX_TOKENS > 0 ? PREFILL_MAX_TOKENS : Integer.MAX_VALUE;
+    private long freeMemoryMb() {
+        try {
+            return workers[0].submit(() -> Native.cudaMemGetInfo(Dsv.device().index())[0] >> 20).get();
+        } catch (InterruptedException | ExecutionException e) {
+            return -1;
         }
-        int limit = prefillLimit;
-        if (limit < 0) {
-            long free;
-            try {
-                free = workers[0].submit(() -> Native.cudaMemGetInfo(Dsv.device().index())[0]).get();
-            } catch (InterruptedException | ExecutionException e) {
-                return Integer.MAX_VALUE;
-            }
-            double gb = Math.max(0, (free - (3L << 30)) * 0.9 / (1 << 30));
-            double a = 2.2, b = 0.25;                                  // GB per 1000 tokens, GB per (1000 tokens)^2
-            double thousands = (-a + Math.sqrt(a * a + 4 * b * gb)) / (2 * b);
-            limit = (int) Math.max(512, thousands * 1000);
-            prefillLimit = limit;
-            logger.info("DeepSeek prefill takes prompts of up to {} tokens ({} MB free on the first GPU); -D{}=<tokens> sets it",
-                    limit, free >> 20, "smile.deepseek.prefill.max.tokens");
-        }
-        return limit;
     }
+
+    private static final int PREFILL_CHUNK = Integer.getInteger("smile.deepseek.prefill.chunk", 2048);
 
     @Override
     public int bind(int[] prompt, int totalCapacity) {
         if (totalCapacity > args.maxSeqLen()) {
             throw new IllegalArgumentException("capacity " + totalCapacity + " exceeds max_seq_len " + args.maxSeqLen());
-        }
-        if (prompt != null && prompt.length > maxPrefillTokens()) {
-            throw new IllegalArgumentException("a prompt of " + prompt.length + " tokens is longer than the " + maxPrefillTokens()
-                    + " tokens DeepSeek-V4.1 can prefill in one pass with the GPU memory left after loading the model");
         }
         int slots = workers.length + (externalDraftModel != null ? 1 : 0);
         DeepSeekModel.Session[] s = new DeepSeekModel.Session[slots];
@@ -704,13 +677,30 @@ public final class DeepSeek implements LanguageModel, ModelExecutor, AutoCloseab
         if (prefixLen != 0) {
             throw new UnsupportedOperationException("prefix reuse is not supported");
         }
-        return forward(requestId, prompt, 0);
+        return prefillChunk(requestId, prompt, 0, prompt.length);
     }
 
     @Override
     public Tensor prefillChunk(int requestId, int[] prompt, int from, int to) {
-        // the model prefills a whole prompt in one pass: do the work with the last chunk
-        return to < prompt.length ? null : prefill(requestId, prompt, 0);
+        // pieces of at most PREFILL_CHUNK tokens: a pass's temporaries grow with its tokens
+        Tensor logits = null;
+        for (int at = from; at < to; ) {
+            int end = Math.min(to, at + PREFILL_CHUNK);
+            logits = forward(requestId, Arrays.copyOfRange(prompt, at, end), at);
+            if (PREFILL_TRACE && onCuda) {
+                logger.info("prefill chunk {}..{}: {} MB free on the first GPU", at, end, freeMemoryMb());
+            }
+            at = end;
+            if (at < to) {
+                logits.close();
+                logits = null;
+            }
+        }
+        if (to < prompt.length && logits != null) {
+            logits.close();
+            return null;
+        }
+        return logits;
     }
 
     /**
@@ -1366,8 +1356,17 @@ public final class DeepSeek implements LanguageModel, ModelExecutor, AutoCloseab
     @Override
     public Tensor[] prefillBatch(int[] requestIds, int[][] prompts) {
         int n = requestIds.length;
-        if (n == 1) {
-            return new Tensor[]{prefill(requestIds[0], prompts[0], 0)};
+        long totalTokens = 0;
+        for (int[] pr : prompts) {
+            totalTokens += pr.length;
+        }
+        if (n == 1 || totalTokens > PREFILL_CHUNK) {
+            // one pass over all the prompts holds all their tokens at once: long ones go one by one, in chunks
+            Tensor[] out = new Tensor[n];
+            for (int i = 0; i < n; i++) {
+                out[i] = prefill(requestIds[i], prompts[i], 0);
+            }
+            return out;
         }
         DeepSeekModel.Session[][] mine = new DeepSeekModel.Session[workers.length][n];
         for (int i = 0; i < n; i++) {
@@ -1411,7 +1410,7 @@ public final class DeepSeek implements LanguageModel, ModelExecutor, AutoCloseab
                             for (int i = 0; i < n; i++) {
                                 int len = prompts[i].length;
                                 externalDraftModel.seedDraft(extSessions[i],
-                                        smile.torch.Aten.one("aten::narrow", moved, 1L, (long) from, (long) len));
+                                        smile.torch.Aten.one("aten::narrow", moved, 1L, (long) from, (long) len), 0);
                                 from += len;
                             }
                             return null;
