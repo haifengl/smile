@@ -1060,6 +1060,11 @@ public class ChatService implements OpenAiModelContributor {
         } catch (java.io.IOException e) {
             throw new IllegalArgumentException("Failed to process multimodal request", e);
         }
+        // a prompt that fills the whole context leaves no room for a single token: a client error, as in the OpenAI API
+        if (promptLen > 0 && model.maxSeqLen() > 0 && promptLen >= model.maxSeqLen()) {
+            throw new jakarta.ws.rs.BadRequestException("This model's maximum context length is " + model.maxSeqLen()
+                    + " tokens, but the prompt has " + promptLen + " tokens");
+        }
         if (genReq == null) {
             throw new IllegalStateException("Failed to build generation request");
         }
