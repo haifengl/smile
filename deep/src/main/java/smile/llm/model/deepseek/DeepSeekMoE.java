@@ -93,6 +93,7 @@ final class DeepSeekMoE {
     private final Tensor gateBf16;
     private boolean gateMmUnavailable;
     private final Tensor gateBias;
+    private final Tensor gateBiasVl;
     private final Expert shared;
     private final int topk;
     private final int experts;
@@ -111,6 +112,8 @@ final class DeepSeekMoE {
         }
         this.gateWeight = DeepSeekOps.f32(gate);
         this.gateBias = DeepSeekOps.f32(ck.dev(prefix + ".gate.bias"));
+        // image-span tokens choose their experts with a separate bias (training's noaux_tc_for_vl)
+        this.gateBiasVl = ck.has(prefix + ".gate.bias_vl") ? DeepSeekOps.f32(ck.dev(prefix + ".gate.bias_vl")) : null;
         this.shared = new Expert(ck, prefix + ".shared_experts", args.swigluLimit());
         int[] cfg = args.moeConfig(layer);
         this.experts = cfg[0];
@@ -147,12 +150,18 @@ final class DeepSeekMoE {
         if (logits == null) {
             logits = o("aten::linear", DeepSeekOps.f32(flat), gateWeight);
         }
-        Tensor[] fused = smile.torch.Native.dsRoute(logits, gateBias, topk, args.routeScale());
-        if (fused != null) {
-            return fused;
+        Tensor imageRows = gateBiasVl == null ? null : Dsv.imageMask();
+        Tensor bias = gateBias;
+        if (imageRows != null && imageRows.size(0) == flat.size(0)) {
+            bias = o("aten::where.self", imageRows.unsqueeze(1), gateBiasVl, gateBias);
+        } else {
+            Tensor[] fused = smile.torch.Native.dsRoute(logits, gateBias, topk, args.routeScale());
+            if (fused != null) {
+                return fused;
+            }
         }
         Tensor scores = o("aten::sqrt", o("aten::softplus", logits));
-        Tensor indices = Aten.call("aten::topk", o("aten::add.Tensor", scores, gateBias), (long) topk, -1L, true, true)[1];
+        Tensor indices = Aten.call("aten::topk", o("aten::add.Tensor", scores, bias), (long) topk, -1L, true, true)[1];
         Tensor weights = o("aten::gather", scores, 1L, indices);
         if (topk > 1) {
             weights = o("aten::div.Tensor", weights, o("aten::add.Scalar",

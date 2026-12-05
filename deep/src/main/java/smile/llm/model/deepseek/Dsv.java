@@ -60,6 +60,35 @@ final class Dsv {
         DEVICE.set(d);
     }
 
+    private static final ThreadLocal<Tensor[]> IMAGE_ROWS = new ThreadLocal<>();
+
+    /**
+     * Marks the rows of the calling thread's forward pass that belong to images: routing uses the VL gate bias for
+     * them and the engram leaves them alone.
+     *
+     * @param mask {@code [n]} bool, true for image positions, or {@code null} for none.
+     * @param keep {@code [1, n, 1]} float, 0 for image positions and 1 for text.
+     */
+    static void setImageRows(Tensor mask, Tensor keep) {
+        if (mask == null) {
+            IMAGE_ROWS.remove();
+        } else {
+            IMAGE_ROWS.set(new Tensor[]{mask, keep});
+        }
+    }
+
+    /** The image-row mask of the calling thread's pass ({@code [n]} bool), or {@code null}. */
+    static Tensor imageMask() {
+        Tensor[] t = IMAGE_ROWS.get();
+        return t == null ? null : t[0];
+    }
+
+    /** The engram keep mask of the calling thread's pass ({@code [1, n, 1]} float), or {@code null}. */
+    static Tensor imageKeep() {
+        Tensor[] t = IMAGE_ROWS.get();
+        return t == null ? null : t[1];
+    }
+
     static Ep ep() {
         return EP.get();
     }

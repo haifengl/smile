@@ -975,6 +975,22 @@ public class ChatService implements OpenAiModelContributor {
                             mm, maxGenLen, temperature(request), topP(request),
                             request.logprobs, request.seed, listener, chatOptions,
                             speculative, speculativeTokens);
+                } else if (model instanceof smile.llm.model.deepseek.DeepSeek deepseek && deepseek.isMultimodal()) {
+                    smile.llm.model.deepseek.DeepSeekMultimodal mm;
+                    try {
+                        mm = deepseek.processMultimodal(messages, chatOptions);
+                    } catch (IllegalArgumentException e) {
+                        throw new jakarta.ws.rs.BadRequestException(e.getMessage(), e);
+                    } catch (java.io.IOException e) {
+                        // an unreadable, undecodable or missing image is the client's problem
+                        throw new jakarta.ws.rs.BadRequestException("cannot read media: " + e.getMessage(), e);
+                    }
+                    int maxGenLen = request.resolveMaxTokens(model.maxSeqLen(), mm.inputIds().length);
+                    promptLen = mm.inputIds().length;
+                    genReq = smile.llm.engine.GenerationRequest.ofMultimodal(
+                            mm, maxGenLen, temperature(request), topP(request),
+                            request.logprobs, request.seed, listener, chatOptions,
+                            speculative, speculativeTokens);
                 } else if (model instanceof smile.llm.model.inkling.Inkling inkling && inkling.isMultimodal()) {
                     smile.llm.model.inkling.InklingMultimodal mm;
                     try {

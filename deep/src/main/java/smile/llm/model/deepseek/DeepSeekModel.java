@@ -51,6 +51,10 @@ public final class DeepSeekModel implements AutoCloseable {
     private final boolean captureTaps;
     /** The main hidden states captured by the last {@link #forward} (for the draft), or {@code null}. */
     private Tensor tapOut;
+    /** The vision tower, or {@code null} when the checkpoint has none or it is turned off ({@code SMILE_DS_VISION=0}). */
+    private DeepSeekVision vision;
+    /** The session {@link #use} activated last. */
+    private Session current;
 
     /**
      * Loads the first {@code args.numLayers()} layers (with DSpark draft if present).
@@ -116,6 +120,86 @@ public final class DeepSeekModel implements AutoCloseable {
             }
         }
         this.captureTaps = this.draft != null || captureExternal;
+        DeepSeekVisionArgs va = DeepSeekVisionArgs.load(checkpoint.resolve("config.json").toFile());
+        if (va != null && !"0".equals(System.getenv("SMILE_DS_VISION")) && ck.has("vision.norm.weight")) {
+            this.vision = new DeepSeekVision(ck, va.layers(), va.heads(), va.ropeTheta(), va.downsample());
+        }
+    }
+
+    /** Whether this replica can encode images. */
+    boolean hasVision() {
+        return vision != null;
+    }
+
+    /**
+     * The images of a prompt as seen by one forward chunk.
+     *
+     * @param mm       the prompt.
+     * @param startPos absolute position of the chunk's first token.
+     * @param length   tokens in the chunk.
+     */
+    record ImageChunk(DeepSeekMultimodal mm, int startPos, int length) { }
+
+    /** The aligner rows of image {@code i} of the prompt, computed on first use and kept until the session resets. */
+    private Tensor imageRows(Session s, DeepSeekMultimodal mm, int i) {
+        if (s.imageRows == null || s.imageRows.length != mm.images().size()) {
+            s.closeImages();
+            s.imageRows = new Tensor[mm.images().size()];
+        }
+        if (s.imageRows[i] == null) {
+            var p = mm.images().get(i).patches();
+            Tensor rows = Dsv.scoped(() -> {
+                Tensor px = Dsv.dev(Tensor.of(p.patches(), (long) p.nVitH() * p.nVitW(), 3, 14, 14)).to(ScalarType.BFloat16);
+                return vision.encode(px, p.nVitH(), p.nVitW());
+            });
+            rows.detachFromScopes();
+            s.imageRows[i] = rows;
+        }
+        return s.imageRows[i];
+    }
+
+    /**
+     * Overwrites the embeddings {@code [1, n, dim]} of the chunk's image positions: the aligner rows for the image
+     * tokens and the learned embeddings for the span's start, row ends and end. Also marks the rows for routing and the
+     * engram ({@link Dsv#setImageRows}).
+     */
+    private Tensor mergeImages(Tensor h, ImageChunk ic, Session s) {
+        DeepSeekMultimodal mm = ic.mm();
+        int n = ic.length(), from = ic.startPos();
+        float[] keep = new float[n];
+        java.util.Arrays.fill(keep, 1f);
+        for (int k = 0; k < mm.images().size(); k++) {
+            var im = mm.images().get(k);
+            int lo = Math.max(im.start(), from), hi = Math.min(im.start() + im.length(), from + n);
+            if (lo >= hi) {
+                continue;
+            }
+            int nW = im.patches().nLlmW();
+            Tensor rows = imageRows(s, mm, k);
+            Tensor table = Dsv.cat(0, vision.imageStart.reshape(1, -1), vision.imageEnd.reshape(1, -1),
+                    vision.imageNewline.reshape(1, -1), rows);
+            long[] dst = new long[hi - lo], src = new long[hi - lo];
+            for (int pos = lo; pos < hi; pos++) {
+                int j = pos - im.start();
+                keep[pos - from] = 0f;
+                dst[pos - lo] = pos - from;
+                byte t = mm.tokenTypes()[pos];
+                src[pos - lo] = switch (t) {
+                    case DeepSeekMultimodal.IMAGE_START -> 0;
+                    case DeepSeekMultimodal.IMAGE_END -> 1;
+                    case DeepSeekMultimodal.IMAGE_NEWLINE -> 2;
+                    default -> {
+                        int row = (j - 1) / (nW + 1), col = (j - 1) % (nW + 1);
+                        yield 3 + (long) row * nW + col;
+                    }
+                };
+            }
+            Tensor picked = o("aten::index_select", table, 0L, Dsv.dev(Tensor.of(src, src.length))).unsqueeze(0);
+            h = o("aten::index_copy", h, 1L, Dsv.dev(Tensor.of(dst, dst.length)), picked.to(h.dtype()));
+        }
+        Tensor keepT = Dsv.dev(Tensor.of(keep, 1, n, 1));
+        Dsv.setImageRows(o("aten::eq.Scalar", keepT.reshape(n), 0.0), keepT);
+        return h;
     }
 
     /**
@@ -312,6 +396,19 @@ public final class DeepSeekModel implements AutoCloseable {
         Tensor lastTap;
         /** DSpark: that position. */
         int draftPos = -1;
+        /** The aligner rows of the images of the prompt being prefilled, or {@code null}. */
+        Tensor[] imageRows;
+
+        void closeImages() {
+            if (imageRows != null) {
+                for (Tensor t : imageRows) {
+                    if (t != null) {
+                        t.close();
+                    }
+                }
+                imageRows = null;
+            }
+        }
 
         private Session(DeepSeekAttention.State[] layers, long[] history) {
             this.layers = layers;
@@ -333,6 +430,7 @@ public final class DeepSeekModel implements AutoCloseable {
                 lastTap = null;
             }
             draftPos = -1;
+            closeImages();
             if (history != null) {
                 java.util.Arrays.fill(history, 0L);
             }
@@ -351,6 +449,7 @@ public final class DeepSeekModel implements AutoCloseable {
             if (lastTap != null) {
                 lastTap.close();
             }
+            closeImages();
         }
     }
 
@@ -487,6 +586,7 @@ public final class DeepSeekModel implements AutoCloseable {
      * @param session the session state to activate.
      */
     public void use(Session session) {
+        current = session;
         for (int i = 0; i < blocks.size(); i++) {
             blocks.get(i).use(session.layers[i]);
         }
@@ -512,13 +612,40 @@ public final class DeepSeekModel implements AutoCloseable {
      * @return the logits of the last new token {@code [1, vocab]} (float32).
      */
     public Tensor forward(int[] ids, int startPos, Map<String, Tensor> trace) {
+        return forward(ids, startPos, trace, null);
+    }
+
+    /**
+     * {@link #forward(int[], int, Map)} for a chunk that may hold image positions.
+     *
+     * @param images the prompt's images and the chunk's place in it, or {@code null} for a text chunk.
+     */
+    Tensor forward(int[] ids, int startPos, Map<String, Tensor> trace, ImageChunk images) {
+        try {
+            return forward0(ids, startPos, trace, images);
+        } finally {
+            Dsv.setImageRows(null, null);
+        }
+    }
+
+    private Tensor forward0(int[] ids, int startPos, Map<String, Tensor> trace, ImageChunk images) {
         int hc = args.hcMult();
-        Tensor hashes = engramHash == null ? null : engramHash.forward(ids, startPos);
+        boolean[] dead = null;
+        if (images != null) {
+            dead = new boolean[ids.length];
+            for (int i = 0; i < ids.length; i++) {
+                dead[i] = images.mm().tokenTypes()[startPos + i] != DeepSeekMultimodal.TEXT;
+            }
+        }
+        Tensor hashes = engramHash == null ? null : engramHash.forward(ids, startPos, dead);
         long[] idv = new long[ids.length];
         for (int i = 0; i < ids.length; i++) {
             idv[i] = ids[i];
         }
         Tensor h = o("aten::embedding", embed, Dsv.dev(Tensor.of(idv, 1, ids.length)));
+        if (images != null) {
+            h = mergeImages(h, images, current);
+        }
         h = o("aten::repeat", h.unsqueeze(2), new long[]{1, 1, hc, 1});
         float[] one = new float[ids.length * hc];
         for (int i = 0; i < ids.length; i++) {

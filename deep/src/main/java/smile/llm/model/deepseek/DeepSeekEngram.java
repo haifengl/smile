@@ -278,7 +278,17 @@ final class DeepSeekEngram {
          * @return int64 {@code [1, len, layers, (ngram - 1) * heads]}.
          */
         Tensor forward(int[] ids, int startPos) {
-            return Dsv.dev(Tensor.of(forwardRaw(ids, startPos), 1, ids.length, layers, (ngram - 1) * heads));
+            return forward(ids, startPos, null);
+        }
+
+        /**
+         * Hash ids of new tokens, some of which take no part in n-grams (image spans): they are cached as dead, so
+         * no n-gram of a later token reaches across them.
+         *
+         * @param dead which of the new tokens are dead, or {@code null} for none.
+         */
+        Tensor forward(int[] ids, int startPos, boolean[] dead) {
+            return Dsv.dev(Tensor.of(forwardRaw(ids, startPos, dead), 1, ids.length, layers, (ngram - 1) * heads));
         }
 
         /** Columns of one layer's hash ids. */
@@ -291,9 +301,15 @@ final class DeepSeekEngram {
          * from these directly, without sending them to the device and back.
          */
         long[] forwardRaw(int[] ids, int startPos) {
+            return forwardRaw(ids, startPos, null);
+        }
+
+        private static final long DEAD = -1;
+
+        long[] forwardRaw(int[] ids, int startPos, boolean[] dead) {
             int cols = (ngram - 1) * heads;
             for (int i = 0; i < ids.length; i++) {
-                cache[startPos + i] = tokenMap.map(ids[i]);
+                cache[startPos + i] = dead != null && dead[i] ? DEAD : tokenMap.map(ids[i]);
             }
             long[] out = new long[ids.length * layers * cols];
             long[] tok = new long[ngram];
@@ -302,7 +318,7 @@ final class DeepSeekEngram {
                 boolean blocked = false;
                 for (int shift = 0; shift < ngram; shift++) {
                     long src = cache[Math.max(pos - shift, 0)];
-                    blocked |= pos < shift;
+                    blocked |= pos < shift || src == DEAD;
                     tok[shift] = blocked ? pad : src;
                 }
                 for (int l = 0; l < layers; l++) {
@@ -376,6 +392,10 @@ final class DeepSeekEngram {
                 Math.pow(dim, -0.5));
         Tensor gate = o("aten::sigmoid", o("aten::copysign.Tensor",
                 o("aten::sqrt", o("aten::clamp_min", o("aten::abs", dot), 1e-6)), dot));
+        Tensor keep = Dsv.imageKeep();
+        if (keep != null && keep.size(1) == s) {
+            gate = o("aten::mul.Tensor", gate, keep);              // image positions get no engram contribution
+        }
         return o("aten::add.Tensor", h, o("aten::mul.Tensor", gate.unsqueeze(-1), value.unsqueeze(-2))).to(x.dtype());
     }
 }

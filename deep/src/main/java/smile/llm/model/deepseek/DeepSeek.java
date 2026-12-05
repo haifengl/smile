@@ -126,7 +126,7 @@ public final class DeepSeek implements LanguageModel, ModelExecutor, AutoCloseab
         int ranks = devices == null ? 1 : devices.length;
         AuxDevicePlacement resolved = placement != null ? placement : AuxDevicePlacement.resolve(devices);
         if (resolved.vision().explicit()) {
-            logger.info("DeepSeek-V4.1 images are not supported (its vision tower is not loaded); ignoring {}={}",
+            logger.info("DeepSeek-V4.1 runs its vision tower on every rank; ignoring {}={}",
                     AuxDevicePlacement.VISION_DEVICE_PROPERTY, resolved.vision().device());
         }
         AuxDevicePlacement.Target dsparkTarget = resolved.dspark();
@@ -402,6 +402,23 @@ public final class DeepSeek implements LanguageModel, ModelExecutor, AutoCloseab
     }
 
     private Tensor forward(int requestId, int[] ids, int startPos) {
+        return forward(requestId, ids, startPos, null);
+    }
+
+    /** The chunk's view of the prompt's images, or {@code null} when the chunk holds none of their positions. */
+    private static DeepSeekModel.ImageChunk imageChunk(DeepSeekMultimodal mm, int startPos, int length) {
+        if (mm == null) {
+            return null;
+        }
+        for (var im : mm.images()) {
+            if (im.start() < startPos + length && im.start() + im.length() > startPos) {
+                return new DeepSeekModel.ImageChunk(mm, startPos, length);
+            }
+        }
+        return null;
+    }
+
+    private Tensor forward(int requestId, int[] ids, int startPos, DeepSeekMultimodal mm) {
         DeepSeekModel.Session[] s = sessions.get(requestId);
         if (s == null) {
             throw new IllegalArgumentException("unknown request " + requestId);
@@ -410,7 +427,7 @@ public final class DeepSeek implements LanguageModel, ModelExecutor, AutoCloseab
                 ? new java.util.concurrent.atomic.AtomicReference<>() : null;
         Tensor logits;
         try {
-            logits = forwardOnRanks(s, ids, startPos, extTap);
+            logits = forwardOnRanks(s, ids, startPos, extTap, imageChunk(mm, startPos, ids.length));
         } catch (RuntimeException e) {
             if (isOutOfMemory(e) && ids.length > 1) {
                 throw new IllegalStateException("a prefill chunk of " + ids.length + " tokens at position " + startPos
@@ -423,13 +440,14 @@ public final class DeepSeek implements LanguageModel, ModelExecutor, AutoCloseab
     }
 
     private Tensor forwardOnRanks(DeepSeekModel.Session[] s, int[] ids, int startPos,
-                                  java.util.concurrent.atomic.AtomicReference<Tensor> extTap) {
+                                  java.util.concurrent.atomic.AtomicReference<Tensor> extTap,
+                                  DeepSeekModel.ImageChunk images) {
         return onAllRanks(rank -> {
             try (var guard = Tensor.noGradGuard()) {
                 DeepSeekModel m = replicas[rank];
                 m.use(s[rank]);
                 return Dsv.scoped(() -> {
-                    Tensor out = m.forward(ids, startPos, null);
+                    Tensor out = m.forward(ids, startPos, null, images);
                     Tensor tap = m.takeTap();
                     if (tap != null) {
                         if (extTap != null && rank == 0) {
@@ -489,7 +507,7 @@ public final class DeepSeek implements LanguageModel, ModelExecutor, AutoCloseab
      * @return {@code true} when images can be preprocessed.
      */
     public boolean isMultimodal() {
-        return visionArgs != null;
+        return visionArgs != null && !"0".equals(System.getenv("SMILE_DS_VISION"));
     }
 
     /**
@@ -504,7 +522,7 @@ public final class DeepSeek implements LanguageModel, ModelExecutor, AutoCloseab
      * @throws IllegalArgumentException if the request is malformed.
      */
     public DeepSeekMultimodal processMultimodal(Message[] dialog, ChatOptions options) throws IOException {
-        if (visionArgs == null) {
+        if (!isMultimodal()) {
             throw new IllegalArgumentException("this DeepSeek checkpoint has no vision weights");
         }
         if (dialog == null || dialog.length == 0) {
@@ -878,6 +896,22 @@ public final class DeepSeek implements LanguageModel, ModelExecutor, AutoCloseab
 
     @Override
     public Tensor prefillChunk(int requestId, int[] prompt, int from, int to) {
+        return prefillRange(requestId, prompt, prompt, null, from, to);
+    }
+
+    @Override
+    public boolean supportsMultimodalPrefixReuse() {
+        return prefixReuse;
+    }
+
+    @Override
+    public Tensor prefillMultimodal(int requestId, smile.llm.engine.MultimodalPrompt prompt, int from, int to) {
+        DeepSeekMultimodal mm = (DeepSeekMultimodal) prompt;
+        return prefillRange(requestId, mm.inputIds(), mm.cacheKey(), mm, from, to);
+    }
+
+    /** Prefills {@code from..to} of a prompt; {@code key} is what the prefix cache knows it by (see {@link DeepSeekMultimodal#cacheKey}). */
+    private Tensor prefillRange(int requestId, int[] prompt, int[] key, DeepSeekMultimodal mm, int from, int to) {
         // pieces of at most PREFILL_CHUNK tokens: a pass's temporaries grow with its tokens
         Tensor logits = null;
         for (int at = from; at < to; ) {
@@ -885,9 +919,9 @@ public final class DeepSeek implements LanguageModel, ModelExecutor, AutoCloseab
             if (prefixReuse && end > nextSnapshotPos(at) && nextSnapshotPos(at) < prompt.length) {
                 end = nextSnapshotPos(at);                // stop where a snapshot is taken: the state there is a prefix of later prompts
             }
-            logits = forward(requestId, Arrays.copyOfRange(prompt, at, end), at);
+            logits = forward(requestId, Arrays.copyOfRange(prompt, at, end), at, mm);
             if (prefixReuse && isSnapshotPos(end) && end < prompt.length) {
-                storeSnapshot(requestId, prompt, end);
+                storeSnapshot(requestId, key, end);
             }
             if (PREFILL_TRACE && onCuda) {
                 logger.info("prefill chunk {}..{}: {} MB free on the first GPU", at, end, freeMemoryMb());
