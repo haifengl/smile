@@ -62,8 +62,9 @@ import smile.torch.Native;
  * runs as CUDA graphs; with the checkpoint's DSpark draft head requests are decoded speculatively
  * ({@code speculateStep}). A prompt is prefilled in chunks of at most {@code smile.deepseek.prefill.chunk} tokens (the engine's own chunks
  * are split further), so the activation memory does not grow with the prompt. Prefix reuse (off unless
- * {@link #setPrefixReuseEnabled}) resumes a prompt from the stored state of an earlier one. Current limit: the checkpoint's vision tower (a 32-layer ViT and its
- * aligner, both checkpoints ship it) is not loaded, so images are not supported.
+ * {@link #setPrefixReuseEnabled}) resumes a prompt from the stored state of an earlier one. Images: every rank holds the checkpoint's vision tower
+ * ({@link DeepSeekVision}); {@link #processMultimodal} preprocesses them and {@link #prefillMultimodal} merges their embeddings
+ * into the prefill chunks (VL routing bias, engram skips image positions).
  *
  * @author Haifeng Li
  */
