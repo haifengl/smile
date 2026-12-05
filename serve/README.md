@@ -2040,7 +2040,7 @@ stopping peer in-flight generations.
 | `max_completion_tokens` | `int` | — | Alias for `max_tokens`; takes precedence when set |
 | `temperature` | `double` | server default | Sampling temperature (higher = more random). Omit it to use the server default: `smile.chat.temperature`, else `generation_config.json`, else `1.0` |
 | `top_p` | `double` | server default | Nucleus-sampling threshold; omit it for the server default (`smile.chat.top-p`, else `generation_config.json`, else `1.0`) |
-| `logprobs` | `boolean` | `false` | Not supported: `true` is rejected with HTTP 400 (the response would not carry the log-probabilities) |
+| `logprobs` | `boolean` | `false` | Deliberately not supported: `true` is rejected with HTTP 400. OpenAI offers log-probabilities only on some non-reasoning models and Anthropic's API never has; all models served here are reasoning models, whose hidden reasoning tokens would make per-token log-probabilities misleading |
 | `seed` | `long` | `0` | Random seed (0 = non-deterministic) |
 | `stream` | `boolean` | `false` | `true` → SSE chunks; `false`/omitted → single `chat.completion` JSON |
 | `stream_options` | `object` | _(none)_ | `{"include_usage": true}` adds one last chunk before `data: [DONE]`: `choices` is `[]` and `usage` holds `prompt_tokens`, `completion_tokens` and `total_tokens`. The other chunks carry no `usage` field. Other options are ignored |

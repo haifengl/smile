@@ -138,6 +138,11 @@ public interface LanguageModel {
 }
 ```
 
+> **`logprobs`:** the flag is part of the Java interface, but the HTTP API does not support it for any model and rejects
+> `logprobs: true` with 400. This is deliberate: OpenAI offers
+> log-probabilities only on some non-reasoning models, Anthropic's API never has, and a reasoning model's hidden
+> thinking tokens would make per-token values misleading. Do not add it for new models.
+
 Passing a non-null `cancelRequested` supplier enables cooperative cancel: the
 implementation checks it between decode steps and throws
 `CancellationException` when it returns `true` (KV is still unbound in
