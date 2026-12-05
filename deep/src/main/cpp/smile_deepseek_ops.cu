@@ -16,6 +16,7 @@
 #include <cstdlib>
 #include <cstdint>
 #include <cuda_bf16.h>
+#include <mma.h>
 #include <cuda_fp16.h>
 #include <cuda_fp8.h>
 #include <string>
@@ -973,6 +974,93 @@ __global__ void index_score_fast_kernel(const __nv_bfloat16* __restrict__ q, con
 
 static const bool INDEX_SCORE_REFERENCE = std::getenv("SMILE_DS_INDEX_REFERENCE") != nullptr;
 
+
+/**
+ * Tensor-core version of index_score_fast_kernel for 32 heads of 128 dims: a block takes 64 keys and up to IDX_ROWS
+ * consecutive query rows. The rows of a verify step share one key cache, so the key tile is loaded once (re-loaded only
+ * where the cache pointer changes) and each row is a 64 x 128 by 128 x 32 bf16 product with float32 accumulation
+ * (WMMA), followed by the epilogue of the reference kernels: bf16 round, relu, times the head weight rounded to bf16,
+ * sum over the heads, bf16 round. The dot products accumulate in the tensor core's order, so scores can differ from the
+ * reference in the last bf16 bit.
+ */
+#define IDX_ROWS 8
+__global__ void __launch_bounds__(256) index_score_wmma_kernel(
+        const __nv_bfloat16* __restrict__ q, const __nv_bfloat16* __restrict__ kbase, const int64_t* __restrict__ kptrs,
+        const int64_t* __restrict__ lens, int64_t fixedLen, const __nv_bfloat16* __restrict__ w,
+        __nv_bfloat16* __restrict__ out, int64_t S, int64_t stride) {
+#if defined(__CUDA_ARCH__) && __CUDA_ARCH__ >= 800
+    using namespace nvcuda;
+    __shared__ __align__(128) __nv_bfloat16 ktile[64 * 128];
+    __shared__ __align__(128) __nv_bfloat16 qtile[32 * 128];
+    __shared__ __align__(128) float stile[64 * 32];
+    const int64_t t0 = (int64_t) blockIdx.x * 64;
+    const int64_t s0 = (int64_t) blockIdx.y * IDX_ROWS;
+    const int warp = threadIdx.x >> 5;
+    const __nv_bfloat16* loaded = nullptr;
+    for (int j = 0; j < IDX_ROWS && s0 + j < S; j++) {
+        const int64_t s = s0 + j;
+        const int64_t len = lens ? lens[s] : fixedLen;
+        if (t0 >= len) {
+            for (int64_t t = t0 + threadIdx.x; t < t0 + 64 && t < stride; t += blockDim.x)
+                out[s * stride + t] = __float2bfloat16_rn(-INFINITY);
+            continue;
+        }
+        const __nv_bfloat16* kb = kptrs ? reinterpret_cast<const __nv_bfloat16*>(kptrs[s]) : kbase;
+        if (kb != loaded) {
+            __syncthreads();
+            for (int i = threadIdx.x; i < 64 * 16; i += blockDim.x) {            // 16 x 8 bf16 per key row
+                const int64_t t = t0 + i / 16;
+                uint4 v = make_uint4(0, 0, 0, 0);
+                if (t < stride) v = reinterpret_cast<const uint4*>(kb + t * 128)[i % 16];
+                reinterpret_cast<uint4*>(ktile)[i] = v;
+            }
+            loaded = kb;
+        }
+        __syncthreads();
+        for (int i = threadIdx.x; i < 32 * 16; i += blockDim.x)
+            reinterpret_cast<uint4*>(qtile)[i] = reinterpret_cast<const uint4*>(q + s * 32 * 128)[i];
+        __syncthreads();
+        {
+            const int mt = warp & 3, nt = warp >> 2;
+            wmma::fragment<wmma::accumulator, 16, 16, 16, float> acc;
+            wmma::fill_fragment(acc, 0.f);
+            for (int k0 = 0; k0 < 128; k0 += 16) {
+                wmma::fragment<wmma::matrix_a, 16, 16, 16, __nv_bfloat16, wmma::row_major> a;
+                wmma::fragment<wmma::matrix_b, 16, 16, 16, __nv_bfloat16, wmma::col_major> b;
+                wmma::load_matrix_sync(a, ktile + mt * 16 * 128 + k0, 128);
+                wmma::load_matrix_sync(b, qtile + nt * 16 * 128 + k0, 128);
+                wmma::mma_sync(acc, a, b, acc);
+            }
+            wmma::store_matrix_sync(stile + mt * 16 * 32 + nt * 16, acc, 32, wmma::mem_row_major);
+        }
+        __syncthreads();
+        if (threadIdx.x < 64) {
+            const int64_t t = t0 + threadIdx.x;
+            if (t < stride) {
+                if (t >= len) {
+                    out[s * stride + t] = __float2bfloat16_rn(-INFINITY);
+                } else {
+                    float sum = 0.f;
+                    for (int h = 0; h < 32; h++) {
+                        float r = static_cast<float>(__float2bfloat16_rn(stile[threadIdx.x * 32 + h]));
+                        r = fmaxf(r, 0.f);
+                        sum += static_cast<float>(__float2bfloat16_rn(r * static_cast<float>(w[s * 32 + h])));
+                    }
+                    out[s * stride + t] = __float2bfloat16_rn(sum);
+                }
+            }
+        }
+        __syncthreads();
+    }
+#endif
+}
+
+static const bool INDEX_SCORE_NO_WMMA = std::getenv("SMILE_DS_INDEX_NO_WMMA") != nullptr;
+
+static bool index_wmma_ok(const at::Tensor& q) {
+    return !INDEX_SCORE_REFERENCE && !INDEX_SCORE_NO_WMMA && q.size(2) == 32 && q.size(3) == 128
+            && at::cuda::getDeviceProperties(q.get_device())->major >= 8;
+}
 
 /** out = idx < lens ? idx + offset : -1 (int32); lens has one entry per row or a single one. */
 __global__ void index_finalize_kernel(const int64_t* __restrict__ idx, const int64_t* __restrict__ lens, int lens_n,
@@ -1980,7 +2068,12 @@ extern "C" ST_Tensor smile_ds_index_score(ST_Tensor q, ST_Tensor k, ST_Tensor w)
         c10::cuda::CUDAGuard guard(qt.get_device());
         const int64_t S = qt.size(1), T = kt.size(1);
         at::Tensor out = at::empty({1, S, T}, qt.options());
-        if (!INDEX_SCORE_REFERENCE && qt.size(3) <= 128) {
+        if (index_wmma_ok(qt)) {
+            index_score_wmma_kernel<<<dim3((unsigned) ((T + 63) / 64), (unsigned) ((S + IDX_ROWS - 1) / IDX_ROWS)), 256, 0,
+                                      at::cuda::getCurrentCUDAStream(qt.get_device())>>>(
+                    (const __nv_bfloat16*) qt.data_ptr(), (const __nv_bfloat16*) kt.data_ptr(), nullptr, nullptr, T,
+                    (const __nv_bfloat16*) wt.data_ptr(), (__nv_bfloat16*) out.data_ptr(), S, T);
+        } else if (!INDEX_SCORE_REFERENCE && qt.size(3) <= 128) {
             index_score_fast_kernel<<<dim3((unsigned) ((T + IDX_KEYS - 1) / IDX_KEYS), (unsigned) S), IDX_WARPS * 32, 0,
                                       at::cuda::getCurrentCUDAStream(qt.get_device())>>>(
                     (const __nv_bfloat16*) qt.data_ptr(), (const __nv_bfloat16*) kt.data_ptr(), nullptr, nullptr, T,
@@ -2138,7 +2231,12 @@ extern "C" ST_Tensor smile_ds_index_score_ptrs(ST_Tensor q, ST_Tensor kptrs, ST_
         c10::cuda::CUDAGuard guard(qt.get_device());
         const int64_t S = qt.size(1);
         at::Tensor out = at::empty({1, S, (int64_t) tmax}, qt.options());
-        if (!INDEX_SCORE_REFERENCE && qt.size(3) <= 128) {
+        if (index_wmma_ok(qt)) {
+            index_score_wmma_kernel<<<dim3((unsigned) ((tmax + 63) / 64), (unsigned) ((S + IDX_ROWS - 1) / IDX_ROWS)), 256, 0,
+                                      at::cuda::getCurrentCUDAStream(qt.get_device())>>>(
+                    (const __nv_bfloat16*) qt.data_ptr(), nullptr, kp.data_ptr<int64_t>(), lt.data_ptr<int64_t>(), 0,
+                    (const __nv_bfloat16*) wt.data_ptr(), (__nv_bfloat16*) out.data_ptr(), S, (int64_t) tmax);
+        } else if (!INDEX_SCORE_REFERENCE && qt.size(3) <= 128) {
             index_score_fast_kernel<<<dim3((unsigned) ((tmax + IDX_KEYS - 1) / IDX_KEYS), (unsigned) S), IDX_WARPS * 32, 0,
                                       at::cuda::getCurrentCUDAStream(qt.get_device())>>>(
                     (const __nv_bfloat16*) qt.data_ptr(), nullptr, kp.data_ptr<int64_t>(), lt.data_ptr<int64_t>(), 0,
