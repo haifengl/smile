@@ -589,10 +589,6 @@ public class FileExplorer extends JTree
                     WatchEvent<Path> pathEvent = (WatchEvent<Path>) event;
                     Path changed = node.path().resolve(pathEvent.context());
 
-                    // Skip hidden files.
-                    String fname = changed.getFileName().toString();
-                    if (fname.startsWith(".")) continue;
-
                     hasChanges = true;
                     logger.debug("{} event: {}", kind.name(), changed);
 
