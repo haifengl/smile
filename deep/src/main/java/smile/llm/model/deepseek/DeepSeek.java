@@ -839,7 +839,8 @@ public final class DeepSeek implements LanguageModel, ModelExecutor, AutoCloseab
         }
     }
 
-    private static final int PREFILL_CHUNK = Integer.getInteger("smile.deepseek.prefill.chunk", 2048);
+    /** Longest piece of a prompt one forward pass takes (tests change it). */
+    static volatile int PREFILL_CHUNK = Integer.getInteger("smile.deepseek.prefill.chunk", 2048);
 
     @Override
     public int bind(int[] prompt, int totalCapacity) {
@@ -1096,10 +1097,19 @@ public final class DeepSeek implements LanguageModel, ModelExecutor, AutoCloseab
                     pick(temperatures, ix), pick(topps, ix));
             for (int j = 0; j < ix.length; j++) {
                 out[ix[j]] = r[j];
+                long[] st = specStats.computeIfAbsent(requestIds[ix[j]], k -> new long[3]);
+                st[0]++;
+                st[1] += r[j] == null ? 0 : r[j].length;
             }
+        }
+        for (int i : plain) {
+            specStats.computeIfAbsent(requestIds[i], k -> new long[3])[2]++;
         }
         return out;
     }
+
+    /** Per request: speculative rounds, tokens they produced, plain rounds (logged when the request ends). */
+    private final Map<Integer, long[]> specStats = new ConcurrentHashMap<>();
 
     @Override
     public int[][] speculateStep(int[] requestIds, int[] lastTokens, int[] positions, int numDrafts,
@@ -1813,6 +1823,11 @@ public final class DeepSeek implements LanguageModel, ModelExecutor, AutoCloseab
 
     @Override
     public void evict(int requestId) {
+        long[] st = specStats.remove(requestId);
+        if (st != null && st[0] > 0) {
+            logger.info("DSpark request {}: {} rounds produced {} tokens (mean {} per round), {} plain rounds", requestId,
+                    st[0], st[1], String.format("%.2f", (double) st[1] / st[0]), st[2]);
+        }
         DeepSeekPrefixCache.Entry unused = prefixMatches.remove(requestId);
         if (unused != null) {
             synchronized (prefixCache) {
