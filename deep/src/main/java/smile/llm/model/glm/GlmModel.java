@@ -350,14 +350,28 @@ public final class GlmModel implements AutoCloseable {
         s.length = snap.length;
     }
 
+    private static volatile boolean mtpAllowed = true;
+
     /**
-     * Whether the MTP layer is loaded: opt-in with {@code SMILE_GLM_MTP=1} or {@code -Dsmile.glm.speculative=true}
-     * (the eager verify of this first version is slower than plain decoding, see GLM53_PLAN.md).
+     * Lets the serving layer keep the MTP layer out of memory ({@code smile.chat.speculative=false}); the default is to load it.
+     *
+     * @param allowed {@code false} to skip the MTP layer in models loaded from now on.
+     */
+    static void allowMtp(boolean allowed) {
+        mtpAllowed = allowed;
+    }
+
+    /**
+     * Whether the MTP layer is loaded: by default yes (speculation with it is 1.15-1.46x faster at 1-32 concurrent requests);
+     * {@code SMILE_GLM_MTP=0}, {@code -Dsmile.glm.speculative=false} and {@code smile.chat.speculative=false} turn it off and
+     * save its memory.
      *
      * @return {@code true} to load the MTP layer.
      */
     public static boolean mtpWanted() {
-        return "1".equals(System.getenv("SMILE_GLM_MTP")) || Boolean.getBoolean("smile.glm.speculative");
+        String env = System.getenv("SMILE_GLM_MTP");
+        String prop = System.getProperty("smile.glm.speculative");
+        return mtpAllowed && !"0".equals(env) && !"false".equalsIgnoreCase(env) && !"false".equalsIgnoreCase(prop);
     }
 
     /**

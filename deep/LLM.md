@@ -322,13 +322,13 @@ the routed experts are split over the GPUs (TP8 + EP8) and multiplied as weight-
 | `GlmVisionTower`, `GlmVisionProcessor`, `GlmMultimodal` | Vision tower (fp32) and the prompt with its patch rows; each GPU keeps an LRU of encoded images |
 
 **Decode** (HTTP, 8x A100 80 GB, 32 slots, temperature 0.6, 256-token essays): plain decode 66 / 325 / 519 / 787 tok/s for 1 / 8 / 16 / 32 concurrent requests;
-MTP speculation (3 drafts, off by default: `-Dsmile.glm.speculative=true` loads the layer and `smile.chat.speculative=true` turns it on) 95 / 475 / 681 / 906 tok/s,
+MTP speculation (3 drafts, on by default; `smile.chat.speculative=false` or `SMILE_GLM_MTP=0` skips the layer) 95 / 475 / 681 / 906 tok/s,
 x1.15 to x1.46. A plain step takes 13.6 ms for one sequence and 25.6 ms for 32. The output distribution is unchanged: the target verifies the drafts in one
 CUDA-graph window and keeps the longest matching prefix.
 
 **Prefill and long context.** A 2048-token chunk at 32k context takes 321 ms (about 6.4k prompt tok/s); a 115k-token prompt 10.8 s through HTTP; needle-in-a-haystack
 12/12 up to 115k tokens; a 524k-token prompt completes. Fidelity against an fp32 Hugging Face run is 98-99.8 % on short prompts and 99.5-99.7 % on long ones.
-`serve/README.md` section 2.2 has the tables and switches (`SMILE_GLM_GRAPH`, `SMILE_GLM_MTP`, `GLM_ATTEND_TC`, `GLM_X3_GEMM`, `-Dsmile.glm.prefix.cache.mb`).
+The latent KV cache is fp8 by default (`SMILE_GLM_KV_FP8=0` keeps bf16); an 862k-token prompt completes in 322 s. `serve/README.md` section 2.2 has the tables and switches (`SMILE_GLM_GRAPH`, `SMILE_GLM_MTP`, `SMILE_GLM_KV_FP8`, `GLM_ATTEND_TC`, `GLM_X3_GEMM`, `-Dsmile.glm.prefix.cache.mb`).
 
 ## MiniMax-M3.1-Flash (`smile.llm.model.minimax`)
 

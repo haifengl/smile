@@ -102,7 +102,7 @@ final class GlmMla {
     private final Tensor wIdxW;
     private final Tensor idxApe;
     private final Tensor idxGateW;
-    /** The latent cache holds fp8 records ({@code SMILE_GLM_KV_FP8=1} / {@code -Dsmile.glm.kv.fp8=true}, CUDA only). */
+    /** The latent cache holds fp8 records (the default on CUDA; {@code SMILE_GLM_KV_FP8=0} / {@code -Dsmile.glm.kv.fp8=false} turn it off). */
     private final boolean kvFp8 = kvFp8Enabled();
     private Tensor wProj1;     // [2336, dim]: q_a | kv_a | indexer k | compress gate | indexer weights, one GEMM
     private Tensor wProj2;     // [heads * 256 + 4096, q_lora]: q_b | indexer q, one GEMM
@@ -151,10 +151,15 @@ final class GlmMla {
         return weightType() == ScalarType.Float ? ScalarType.Float : ScalarType.BFloat16;
     }
 
-    /** Whether the latent caches of new requests are fp8. */
+    /**
+     * Whether the latent caches of new requests are fp8: the default on CUDA; {@code SMILE_GLM_KV_FP8=0} or
+     * {@code -Dsmile.glm.kv.fp8=false} keeps them bf16.
+     */
     static boolean kvFp8Enabled() {
+        String env = System.getenv("SMILE_GLM_KV_FP8");
+        String prop = System.getProperty("smile.glm.kv.fp8");
         return device().isCUDA() && smile.torch.Native.glmLatentFp8Available()
-                && ("1".equals(System.getenv("SMILE_GLM_KV_FP8")) || Boolean.getBoolean("smile.glm.kv.fp8"));
+                && !"0".equals(env) && !"false".equalsIgnoreCase(env) && !"false".equalsIgnoreCase(prop);
     }
 
     private static final java.util.concurrent.atomic.AtomicBoolean FP8_LOGGED = new java.util.concurrent.atomic.AtomicBoolean();

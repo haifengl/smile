@@ -444,9 +444,16 @@ started together, warm graphs; aggregate tok/s with prefill and request handling
 
 A plain decode step takes 13.6 ms for one sequence, 19.1 ms for 8 and 25.6 ms for 32. Speculation uses the checkpoint's MTP layer:
 it drafts 3 tokens per round, the target verifies them in one CUDA-graph window and keeps the longest matching prefix, so the output
-distribution is unchanged (greedy output can differ from plain decoding at bf16 near-ties). It is **off by default**: the MTP layer is
-loaded only with `-Dsmile.glm.speculative=true` (or `SMILE_GLM_MTP=1`), and `smile.chat.speculative=true` turns it on
+distribution is unchanged (greedy output can differ from plain decoding at bf16 near-ties). It is **on by default**: the MTP layer is
+loaded unless `smile.chat.speculative=false` (or `SMILE_GLM_MTP=0`, `-Dsmile.glm.speculative=false`), which also frees its memory
 (`smile.chat.speculative-tokens` sets the drafts, default 3). Up to 32 requests speculate at once; the graphs are captured at start-up.
+
+The latent KV cache is **fp8 by default** (528 bytes per token and layer instead of 1024, 46 % less; the logged line
+"GLM latent KV cache: fp8" confirms it). `SMILE_GLM_KV_FP8=0` or `-Dsmile.glm.kv.fp8=false` keeps it bf16. Checked on luna2 against
+the bf16 cache (both with MTP): the HTTP suite passes (14/14), needle-in-a-haystack 12/12 up to 99k tokens, the answers to the nine
+test prompts (English, Chinese, code, summaries, retrieval) are equally correct but not token-identical (greedy output flips at
+bf16 near-ties, as between two bf16 runs). With both defaults, 8 slots and 131,072 tokens: 101 / 302 / 470 tok/s for 1 / 4 / 8 concurrent
+requests.
 
 Prefill and long context (same machine):
 
@@ -461,7 +468,12 @@ Prefill and long context (same machine):
 
 The prefill speed comes from a tensor-core single-pass kernel for the sparse latent attention (7.6 -> 3.2 ms per layer), a two-kernel
 KDA prep and scan, a bf16x3 tensor-core GEMM for the router and hyper-connection projections (fp32 accuracy), and a fused MoE
-top-k combine. A 524k-token prompt also completes (348 s, measured before these kernels; memory is tight at that length with 4 slots).
+top-k combine. A 524k-token prompt also completes (348 s, measured before these kernels). With fp8 KV, 2 slots and `smile.chat.max-seq-len=1048576`, an 862k-token
+prompt completes in 322 s (2.7k prompt tok/s, 67.5 GB used per GPU) and the model finds the needle in it.
+GLM always thinks: the checkpoint's chat template has only a reasoning-effort line (`reasoning_effort` low/high, default max) and no thinking
+switch, so `thinking: disabled` is ignored. `reasoning_content` of earlier assistant messages is used for the prompt like the template does.
+A CUDA out of memory (a very large prefill chunk or too many long requests) fails only that request with HTTP 503 and releases the cached
+GPU memory; other requests are not affected (checked: `smile.chat.prefill-token-budget=200000` with a 150k-token prompt, short requests before and after answer).
 Prefix reuse keeps whole-request snapshots per GPU (KDA state plus the sparse-attention caches, `-Dsmile.glm.prefix.cache.mb`,
 default 4096; `-Dsmile.glm.prefix.min.tokens`, default 512); the KDA state cannot be rewound, so a prompt resumes from the longest
 stored snapshot that is a prefix of it. Image prompts take part: the cache key replaces each image by an id derived from its pixels,
@@ -824,7 +836,7 @@ the corresponding profiles.
 | `smile.chat.model-loader-threads` | `0` (auto) | Concurrent model download and shard loading threads. Peak host RAM ≈ `threads × shard size`. `0` = `min(8, CPUs)`, capped by number of files. Use `1`–`2` on RAM-tight desktops |
 | `smile.chat.devices` | `0` | CUDA device index, or comma-separated TP list (`0,7`). `%dev` default: `0`. **MiniMax-M3.x:** the list is the expert-parallel device set (routed experts are sharded across it) |
 | `smile.chat.tensor-parallel-size` | `1` | TP world size; with a single `devices` entry expands to consecutive GPUs |
-| `smile.chat.speculative` | `true` | Speculative decoding with the checkpoint's draft head (Qwen/GLM MTP, DSpark of DeepSeek, MiniMax and Inkling). `false` turns it off **and the draft head is not loaded**, which frees its memory (DeepSeek-V4.1-Flash: about 9 GB; MiniMax: about 3 GB). GLM's MTP head is also opt-in (`-Dsmile.glm.speculative=true`) |
+| `smile.chat.speculative` | `true` | Speculative decoding with the checkpoint's draft head (Qwen/GLM MTP, DSpark of DeepSeek, MiniMax and Inkling). `false` turns it off **and the draft head is not loaded**, which frees its memory (DeepSeek-V4.1-Flash: about 9 GB; MiniMax: about 3 GB). GLM's MTP head follows the same switch (`SMILE_GLM_MTP=0` also turns it off) |
 | `smile.chat.dspark.device` | _(auto)_ | CUDA device for the DSpark draft head (env `SMILE_CHAT_DSPARK_DEVICE`): a rank of `devices`, or an external GPU outside them. Unset on a multi-GPU group, the draft stays off rank 0 and apart from the vision tower: rank 1 (with the vision tower on rank 2, or on rank 0 with two GPUs). **DeepSeek** shards the draft's experts over all ranks instead (see 2.1) unless this is set. Pinned, the whole draft lives on that device. Not used by GLM (its MTP layer is sharded over `devices`) |
 | `smile.chat.vision.device` | _(auto)_ | CUDA device for the vision tower (env `SMILE_CHAT_VISION_DEVICE`) of MiniMax, GLM and Inkling; same rules as `smile.chat.dspark.device`. Ignored, with an info log, for checkpoints without a vision encoder (DeepSeek-V4.1) |
 | `smile.chat.temperature` | _(unset)_ | Default temperature for requests that set none (env `SMILE_CHAT_TEMPERATURE`; `0` is greedy). Without it the checkpoint's `generation_config.json` `temperature` applies, else `1.0`. A request's own value always wins. |

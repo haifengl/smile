@@ -171,4 +171,15 @@ public class GlmChatTemplateTest {
                 + "<|user|>q2<|assistant|><think>",
                 new GlmChatTemplate().encode(dialog, ChatOptions.NONE.withPreserveThinking(false)));
     }
+
+    @Test
+    public void testGivenReasoningFieldThenItReplacesTheThinkBlock() {
+        Message a = new Message(smile.llm.Role.assistant, List.of(new TextPart("  because \n")), null, null, null, "why");
+        List<Message> dialog = List.of(Message.user("q"), a, Message.user("q2"));
+        assertEquals("[gMASK]<sop><|system|>Reasoning Effort: Max<|user|>q<|assistant|><think>why</think>because"
+                + "<|user|>q2<|assistant|><think>", new GlmChatTemplate().encode(dialog, null));
+        assertEquals("[gMASK]<sop><|system|>Reasoning Effort: Max<|user|>q<|assistant|><think></think>because"
+                + "<|user|>q2<|assistant|><think>",
+                new GlmChatTemplate().encode(dialog, ChatOptions.NONE.withPreserveThinking(false)));
+    }
 }

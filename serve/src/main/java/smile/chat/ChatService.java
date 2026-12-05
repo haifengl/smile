@@ -420,8 +420,7 @@ public class ChatService implements OpenAiModelContributor {
                 logger.infof("DSpark speculative decoding enabled for sharded Inkling (drafts=%d)", this.speculativeTokens);
             }
         } else if (model instanceof smile.llm.model.glm.Glm glm) {
-            // The MTP layer is loaded only with -Dsmile.glm.speculative=true (or SMILE_GLM_MTP=1): the first version verifies
-            // eagerly and is slower than the plain CUDA-graph decode.
+            // The MTP layer is loaded unless smile.chat.speculative=false (or SMILE_GLM_MTP=0 / -Dsmile.glm.speculative=false).
             this.speculative = config.speculative() && glm.hasMtp();
             if (this.speculative) {
                 this.speculativeTokens = config.speculativeTokens() > 0 ? config.speculativeTokens() : 3;
