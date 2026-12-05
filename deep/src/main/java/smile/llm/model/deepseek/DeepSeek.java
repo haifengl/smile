@@ -72,6 +72,9 @@ public final class DeepSeek implements LanguageModel, ModelExecutor, AutoCloseab
     private final DeepSeekModelArgs args;
     private final DeepSeekTokenizer tokenizer;
     private final DeepSeekChatTemplate template = new DeepSeekChatTemplate();
+    /** The checkpoint's vision settings, or {@code null} when it has none. */
+    private final DeepSeekVisionArgs visionArgs;
+    private final DeepSeekImageProcessor imageProcessor;
     private final DeepSeekCheckpoint rowsSource;
     private final TensorParallelGroup group;
     private final ExecutorService[] workers;
@@ -118,6 +121,8 @@ public final class DeepSeek implements LanguageModel, ModelExecutor, AutoCloseab
         this.args = args;
         this.tokenizer = tokenizer;
         this.rowsSource = new DeepSeekCheckpoint(dir);
+        this.visionArgs = DeepSeekVisionArgs.load(dir.resolve("config.json").toFile());
+        this.imageProcessor = visionArgs == null ? null : new DeepSeekImageProcessor(visionArgs);
         int ranks = devices == null ? 1 : devices.length;
         AuxDevicePlacement resolved = placement != null ? placement : AuxDevicePlacement.resolve(devices);
         if (resolved.vision().explicit()) {
@@ -476,6 +481,65 @@ public final class DeepSeek implements LanguageModel, ModelExecutor, AutoCloseab
     @Override
     public int maxSeqLen() {
         return args.maxSeqLen();
+    }
+
+    /**
+     * Whether the checkpoint has a vision tower, so {@link #processMultimodal} may be called.
+     *
+     * @return {@code true} when images can be preprocessed.
+     */
+    public boolean isMultimodal() {
+        return visionArgs != null;
+    }
+
+    /**
+     * Renders a dialog with images: the chat template writes one placeholder per image, which is expanded to the
+     * image's span of positions ({@code START, rows of IMAGE tokens each ended by NEWLINE, END}), and the images are
+     * preprocessed into patches.
+     *
+     * @param dialog  the messages (text and image parts).
+     * @param options chat options.
+     * @return the expanded prompt, its token types and the images.
+     * @throws java.io.IOException      if an image cannot be read or decoded.
+     * @throws IllegalArgumentException if the request is malformed.
+     */
+    public DeepSeekMultimodal processMultimodal(Message[] dialog, ChatOptions options) throws IOException {
+        if (visionArgs == null) {
+            throw new IllegalArgumentException("this DeepSeek checkpoint has no vision weights");
+        }
+        if (dialog == null || dialog.length == 0) {
+            throw new IllegalArgumentException("No messages provided.");
+        }
+        List<String> urls = new ArrayList<>();
+        for (Message m : dialog) {
+            for (var part : m.parts()) {
+                if (part instanceof smile.llm.ImageUrlPart image) {
+                    urls.add(image.url());
+                } else if (part instanceof smile.llm.VideoUrlPart || part instanceof smile.llm.AudioUrlPart) {
+                    throw new IllegalArgumentException("DeepSeek-V4.1 accepts text and image input only");
+                }
+            }
+        }
+        int[] ids = tokenizer.encodeWithSpecials(template.encode(Arrays.asList(dialog), options));
+        int markers = 0;
+        for (int id : ids) {
+            if (id == visionArgs.imageTokenId()) {
+                markers++;
+            }
+        }
+        if (markers != urls.size()) {
+            throw new IllegalArgumentException("the prompt contains " + markers + " image tokens for " + urls.size()
+                    + " images (do not type the placeholder token into message text)");
+        }
+        List<DeepSeekImageProcessor.Patches> patches = new ArrayList<>();
+        for (String url : urls) {
+            try {
+                patches.add(imageProcessor.process(smile.llm.model.minimax.MiniMaxMedia.image(url)));
+            } catch (IllegalArgumentException e) {
+                throw new IllegalArgumentException("unusable image: " + e.getMessage(), e);
+            }
+        }
+        return DeepSeekMultimodal.expand(ids, visionArgs.imageTokenId(), patches, args.maxSeqLen());
     }
 
     @Override
