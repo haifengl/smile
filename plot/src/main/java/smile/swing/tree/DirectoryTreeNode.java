@@ -37,16 +37,18 @@ public class DirectoryTreeNode extends DefaultMutableTreeNode {
     private static final long serialVersionUID = 1L;
     private static final org.slf4j.Logger logger = org.slf4j.LoggerFactory.getLogger(DirectoryTreeNode.class);
 
-    /** Reusable filter that skips hidden files (names starting with '.' on
-     *  Unix/macOS, or flagged as hidden/system via DOS file attributes on Windows). */
+    /**
+     * Reusable filter that skips files flagged as hidden or system via DOS
+     * file attributes on Windows. Dotfiles (names starting with {@code '.'})
+     * are kept visible so development configuration files such as
+     * {@code .gitignore} and {@code .dockerignore} appear in the tree.
+     */
     private static final Predicate<Path> VISIBLE = p -> {
-        String fname = p.getFileName().toString();
-        if (fname.startsWith(".")) return false;
         try {
             DosFileAttributes dos = Files.readAttributes(p, DosFileAttributes.class);
             return !dos.isHidden() && !dos.isSystem();
         } catch (UnsupportedOperationException ignored) {
-            // Not a DOS filesystem (Linux/macOS) — name check is sufficient.
+            // Not a DOS filesystem (Linux/macOS) — include all entries.
         } catch (IOException ignored) {
             // Cannot read attributes (e.g. broken symlink) — include the entry.
         }
@@ -99,7 +101,7 @@ public class DirectoryTreeNode extends DefaultMutableTreeNode {
     }
 
     /**
-     * Adds the child nodes, skipping hidden files (those whose name starts with '.').
+     * Adds the child nodes.
      * @param model the tree model to insert child nodes into.
      */
     public void addChildren(DefaultTreeModel model) {
@@ -142,7 +144,7 @@ public class DirectoryTreeNode extends DefaultMutableTreeNode {
             }
         }
 
-        // Snapshot the current filesystem entries (excluding hidden files).
+        // Snapshot the current visible filesystem entries.
         Set<Path> current = new HashSet<>();
         try (Stream<Path> stream = Files.list(path)) {
             stream.filter(VISIBLE).forEach(current::add);

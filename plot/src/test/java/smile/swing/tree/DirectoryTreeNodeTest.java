@@ -103,18 +103,41 @@ public class DirectoryTreeNodeTest {
     }
 
     @Test
-    public void testAddChildrenHidesHiddenFiles() throws IOException {
+    public void testAddChildrenIncludesDotFiles() throws IOException {
+        // Given a directory containing a regular file, dotfiles, and a dot-directory
         Files.createTempFile(tempDir, "visible-", ".txt");
-        // Create a hidden file (name starts with '.')
-        Files.createFile(tempDir.resolve(".hidden"));
+        Files.createFile(tempDir.resolve(".gitignore"));
+        Files.createFile(tempDir.resolve(".dockerignore"));
+        Files.createDirectory(tempDir.resolve(".github"));
 
         DirectoryTreeNode root = new DirectoryTreeNode(tempDir);
         DefaultTreeModel model = new DefaultTreeModel(root);
+
+        // When children are populated
         root.addChildren(model);
 
-        // Only the visible file should appear.
-        assertEquals(1, root.getChildCount(),
-                "Hidden files (starting with '.') must be excluded");
+        // Then all entries including dotfiles and dot-directories appear
+        assertEquals(4, root.getChildCount(),
+                "Files and directories starting with '.' must be included");
+    }
+
+    @Test
+    public void testRefreshIncludesNewDotFiles() throws IOException {
+        // Given an already populated directory node
+        Files.createFile(tempDir.resolve("README.md"));
+        DirectoryTreeNode root = new DirectoryTreeNode(tempDir);
+        DefaultTreeModel model = new DefaultTreeModel(root);
+        root.addChildren(model);
+        assertEquals(1, root.getChildCount());
+
+        // When a dotfile is created and the node is refreshed
+        Path gitignore = Files.createFile(tempDir.resolve(".gitignore"));
+        root.refresh(model);
+
+        // Then the dotfile is added to the tree
+        assertEquals(2, root.getChildCount());
+        DirectoryTreeNode first = (DirectoryTreeNode) root.getChildAt(0);
+        assertEquals(gitignore, first.path());
     }
 
     @Test
