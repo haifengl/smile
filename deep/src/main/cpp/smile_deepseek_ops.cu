@@ -917,6 +917,63 @@ __global__ void index_score_kernel(const __nv_bfloat16* __restrict__ q, const __
     if (h == 0) out[s * T + t] = __float2bfloat16_rn(prod);
 }
 
+/**
+ * index_score_kernel / index_score_ptrs_kernel with the same arithmetic in the same order (so the scores are bit-identical),
+ * organised for bandwidth: a block stages the query row of its sequence in shared memory (head-minor, so lane = head reads
+ * conflict-free) and each of its warps scores IDX_KEYS / IDX_WARPS keys, staging the key row in shared memory too. The
+ * reference kernels use one 32-thread block per key whose lanes each read the whole query and key rows from global memory.
+ * Keys at or beyond len get -inf; kptrs (one key cache per sequence) or kbase (one for all) gives the keys. hd <= 128.
+ */
+#define IDX_WARPS 8
+#define IDX_KEYS 64
+__global__ void index_score_fast_kernel(const __nv_bfloat16* __restrict__ q, const __nv_bfloat16* __restrict__ kbase,
+                                        const int64_t* __restrict__ kptrs, const int64_t* __restrict__ lens,
+                                        int64_t fixedLen, const __nv_bfloat16* __restrict__ w,
+                                        __nv_bfloat16* __restrict__ out, int heads, int hd, int64_t stride) {
+    __shared__ float qs[128 * 32];
+    __shared__ float ks[IDX_WARPS][128];
+    const int64_t s = blockIdx.y;
+    const int lane = threadIdx.x & 31;
+    const int warp = threadIdx.x >> 5;
+    const int64_t len = lens ? lens[s] : fixedLen;
+    const int64_t t0 = (int64_t) blockIdx.x * IDX_KEYS;
+    if (t0 >= len) {
+        // nothing to score here: only the padding
+        for (int64_t t = t0 + threadIdx.x; t < t0 + IDX_KEYS && t < stride; t += blockDim.x)
+            out[s * stride + t] = __float2bfloat16_rn(-INFINITY);
+        return;
+    }
+    for (int i = threadIdx.x; i < heads * hd; i += blockDim.x) {
+        qs[(i % hd) * 32 + (i / hd)] = static_cast<float>(q[s * heads * hd + i]);
+    }
+    __syncthreads();
+    const __nv_bfloat16* kb = kptrs ? reinterpret_cast<const __nv_bfloat16*>(kptrs[s]) : kbase;
+    const float wh = lane < heads ? static_cast<float>(w[s * heads + lane]) : 0.f;
+    for (int64_t t = t0 + warp; t < t0 + IDX_KEYS && t < stride; t += IDX_WARPS) {
+        if (t >= len) {
+            if (lane == 0) out[s * stride + t] = __float2bfloat16_rn(-INFINITY);
+            continue;
+        }
+        const __nv_bfloat16* kt = kb + t * hd;
+        for (int d = lane; d < hd; d += 32) ks[warp][d] = static_cast<float>(kt[d]);
+        __syncwarp();
+        float prod = 0.f;
+        if (lane < heads) {
+            float acc = 0.f;
+            for (int d = 0; d < hd; d++) acc += qs[d * 32 + lane] * ks[warp][d];
+            float r = static_cast<float>(__float2bfloat16_rn(acc));
+            r = fmaxf(r, 0.f);
+            prod = static_cast<float>(__float2bfloat16_rn(r * wh));
+        }
+        prod = warp_sum(prod);
+        if (lane == 0) out[s * stride + t] = __float2bfloat16_rn(prod);
+        __syncwarp();
+    }
+}
+
+static const bool INDEX_SCORE_REFERENCE = std::getenv("SMILE_DS_INDEX_REFERENCE") != nullptr;
+
+
 /** out = idx < lens ? idx + offset : -1 (int32); lens has one entry per row or a single one. */
 __global__ void index_finalize_kernel(const int64_t* __restrict__ idx, const int64_t* __restrict__ lens, int lens_n,
                                       int32_t* __restrict__ out, int64_t n, int k, int64_t offset) {
@@ -1923,9 +1980,16 @@ extern "C" ST_Tensor smile_ds_index_score(ST_Tensor q, ST_Tensor k, ST_Tensor w)
         c10::cuda::CUDAGuard guard(qt.get_device());
         const int64_t S = qt.size(1), T = kt.size(1);
         at::Tensor out = at::empty({1, S, T}, qt.options());
-        index_score_kernel<<<dim3((unsigned) T, (unsigned) S), 32, 0, at::cuda::getCurrentCUDAStream(qt.get_device())>>>(
-                (const __nv_bfloat16*) qt.data_ptr(), (const __nv_bfloat16*) kt.data_ptr(),
-                (const __nv_bfloat16*) wt.data_ptr(), (__nv_bfloat16*) out.data_ptr(), (int) qt.size(2), (int) qt.size(3), T);
+        if (!INDEX_SCORE_REFERENCE && qt.size(3) <= 128) {
+            index_score_fast_kernel<<<dim3((unsigned) ((T + IDX_KEYS - 1) / IDX_KEYS), (unsigned) S), IDX_WARPS * 32, 0,
+                                      at::cuda::getCurrentCUDAStream(qt.get_device())>>>(
+                    (const __nv_bfloat16*) qt.data_ptr(), (const __nv_bfloat16*) kt.data_ptr(), nullptr, nullptr, T,
+                    (const __nv_bfloat16*) wt.data_ptr(), (__nv_bfloat16*) out.data_ptr(), (int) qt.size(2), (int) qt.size(3), T);
+        } else {
+            index_score_kernel<<<dim3((unsigned) T, (unsigned) S), 32, 0, at::cuda::getCurrentCUDAStream(qt.get_device())>>>(
+                    (const __nv_bfloat16*) qt.data_ptr(), (const __nv_bfloat16*) kt.data_ptr(),
+                    (const __nv_bfloat16*) wt.data_ptr(), (__nv_bfloat16*) out.data_ptr(), (int) qt.size(2), (int) qt.size(3), T);
+        }
         check_launch("smile_ds_index_score");
         return new ST_Tensor_{ out };
     } catch (const std::exception& e) {
@@ -2074,10 +2138,18 @@ extern "C" ST_Tensor smile_ds_index_score_ptrs(ST_Tensor q, ST_Tensor kptrs, ST_
         c10::cuda::CUDAGuard guard(qt.get_device());
         const int64_t S = qt.size(1);
         at::Tensor out = at::empty({1, S, (int64_t) tmax}, qt.options());
-        index_score_ptrs_kernel<<<dim3((unsigned) tmax, (unsigned) S), 32, 0, at::cuda::getCurrentCUDAStream(qt.get_device())>>>(
-                (const __nv_bfloat16*) qt.data_ptr(), kp.data_ptr<int64_t>(), lt.data_ptr<int64_t>(),
-                (const __nv_bfloat16*) wt.data_ptr(), (__nv_bfloat16*) out.data_ptr(), (int) qt.size(2), (int) qt.size(3),
-                (int64_t) tmax);
+        if (!INDEX_SCORE_REFERENCE && qt.size(3) <= 128) {
+            index_score_fast_kernel<<<dim3((unsigned) ((tmax + IDX_KEYS - 1) / IDX_KEYS), (unsigned) S), IDX_WARPS * 32, 0,
+                                      at::cuda::getCurrentCUDAStream(qt.get_device())>>>(
+                    (const __nv_bfloat16*) qt.data_ptr(), nullptr, kp.data_ptr<int64_t>(), lt.data_ptr<int64_t>(), 0,
+                    (const __nv_bfloat16*) wt.data_ptr(), (__nv_bfloat16*) out.data_ptr(), (int) qt.size(2), (int) qt.size(3),
+                    (int64_t) tmax);
+        } else {
+            index_score_ptrs_kernel<<<dim3((unsigned) tmax, (unsigned) S), 32, 0, at::cuda::getCurrentCUDAStream(qt.get_device())>>>(
+                    (const __nv_bfloat16*) qt.data_ptr(), kp.data_ptr<int64_t>(), lt.data_ptr<int64_t>(),
+                    (const __nv_bfloat16*) wt.data_ptr(), (__nv_bfloat16*) out.data_ptr(), (int) qt.size(2), (int) qt.size(3),
+                    (int64_t) tmax);
+        }
         check_launch("smile_ds_index_score_ptrs");
         return new ST_Tensor_{ out };
     } catch (const std::exception& e) {
