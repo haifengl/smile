@@ -222,6 +222,12 @@ public final class Native {
                 .map(s -> LINKER.downcallHandle(s, FunctionDescriptor.of(ValueLayout.ADDRESS,
                         ValueLayout.ADDRESS, ValueLayout.ADDRESS, ValueLayout.ADDRESS, ValueLayout.ADDRESS)))
                 .orElse(null);
+        static final MethodHandle QWEN4_SPARSE_PREFILL = smile_torch_h.SYMBOL_LOOKUP
+                .find("smile_qwen4_sparse_prefill")
+                .map(s -> LINKER.downcallHandle(s, FunctionDescriptor.of(ValueLayout.ADDRESS,
+                        ValueLayout.ADDRESS, ValueLayout.ADDRESS, ValueLayout.ADDRESS, ValueLayout.ADDRESS,
+                        ValueLayout.JAVA_DOUBLE)))
+                .orElse(null);
         static final MethodHandle HC_NORM = smile_torch_h.SYMBOL_LOOKUP
                 .find("smile_hc_norm")
                 .map(s -> LINKER.downcallHandle(s, FunctionDescriptor.of(ValueLayout.ADDRESS,
@@ -2096,6 +2102,18 @@ public final class Native {
             }
             return new Tensor[]{new Tensor(a), new Tensor(b)};
         }
+    }
+
+    /**
+     * Qwen4 sparse attention of prefill rows: {@code q [R, 8 * kvHeads, 256]}, caches {@code [kvHeads, cap, 256]} (bf16) and an
+     * int64 position list {@code [R, W]} per row ({@code -1} = none); returns {@code [R, 8 * kvHeads, 256]} or {@code null} when
+     * unavailable or unsupported.
+     */
+    public static Tensor qwen4SparsePrefill(Tensor q, Tensor k, Tensor v, Tensor tokens, double scale) {
+        if (!FUSED_OPS_ENABLED || Bindings.QWEN4_SPARSE_PREFILL == null || !q.device().isCUDA()) {
+            return null;
+        }
+        return fusedResult(Bindings.QWEN4_SPARSE_PREFILL, q.handle(), k.handle(), v.handle(), tokens.handle(), scale);
     }
 
     /** Qwen4 hyper-connection norm of {@code x [T, hc*dim]} (bf16) per branch with the float factor {@code onePlusW}; {@code null} when unavailable. */

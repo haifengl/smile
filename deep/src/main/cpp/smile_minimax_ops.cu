@@ -1229,6 +1229,166 @@ extern "C" ST_Tensor smile_sigmoid_gate_mul(ST_Tensor attn, ST_Tensor gate) {
     }
 }
 
+// ------------------------------------------------------------------------------------------------ Qwen4 sparse prefill attention
+
+/**
+ * Attention of the 8 query heads of one KV head over a per-row list of cache positions (-1 = none), head_dim 256.
+ * One block (8 warps) per (row, kv head): a warp walks every 8th listed token with an online softmax (a lane owns 8
+ * dims of every head), the warps are merged through shared memory. q [rows, heads, 256], k/v [kv_heads, cap, 256].
+ */
+__global__ void __launch_bounds__(256, 1) q4_sparse_prefill_kernel(
+        const __nv_bfloat16* __restrict__ q, const __nv_bfloat16* __restrict__ kc, const __nv_bfloat16* __restrict__ vc,
+        const int64_t* __restrict__ tokens, __nv_bfloat16* __restrict__ out, int heads, int kv_heads, int64_t cap,
+        int width, float scale) {
+    constexpr int REP = 8, HD = 256;
+    const int row = blockIdx.x, g = blockIdx.y;
+    const int warp = threadIdx.x >> 5, lane = threadIdx.x & 31;
+    extern __shared__ float sm[];
+    float* sacc = sm;                          // [8 warps][8 heads][256]
+    float* sm_m = sacc + 8 * REP * HD;         // [8][8]
+    float* sm_l = sm_m + 64;
+
+    float qf[REP][8];
+    const __nv_bfloat16* qrow = q + ((int64_t) row * heads + (int64_t) g * REP) * HD + lane * 8;
+    #pragma unroll
+    for (int h = 0; h < REP; h++) {
+        uint4 u = *reinterpret_cast<const uint4*>(qrow + h * HD);
+        const __nv_bfloat16* b = reinterpret_cast<const __nv_bfloat16*>(&u);
+        #pragma unroll
+        for (int i = 0; i < 8; i++) qf[h][i] = __bfloat162float(b[i]) * scale;
+    }
+    float m[REP], l[REP], acc[REP][8];
+    #pragma unroll
+    for (int h = 0; h < REP; h++) {
+        m[h] = -INFINITY;
+        l[h] = 0.f;
+        #pragma unroll
+        for (int i = 0; i < 8; i++) acc[h][i] = 0.f;
+    }
+    const __nv_bfloat16* kbase = kc + (int64_t) g * cap * HD + lane * 8;
+    const __nv_bfloat16* vbase = vc + (int64_t) g * cap * HD + lane * 8;
+    const int64_t* tk = tokens + (int64_t) row * width;
+    const bool b4 = lane & 16, b3 = lane & 8, b2 = lane & 4;
+    for (int j = warp; j < width; j += 8) {
+        const int64_t tok = tk[j];
+        if (tok < 0) continue;
+        uint4 ku = *reinterpret_cast<const uint4*>(kbase + tok * HD);
+        uint4 vu = *reinterpret_cast<const uint4*>(vbase + tok * HD);
+        const __nv_bfloat16* kb = reinterpret_cast<const __nv_bfloat16*>(&ku);
+        float kf[8];
+        #pragma unroll
+        for (int i = 0; i < 8; i++) kf[i] = __bfloat162float(kb[i]);
+        float p[REP];
+        #pragma unroll
+        for (int h = 0; h < REP; h++) {
+            float d = 0.f;
+            #pragma unroll
+            for (int i = 0; i < 8; i++) d = fmaf(qf[h][i], kf[i], d);
+            p[h] = d;
+        }
+        // reduce-scatter over the lanes: lane ends with head ((lane>>4)&1)*4 + ((lane>>3)&1)*2 + ((lane>>2)&1)
+        float a4[4];
+        #pragma unroll
+        for (int i = 0; i < 4; i++) {
+            float send = b4 ? p[i] : p[i + 4], keep = b4 ? p[i + 4] : p[i];
+            a4[i] = keep + __shfl_xor_sync(0xffffffffu, send, 16);
+        }
+        float a2[2];
+        #pragma unroll
+        for (int i = 0; i < 2; i++) {
+            float send = b3 ? a4[i] : a4[i + 2], keep = b3 ? a4[i + 2] : a4[i];
+            a2[i] = keep + __shfl_xor_sync(0xffffffffu, send, 8);
+        }
+        float a1;
+        {
+            float send = b2 ? a2[0] : a2[1], keep = b2 ? a2[1] : a2[0];
+            a1 = keep + __shfl_xor_sync(0xffffffffu, send, 4);
+        }
+        a1 += __shfl_xor_sync(0xffffffffu, a1, 2);
+        a1 += __shfl_xor_sync(0xffffffffu, a1, 1);
+        float s[REP];
+        #pragma unroll
+        for (int h = 0; h < REP; h++) {
+            s[h] = __shfl_sync(0xffffffffu, a1, ((h >> 2) << 4) | (((h >> 1) & 1) << 3) | ((h & 1) << 2));
+        }
+        const __nv_bfloat16* vb = reinterpret_cast<const __nv_bfloat16*>(&vu);
+        float vf[8];
+        #pragma unroll
+        for (int i = 0; i < 8; i++) vf[i] = __bfloat162float(vb[i]);
+        #pragma unroll
+        for (int h = 0; h < REP; h++) {
+            const float mn = fmaxf(m[h], s[h]);
+            const float alpha = __expf(m[h] - mn), pe = __expf(s[h] - mn);
+            l[h] = l[h] * alpha + pe;
+            m[h] = mn;
+            #pragma unroll
+            for (int i = 0; i < 8; i++) acc[h][i] = fmaf(pe, vf[i], acc[h][i] * alpha);
+        }
+    }
+    #pragma unroll
+    for (int h = 0; h < REP; h++) {
+        float* dst = sacc + ((warp * REP + h) * HD) + lane * 8;
+        #pragma unroll
+        for (int i = 0; i < 8; i++) dst[i] = acc[h][i];
+        if (lane == 0) {
+            sm_m[warp * REP + h] = m[h];
+            sm_l[warp * REP + h] = l[h];
+        }
+    }
+    __syncthreads();
+    const int h = threadIdx.x >> 5, d0 = (threadIdx.x & 31) * 8;
+    float mx = -INFINITY;
+    for (int w = 0; w < 8; w++) mx = fmaxf(mx, sm_m[w * REP + h]);
+    float den = 0.f, o[8] = {0.f, 0.f, 0.f, 0.f, 0.f, 0.f, 0.f, 0.f};
+    for (int w = 0; w < 8; w++) {
+        const float mw = sm_m[w * REP + h];
+        const float f = mw == -INFINITY ? 0.f : __expf(mw - mx);
+        den += sm_l[w * REP + h] * f;
+        #pragma unroll
+        for (int i = 0; i < 8; i++) o[i] = fmaf(sacc[(w * REP + h) * HD + d0 + i], f, o[i]);
+    }
+    const float inv = den > 0.f ? 1.f / den : 0.f;
+    __nv_bfloat16* orow = out + ((int64_t) row * heads + (int64_t) g * REP + h) * HD + d0;
+    #pragma unroll
+    for (int i = 0; i < 8; i++) orow[i] = __float2bfloat16(o[i] * inv);
+}
+
+/** out [rows, heads, 256] bf16; tokens int64 [rows, width] with -1 for none. */
+extern "C" ST_Tensor smile_qwen4_sparse_prefill(ST_Tensor q, ST_Tensor k, ST_Tensor v, ST_Tensor tokens, double scale) {
+    try {
+        smile_torch_clear_error();
+        at::Tensor qt = require_cuda(q, "smile_qwen4_sparse_prefill: q").contiguous();
+        const at::Tensor& kt = require_cuda(k, "smile_qwen4_sparse_prefill: k");
+        const at::Tensor& vt = require_cuda(v, "smile_qwen4_sparse_prefill: v");
+        at::Tensor tk = require_cuda(tokens, "smile_qwen4_sparse_prefill: tokens").contiguous();
+        if (qt.dim() != 3 || qt.size(2) != 256 || qt.scalar_type() != at::kBFloat16 || kt.dim() != 3 || kt.size(2) != 256
+                || kt.scalar_type() != at::kBFloat16 || vt.sizes() != kt.sizes() || vt.scalar_type() != at::kBFloat16
+                || kt.stride(2) != 1 || kt.stride(1) != 256 || vt.stride(1) != 256 || kt.stride(0) != vt.stride(0)
+                || tk.dim() != 2 || tk.scalar_type() != at::kLong || tk.size(0) != qt.size(0)
+                || qt.size(1) != kt.size(0) * 8) {
+            throw std::runtime_error("smile_qwen4_sparse_prefill: bf16 q [R, 8*kv, 256], k/v [kv, cap, 256] (row-contiguous), int64 tokens [R, W]");
+        }
+        c10::cuda::CUDAGuard guard(qt.get_device());
+        const int64_t rows = qt.size(0), kv = kt.size(0);
+        at::Tensor out = at::empty_like(qt);
+        if (rows > 0 && tk.size(1) > 0) {
+            // k and v share one layout; the kernel needs their per-head strides to equal cap * 256
+            if (kt.stride(0) != kt.size(1) * 256) throw std::runtime_error("smile_qwen4_sparse_prefill: k/v must be dense");
+            const size_t smem = (size_t) (8 * 8 * 256 + 128) * sizeof(float);
+            cudaFuncSetAttribute(q4_sparse_prefill_kernel, cudaFuncAttributeMaxDynamicSharedMemorySize, (int) smem);
+            q4_sparse_prefill_kernel<<<dim3((unsigned) rows, (unsigned) kv), 256, smem, stream_of(qt)>>>(
+                    (const __nv_bfloat16*) qt.data_ptr(), (const __nv_bfloat16*) kt.data_ptr(),
+                    (const __nv_bfloat16*) vt.data_ptr(), tk.data_ptr<int64_t>(), (__nv_bfloat16*) out.data_ptr(),
+                    (int) qt.size(1), (int) kv, kt.size(1), (int) tk.size(1), (float) scale);
+            check_launch("smile_qwen4_sparse_prefill");
+        }
+        return new ST_Tensor_{ out };
+    } catch (const std::exception& e) {
+        set_err(e.what());
+        return nullptr;
+    }
+}
+
 // ------------------------------------------------------------------------------------------------ Qwen4 hyper-connections
 // Each kernel reproduces the bf16 rounding points of the torch op sequence it replaces.
 

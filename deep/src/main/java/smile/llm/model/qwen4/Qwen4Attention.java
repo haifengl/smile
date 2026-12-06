@@ -254,7 +254,33 @@ final class Qwen4Attention {
         int blocks = g1;
         int topBlocks = Math.min(args.indexBudget() / ratio, blocks);
         java.util.List<Tensor> pieces = new java.util.ArrayList<>();
-        for (int r0 = 0; r0 < t; r0 += ROWS) {
+        // A row at a position below the selection width sees at most topBlocks complete groups plus its open group, so the
+        // selection keeps every visible token: that row is plain causal attention (no gather, no top-k).
+        int denseRows = DENSE_PREFILL ? (int) Math.max(0, Math.min(t, (long) args.indexBudget() + ratio - 1 - p0)) : 0;
+        int sparseFrom = 0;
+        for (int r0 = 0; r0 < denseRows; r0 += ROWS * 4) {
+            int rn = Math.min(ROWS * 4, denseRows - r0);
+            smile.util.AutoScope rowScope = new smile.util.AutoScope();
+            Tensor.push(rowScope);
+            try {
+                int len = (int) (p0 + r0 + rn);
+                Tensor kk = unsqueeze(narrow(st.k, 1, 0, len), 0);                                       // [1, nkv, len, hd]
+                Tensor vv = unsqueeze(narrow(st.v, 1, 0, len), 0);
+                Tensor qq = unsqueeze(o("aten::transpose.int", narrow(q, 0, r0, rn), 0L, 1L), 0);        // [1, nh, rn, hd]
+                Tensor rowPos = narrow(positions, 0, r0, rn);
+                Tensor keyPos = rangeF(0, len);
+                Tensor allowed = o("aten::le.Tensor", unsqueeze(keyPos, 0), unsqueeze(rowPos, 1));       // [rn, len]
+                Tensor att = o("aten::scaled_dot_product_attention", qq, kk, vv, allowed, 0.0, false, 1.0 / Math.sqrt(hd), true);
+                Tensor o2 = reshape(o("aten::transpose.int", reshape(att, nh, rn, hd), 0L, 1L), rn, (long) nh * hd).to(ScalarType.BFloat16);
+                Tensor gated = mul(o2, sigmoid(reshape(narrow(gate, 0, r0, rn), rn, (long) nh * hd)));
+                gated.promoteToParent();
+                pieces.add(gated);
+            } finally {
+                Tensor.pop();
+            }
+            sparseFrom = r0 + rn;
+        }
+        for (int r0 = sparseFrom; r0 < t; r0 += ROWS) {
             int rn = (int) Math.min(ROWS, t - r0);
             smile.util.AutoScope rowScope = new smile.util.AutoScope();
             Tensor.push(rowScope);
@@ -290,6 +316,15 @@ final class Qwen4Attention {
             } else {
                 tokens = tailIds;
             }
+            Tensor fusedAtt = FUSED_SPARSE && nh == 8 * nkv && hd == 256
+                    ? Native.qwen4SparsePrefill(narrow(q, 0, r0, rn), st.k, st.v, tokens, 1.0 / Math.sqrt(hd)) : null;
+            if (fusedAtt != null) {
+                Tensor o2 = reshape(fusedAtt, rn, (long) nh * hd);
+                Tensor gated = mul(o2, sigmoid(reshape(narrow(gate, 0, r0, rn), rn, (long) nh * hd)));
+                gated.promoteToParent();
+                pieces.add(gated);
+                continue;
+            }
             Tensor valid = o("aten::ge.Scalar", tokens, 0L);                                           // [rn, W']
             Tensor safe = o("aten::clamp", tokens, 0L, null);
             long wn = tokens.size(1);
@@ -314,6 +349,9 @@ final class Qwen4Attention {
         Tensor outAll = pieces.size() == 1 ? pieces.get(0) : cat(0, pieces.toArray(new Tensor[0]));
         return linear(outAll, oProj);
     }
+
+    private static final boolean FUSED_SPARSE = System.getenv("SMILE_QWEN4_FUSED_SPARSE_OFF") == null;
+    private static final boolean DENSE_PREFILL = System.getenv("SMILE_QWEN4_DENSE_PREFILL_OFF") == null;
 
     /** Creates the constants of the decode step (outside a CUDA graph capture, they come from the host). */
     void ensureConstants(State st) {
