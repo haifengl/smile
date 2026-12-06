@@ -172,6 +172,8 @@ public class Qwen4ChatEncoderTest {
         assertEquals("off", Qwen4ChatEncoder.effectiveEffort(false, null));
         assertEquals("low", Qwen4ChatEncoder.effectiveEffort(true, "low"));
         assertThrows(IllegalArgumentException.class, () -> Qwen4ChatEncoder.effectiveEffort(true, "off"));
-        assertThrows(IllegalArgumentException.class, () -> Qwen4ChatEncoder.effectiveEffort(null, "medium"));
+        assertEquals("high", Qwen4ChatEncoder.effectiveEffort(null, "medium"));
+        assertEquals("off", Qwen4ChatEncoder.effectiveEffort(null, "none"));
+        assertThrows(IllegalArgumentException.class, () -> Qwen4ChatEncoder.effectiveEffort(null, "extreme"));
     }
 }

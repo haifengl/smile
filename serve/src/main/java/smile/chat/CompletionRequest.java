@@ -207,7 +207,7 @@ public class CompletionRequest {
     /**
      * Resolves {@code reasoning_effort} from the top-level field or {@code chat_template_kwargs}.
      *
-     * @return {@code none}, {@code minimal}, {@code low}, {@code medium}, {@code high}, {@code xhigh}, {@code max}, a
+     * @return {@code none}, {@code off} (Qwen4), {@code minimal}, {@code low}, {@code medium}, {@code high}, {@code xhigh}, {@code max}, a
      *         number in [0, 0.99] (Inkling-2 renders all of them; Qwen3.8 reads {@code high} as {@code xhigh} and rejects
      *         the rest), or {@code null} when unspecified.
      * @throws IllegalArgumentException for any other value.
@@ -223,7 +223,7 @@ public class CompletionRequest {
         }
         String key = effort.trim().toLowerCase(java.util.Locale.ROOT);
         switch (key) {
-            case "none", "minimal", "low", "medium", "high", "xhigh", "max" -> {
+            case "none", "off", "minimal", "low", "medium", "high", "xhigh", "max" -> {
                 return key;
             }
             default -> {
@@ -235,7 +235,7 @@ public class CompletionRequest {
                 } catch (NumberFormatException ignored) {
                     // falls through to the error
                 }
-                throw new IllegalArgumentException("reasoning_effort must be none, minimal, low, medium, high, xhigh, max "
+                throw new IllegalArgumentException("reasoning_effort must be none, off, minimal, low, medium, high, xhigh, max "
                         + "or a number in [0, 0.99], got '" + effort + "'");
             }
         }

@@ -91,11 +91,22 @@ public class Qwen4ChatEncoder {
      * {@code THINKING_MAPPING}).
      *
      * @param enableThinking {@code true}, {@code false} or {@code null}.
-     * @param effort         {@code xhigh}, {@code high}, {@code low}, {@code off} or {@code null}.
+     * @param effort         {@code xhigh}, {@code high}, {@code low}, {@code off} or {@code null} (also {@code none} = off,
+     *                       {@code minimal} = low, {@code medium} = high, {@code max} = xhigh).
      * @return the effective effort.
      * @throws IllegalArgumentException for an unknown effort or a conflicting pair.
      */
     public static String effectiveEffort(Boolean enableThinking, String effort) {
+        // the OpenAI-style levels map to the nearest of the four the model knows
+        if (effort != null) {
+            effort = switch (effort) {
+                case "none" -> "off";
+                case "minimal" -> "low";
+                case "medium" -> "high";
+                case "max" -> "xhigh";
+                default -> effort;
+            };
+        }
         if (effort != null && !EFFORTS.contains(effort)) {
             throw new IllegalArgumentException("unsupported reasoning_effort value: '" + effort
                     + "', expected one of " + EFFORTS);

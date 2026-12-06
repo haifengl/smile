@@ -330,6 +330,18 @@ CUDA-graph window and keeps the longest matching prefix.
 12/12 up to 115k tokens; a 524k-token prompt completes. Fidelity against an fp32 Hugging Face run is 98-99.8 % on short prompts and 99.5-99.7 % on long ones.
 The latent KV cache is bf16, and fp8 above 262144 tokens of context (`SMILE_GLM_KV_FP8` forces either; fp8 costs 17 % prefill and 6 % decode speed on the A100); an 862k-token prompt completes in 322 s. `serve/README.md` section 2.2 has the tables and switches (`SMILE_GLM_GRAPH`, `SMILE_GLM_MTP`, `SMILE_GLM_KV_FP8`, `GLM_ATTEND_TC`, `GLM_X3_GEMM`, `-Dsmile.glm.prefix.cache.mb`).
 
+## Qwen4-35B-A3B (`smile.llm.model.qwen4`)
+
+`Qwen4` serves `Qwen/Qwen4-35B-A3B-FP8` on one GPU. The design is in `halo/docs/design/llm/QWEN4.md`; in short, every decoder layer is
+`x = x + block(mix(x))` over 4 hyper-connection branches (`Qwen4Hc`: a per-branch Gemma RMS norm, a low-rank sigmoid gate, a learned per-branch injection), the block being a Gated DeltaNet
+(`Qwen4Gdn`, the Qwen3.5 layer; the output gate is `sigmoid(z)`) or the sparse attention (`Qwen4Attention`: a gated GQA attention over the 2048 tokens chosen by a
+4-head indexer that scores mean-pooled groups of 4 raw keys with `sum(relu(q . k))`, plus the open group's tokens) followed by the MoE (`Qwen4Moe`: softmax top 8 of 256, renormalised,
+fp8 experts on the Marlin kernel, a shared expert with a sigmoid gate). Layer 1 adds the n-gram embedding (`Qwen4Ple`: hashes of the last 2 and 3 tokens pick 16 rows of 128 fp8 values
+from a 160M-row table kept in host memory; they gate a value and feed a dilated depthwise convolution). `Qwen4ChatEncoder` ports the checkpoint's `encoding_qwen4.py`: only the protocol delimiters
+are control tokens, message data is tokenized as plain text. The decode step has fixed shapes (scores over the cache capacity, device-side cache indices) so that it is captured
+as a CUDA graph per request; the caches grow on demand and the graph is captured again after a growth. The tests compare every block with a dump of the vLLM implementation
+(`Qwen4OracleCheck`, `Qwen4Generate`, `Qwen4DecodeCompare`, `Qwen4EngineCheck`, goldens for the encoder).
+
 ## MiniMax-M3.1-Flash (`smile.llm.model.minimax`)
 
 `MiniMax` serves **MiniMax-M3.1-Flash** (`MiniMaxAI/MiniMax-M3.1-Flash`, 236 GB on disk), a multimodal MoE language model, on 8 x A100 40 GB; the same stack also

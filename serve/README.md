@@ -38,6 +38,7 @@ A React-based web UI is bundled and served from the same process.
    - [Inkling-2-Mini and Inkling-2-Small](#24-inkling-2-mini)
    - [Qwen3.8 27B](#25-qwen38-27b)
    - [Llama 3.1 8B Instruct](#26-llama-31-8b-instruct)
+   - [Qwen4-35B-A3B](#27-qwen4-35b-a3b)
 3. [Building and Running](#3-building-and-running)
    - [Dev Mode](#31-dev-mode)
    - [Packaging as a JAR](#32-packaging-as-a-jar)
@@ -681,6 +682,28 @@ Both runs used a full batch of 48 active requests at locked positions
 lighter weights also leave more free KV slots for longer context.
 
 ---
+
+### 2.7 Qwen4-35B-A3B
+
+Qwen4-35B-A3B-FP8 (`Qwen/Qwen4-35B-A3B-FP8`, 57B parameters of which 35B are the model proper: 40 layers, 30 Gated DeltaNet and 10 sparse-attention
+layers, every layer followed by a 256-expert MoE (top 8 plus a shared expert), a residual stream of 4 hyper-connection branches, and an n-gram embedding
+layer with a 20.5 GB fp8 table) runs on **one A100-80GB**: 38 GB of weights on the GPU, the n-gram table in host memory, the rest for caches. It is detected from
+`config.json` (`model_type` `qwen4_moe`) or a repo id containing `qwen4-`; the chat format is the checkpoint's own (`reasoning_effort` `xhigh` / `high` /
+`low` / `off`, or `thinking: disabled`; OpenAI-style `none`, `minimal`, `medium` and `max` are mapped to the nearest), the model thinks before it answers and the
+reasoning is hidden like for the other reasoning models. Images and video, MTP speculation and prefix reuse are not implemented yet.
+
+Measured on one A100-80GB (luna3), through HTTP unless noted:
+
+| | |
+|---|---|
+| Decode, one request | 27 ms per token (about 37 tok/s) from the second token on: the decode step is a CUDA graph per request |
+| Prefill | 33 tokens 0.58 s, 3,334 tokens 2.4 s (about 1.4k tok/s: torch operators, no fused kernels yet) |
+| 4 concurrent short requests | all correct in 3 s (decode steps of the batch run one after the other) |
+| 20,596-token prompt | the needle is retrieved |
+| Quality | the same greedy text as vLLM on the checks (first 90-190 characters; later bf16 near-ties differ), activations within bf16 noise layer by layer |
+
+The request caches start small and grow on demand (`smile.chat.max-seq-len`, default model maximum 1,048,576); full attention costs about 24 KB per token over its
+10 layers. `SMILE_QWEN4_GRAPH=0` keeps the decode step eager.
 
 ## 3. Building and Running
 
