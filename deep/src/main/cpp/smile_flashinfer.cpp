@@ -48,48 +48,16 @@ struct ST_FlashInferWorkspace_ {
 #endif
 };
 
-static std::mutex g_aot_mu;
-static std::string g_aot_dir;
-
 /* provided by smile_torch.cpp */
 extern "C" void smile_torch_set_error(const char *msg);
 extern "C" void smile_torch_clear_error(void);
 
 extern "C" {
 
-void smile_flashinfer_set_aot_dir(const char *path) {
-    std::lock_guard<std::mutex> lock(g_aot_mu);
-    if (path == nullptr || path[0] == '\0') {
-        g_aot_dir.clear();
-    } else {
-        g_aot_dir = path;
-    }
-}
-
-const char *smile_flashinfer_aot_dir(void) {
-    std::lock_guard<std::mutex> lock(g_aot_mu);
-    if (g_aot_dir.empty()) {
-        const char *env = std::getenv("FLASHINFER_AOT_DIR");
-        if (env && env[0]) {
-            return env;
-        }
-        const char *smile = std::getenv("SMILE_FLASHINFER_AOT_DIR");
-        if (smile && smile[0]) {
-            return smile;
-        }
-        return "";
-    }
-    // Return stable pointer into static string under lock — callers must not
-    // free; value may change on next set. For probes this is fine.
-    static thread_local std::string tls;
-    tls = g_aot_dir;
-    return tls.c_str();
-}
-
 int smile_flashinfer_is_available(void) {
 #if defined(USE_CUDA) && defined(USE_FLASHINFER)
     // Real FlashInfer decode kernels are compiled into libsmile_torch when
-    // USE_FLASHINFER is on. AOT dir is optional (jit-cache for future TVM load).
+    // USE_FLASHINFER is on.
     return 1;
 #else
     return 0;

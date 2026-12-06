@@ -46,10 +46,10 @@ import tools.jackson.databind.ObjectMapper;
  * before the last user message is replaced by an empty block. Tool results of one assistant turn share one
  * {@code <|observation|>} block and are put in the order of the calls when every id matches.
  *
- * <p>Differences from the Jinja template's inputs: {@link Message} has no {@code reasoning_content} field, so
- * reasoning is only recovered from a {@code <think>..</think>} inside the assistant text; tool results given as
- * lists of outputs or tool references are not representable; the template has no thinking switch, so
- * {@link ChatOptions#thinkingMode()} is ignored.
+ * <p>Differences from the Jinja template's inputs: reasoning comes from {@link Message#reasoning()} (the request's {@code reasoning_content}), else from a
+ * {@code <think>..</think>} inside the assistant text; tool results given as
+ * lists of outputs or tool references are not representable; the checkpoint's template has no
+ * thinking switch (only the reasoning effort line), so {@link ChatOptions#thinkingMode()} is ignored on purpose.
  *
  * @author Haifeng Li
  */
@@ -143,9 +143,11 @@ public final class GlmChatTemplate implements ChatTemplate {
     private static void appendAssistant(StringBuilder sb, Message m, boolean keepReasoning) {
         sb.append("<|assistant|>");
         String content = visibleText(m);
-        String reasoning = null;
+        String reasoning = m.reasoning();
         int close = content.indexOf("</think>");
-        if (close >= 0) {
+        if (reasoning != null) {
+            // an explicit reasoning_content is used as is and the content is not split, as in the template
+        } else if (close >= 0) {
             String head = content.substring(0, close);
             reasoning = head.substring(head.lastIndexOf("<think>") < 0 ? 0 : head.lastIndexOf("<think>") + 7);
             content = content.substring(content.lastIndexOf("</think>") + 8);

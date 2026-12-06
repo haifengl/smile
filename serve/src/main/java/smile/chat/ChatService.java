@@ -49,7 +49,6 @@ import smile.deep.CUDA;
 import smile.llm.*;
 import smile.llm.attention.AttentionBackend;
 import smile.llm.attention.AttentionBackends;
-import smile.llm.attention.FlashInferArtifacts;
 import smile.llm.engine.DecodeCudaGraph;
 import smile.llm.model.llama.*;
 import smile.llm.model.minimax.MiniMax;
@@ -304,15 +303,6 @@ public class ChatService implements OpenAiModelContributor {
     private void loadTorchModel(ChatServiceConfig config, KvCacheConfig kvCache,
                                 String modelSpec, Path localPath, boolean localDir)
             throws Exception {
-        String cacheDir = config.flashinferCacheDir()
-                .filter(s -> !s.isBlank())
-                .orElseGet(() -> Path.of(System.getProperty("user.home"),
-                        ".cache", "smile", "flashinfer").toString());
-        FlashInferArtifacts.resolveAndInstall(
-                config.flashinferAotDir().orElse(null),
-                cacheDir,
-                config.flashinferDownload(),
-                config.flashinferCudaTag());
         AttentionBackend requested = AttentionBackend.parse(config.attentionBackend());
         AttentionBackends.install(requested);
         if (requested == AttentionBackend.FLASHINFER
@@ -420,8 +410,7 @@ public class ChatService implements OpenAiModelContributor {
                 logger.infof("DSpark speculative decoding enabled for sharded Inkling (drafts=%d)", this.speculativeTokens);
             }
         } else if (model instanceof smile.llm.model.glm.Glm glm) {
-            // The MTP layer is loaded only with -Dsmile.glm.speculative=true (or SMILE_GLM_MTP=1): the first version verifies
-            // eagerly and is slower than the plain CUDA-graph decode.
+            // The MTP layer is loaded unless smile.chat.speculative=false (or SMILE_GLM_MTP=0 / -Dsmile.glm.speculative=false).
             this.speculative = config.speculative() && glm.hasMtp();
             if (this.speculative) {
                 this.speculativeTokens = config.speculativeTokens() > 0 ? config.speculativeTokens() : 3;
@@ -867,6 +856,17 @@ public class ChatService implements OpenAiModelContributor {
         var handle = submitCompletion(request, publisher, callerUserId, callerIp);
         try {
             return handle.future().join();
+        } catch (java.util.concurrent.CompletionException e) {
+            // a failure of this request alone: tell the client what it was instead of a bare internal error
+            for (Throwable t = e; t != null; t = t.getCause()) {
+                if (t instanceof smile.llm.GpuMemoryException) {
+                    throw new jakarta.ws.rs.WebApplicationException(t.getMessage(), e, 503);
+                }
+                if (t instanceof IllegalArgumentException) {
+                    throw new jakarta.ws.rs.BadRequestException(t.getMessage(), e);
+                }
+            }
+            throw e;
         } finally {
             if (publisher != null) {
                 publisher.close();
@@ -908,6 +908,11 @@ public class ChatService implements OpenAiModelContributor {
         Message[] messages = mediaService != null
                 ? mediaService.resolveInternalMedia(request.messages, callerUserId, callerIp)
                 : request.messages;
+        if (request.logprobs) {
+            // no model of this server returns log-probabilities over HTTP: say so instead of answering without them
+            throw new jakarta.ws.rs.BadRequestException(
+                    "logprobs are not supported by this server; omit logprobs or set it to false");
+        }
         smile.llm.ChatOptions chatOptions;
         try {
             chatOptions = request.toChatOptions();

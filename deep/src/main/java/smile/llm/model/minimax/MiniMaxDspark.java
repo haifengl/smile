@@ -570,6 +570,27 @@ public class MiniMaxDspark implements AutoCloseable {
     }
 
     /**
+     * The per-row sliding window of the block. Query row {@code t} of the block sits at position {@code anchor + t} and, like in
+     * vLLM (a non-causal window is symmetric around each query), sees the keys from {@code anchor + t - (window - 1)} on, so the
+     * rows after the anchor drop one more of the oldest keys each. {@code keys} starts at {@code anchor - (window - 1)}, so row
+     * {@code t} must not see the first {@code t} keys. Only needed once the context is longer than the window.
+     *
+     * @return an additive mask {@code [1, 1, numRep * s, keys]} (rows of a KV group's heads are {@code rep * s + t}).
+     */
+    private Tensor windowMask(int keys, int s, int numRep) {
+        float[] m = new float[numRep * s * keys];
+        for (int rep = 0; rep < numRep; rep++) {
+            for (int t = 1; t < s; t++) {
+                int row = (rep * s + t) * keys;
+                for (int k = 0; k < t; k++) {
+                    m[row + k] = Float.NEGATIVE_INFINITY;
+                }
+            }
+        }
+        return Tensor.of(m).reshape(1, 1, (long) numRep * s, keys).to(device).to(dtype);
+    }
+
+    /**
      * Drafts one block for each of several requests in one pass: the projections, the MLPs, the output head and the
      * sequential Markov steps run once over all rows (the Markov weights are read once per step instead of once per
      * request); only the attention over each request's own context is per request.
@@ -622,9 +643,13 @@ public class MiniMaxDspark implements AutoCloseable {
             Tensor sin = rope.sin().get(ropeIdx);
             Tensor[] writeIdx = new Tensor[b];
             Tensor[] readIdx = new Tensor[b];
+            Tensor[] rowMask = new Tensor[b];
             for (int j = 0; j < b; j++) {
                 writeIdx[j] = slots(anchorPos[j], s, c[j].ring);
                 readIdx[j] = slots(lo[j], keys[j], c[j].ring);
+                if (lo[j] > 0) {
+                    rowMask[j] = windowMask(keys[j], s, numRep);
+                }
             }
             for (int i = 0; i < layers.length; i++) {
                 Layer l = layers[i];
@@ -644,7 +669,7 @@ public class MiniMaxDspark implements AutoCloseable {
                     // The numRep query heads of a KV group attend as extra query rows of that group's keys.
                     Tensor qj = b == 1 ? qk[0] : qk[0].get(j);
                     Tensor q = qj.reshape(s, nkv, numRep, hd).permute(1, 2, 0, 3).reshape(1, nkv, (long) numRep * s, hd);
-                    Tensor att = KERNEL.forward(q, kAll, vAll, null, null);
+                    Tensor att = KERNEL.forward(q, kAll, vAll, rowMask[j], null);
                     merged.add(att.reshape(nkv, numRep, s, hd).permute(2, 0, 1, 3).reshape(s, (long) heads * hd));
                 }
                 Tensor mergedAll = (b == 1 ? merged.get(0) : Tensor.vstack(merged.toArray(new Tensor[0])))

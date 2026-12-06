@@ -187,6 +187,8 @@ public final class Glm implements LanguageModel, ModelExecutor, AutoCloseable {
         this.visionProcessor = va == null ? null : new GlmVisionProcessor(va);
         int ranks = devices == null ? 1 : devices.length;
         AuxDevicePlacement resolved = placement != null ? placement : AuxDevicePlacement.resolve(devices);
+        GlmModel.allowMtp(resolved.loadDraft());
+        GlmMla.configureKvFp8Default(args.maxSeqLen());
         AuxDevicePlacement.Target visionTarget = resolved.vision();
         AuxDevicePlacement.Target dsparkTarget = resolved.dspark();
         if (dsparkTarget.explicit() && (ranks > 1 || dsparkTarget.isExternal())) {
@@ -342,17 +344,66 @@ public final class Glm implements LanguageModel, ModelExecutor, AutoCloseable {
         RuntimeException failure = null;
         for (Future<?> f : futures) {
             try {
-                f.get();
+                // once a rank has failed, the others may wait forever in a collective for it: do not wait for them
+                if (failure == null) {
+                    f.get();
+                } else {
+                    f.get(30, java.util.concurrent.TimeUnit.SECONDS);
+                }
             } catch (ExecutionException e) {
                 failure = failure != null ? failure : new RuntimeException(e.getCause());
+            } catch (java.util.concurrent.TimeoutException e) {
+                // reported through the failure that stalled it
             } catch (InterruptedException e) {
                 Thread.currentThread().interrupt();
                 throw new RuntimeException(e);
             }
         }
         if (failure != null) {
-            throw failure;
+            throw outOfMemoryFailure(failure);
         }
+    }
+
+    /** Whether a failure is a CUDA out of memory error (anywhere in its cause chain). */
+    static boolean isOutOfMemory(Throwable t) {
+        for (int depth = 0; t != null && depth < 10; depth++, t = t.getCause()) {
+            String m = t.getMessage();
+            if (m != null && m.toLowerCase(java.util.Locale.ROOT).contains("out of memory")) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /** An out of memory fails only its request, with a message that says what to change (HTTP 503). */
+    static RuntimeException outOfMemoryFailure(RuntimeException e) {
+        if (!isOutOfMemory(e)) {
+            return e;
+        }
+        return new smile.llm.GpuMemoryException("the GPU memory left after loading the model and the caches is not enough for this "
+                + "forward pass; the GPU caches were released and other requests are not affected. Fewer concurrent requests, a "
+                + "shorter prompt, a lower smile.chat.max-batch-size or a lower smile.chat.max-seq-len may work", e);
+    }
+
+    /**
+     * Runs a task on a rank. A CUDA out of memory leaves the blocks the failed pass had cached in the allocator, so every
+     * later request, even a short one, would fail too: the rank gives them back before the failure goes on.
+     */
+    private static <T> Callable<T> guardOom(java.util.function.IntFunction<T> task, int rank) {
+        return () -> {
+            try {
+                return task.apply(rank);
+            } catch (RuntimeException | Error e) {
+                if (isOutOfMemory(e)) {
+                    try {
+                        Gx.device().emptyCache();
+                    } catch (RuntimeException ignored) {
+                        // the original failure is the one to report
+                    }
+                }
+                throw e;
+            }
+        };
     }
 
     /** Runs a task on every rank thread; returns rank 0's result and discards the others'. */
@@ -360,7 +411,7 @@ public final class Glm implements LanguageModel, ModelExecutor, AutoCloseable {
         List<Future<T>> futures = new ArrayList<>();
         for (int r = 0; r < workers.length; r++) {
             final int rank = r;
-            Callable<T> c = () -> task.apply(rank);
+            Callable<T> c = guardOom(task, rank);
             futures.add(workers[r].submit(c));
         }
         await(futures);
@@ -874,9 +925,9 @@ public final class Glm implements LanguageModel, ModelExecutor, AutoCloseable {
         } catch (ExecutionException e) {
             Throwable c = e.getCause();
             if (c instanceof RuntimeException r) {
-                throw r;
+                throw outOfMemoryFailure(r);
             }
-            throw new RuntimeException(c);
+            throw outOfMemoryFailure(new RuntimeException(c));
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
             throw new RuntimeException(e);
@@ -1695,7 +1746,7 @@ public final class Glm implements LanguageModel, ModelExecutor, AutoCloseable {
         List<Future<T>> futures = new ArrayList<>();
         for (int r = 0; r < workers.length; r++) {
             final int rank = r;
-            Callable<T> c = () -> task.apply(rank);
+            Callable<T> c = guardOom(task, rank);
             futures.add(workers[r].submit(c));
         }
         await(futures);

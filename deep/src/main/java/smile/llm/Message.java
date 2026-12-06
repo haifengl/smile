@@ -30,6 +30,8 @@ import java.util.List;
  * @param toolCalls  assistant tool calls; {@code null} or empty when absent.
  * @param toolCallId id of the tool call this message answers ({@code role=tool}).
  * @param name       optional function / participant name.
+ * @param reasoning  optional reasoning text of an assistant turn ({@code reasoning_content}); {@code null} when absent.
+ *                   Templates that keep earlier reasoning in the prompt (GLM) use it in place of a {@code <think>} block in the content.
  * @author Haifeng Li
  */
 public record Message(
@@ -37,7 +39,21 @@ public record Message(
         List<ContentPart> parts,
         List<ToolCall> toolCalls,
         String toolCallId,
-        String name) {
+        String name,
+        String reasoning) {
+    /**
+     * Message without reasoning text.
+     *
+     * @param role       speaker role.
+     * @param parts      ordered content parts.
+     * @param toolCalls  assistant tool calls.
+     * @param toolCallId id of the tool call this message answers.
+     * @param name       optional function / participant name.
+     */
+    public Message(Role role, List<ContentPart> parts, List<ToolCall> toolCalls, String toolCallId, String name) {
+        this(role, parts, toolCalls, toolCallId, name, null);
+    }
+
     /**
      * Compact canonical constructor that validates inputs.
      */
@@ -163,7 +179,7 @@ public record Message(
      * @return new message.
      */
     public Message withParts(List<ContentPart> newParts) {
-        return new Message(role, newParts, toolCalls, toolCallId, name);
+        return new Message(role, newParts, toolCalls, toolCallId, name, reasoning);
     }
 
     /**

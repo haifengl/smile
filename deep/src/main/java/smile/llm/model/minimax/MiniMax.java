@@ -96,6 +96,8 @@ public class MiniMax implements LanguageModel, ModelExecutor, AutoCloseable {
     private MiniMaxVisionProcessor visionProcessor;
     /** Requests whose KV holds image/video content: never added to the prefix cache (the ids are placeholders). */
     private final Set<Integer> multimodalRequests = java.util.concurrent.ConcurrentHashMap.newKeySet();
+    /** The prefix-cache key of each multimodal request's prompt (its media replaced by content-derived negative ids). */
+    private final java.util.Map<Integer, int[]> multimodalKeys = new java.util.concurrent.ConcurrentHashMap<>();
     /** Leader of a multi-node cluster (this process owns the first ranks and mirrors every state change), or null. */
     private volatile ClusterLeader cluster;
 
@@ -226,7 +228,9 @@ public class MiniMax implements LanguageModel, ModelExecutor, AutoCloseable {
         Tensor[] out = new Tensor[models.length];
         if (models.length == 1) {
             try (var guard = Tensor.noGradGuard()) {
-                out[0] = task.apply(0);
+                out[0] = guardOom(0, task);
+            } catch (RuntimeException e) {
+                throw outOfMemoryFailure(e);
             }
             return out;
         }
@@ -236,7 +240,7 @@ public class MiniMax implements LanguageModel, ModelExecutor, AutoCloseable {
             futures.add(executor.submit(() -> {
                 ParallelState.setCurrent(group.state(r));
                 try (var guard = Tensor.noGradGuard()) {
-                    return task.apply(r);
+                    return guardOom(r, task);
                 } finally {
                     ParallelState.clearCurrent();
                 }
@@ -247,14 +251,62 @@ public class MiniMax implements LanguageModel, ModelExecutor, AutoCloseable {
                 out[r] = futures.get(r).get();
             }
         } catch (Exception e) {
-            for (Tensor t : out) {
-                if (t != null) {
-                    t.close();
+            // the other ranks finish (or fail the same way) before the failure goes on, so no rank is still using its tensors;
+            // a rank that never finishes (it waits in a collective for the rank that failed) is not waited for
+            for (Future<Tensor> f : futures) {
+                try {
+                    Tensor t = f.get(30, java.util.concurrent.TimeUnit.SECONDS);
+                    if (t != null) {
+                        t.close();
+                    }
+                } catch (Exception ignored) {
+                    // reported through e
                 }
             }
-            throw new RuntimeException("expert-parallel forward failed", e);
+            throw outOfMemoryFailure(new RuntimeException("expert-parallel forward failed", e));
         }
         return out;
+    }
+
+    /**
+     * Runs a task on one rank. A CUDA out of memory (a long prompt or many concurrent ones) leaves the blocks the failed pass
+     * had cached in the allocator, so every later request, even a short one, would fail too: the rank gives them back before
+     * the failure goes on.
+     */
+    private Tensor guardOom(int rank, java.util.function.IntFunction<Tensor> task) {
+        try {
+            return task.apply(rank);
+        } catch (RuntimeException | Error e) {
+            if (isOutOfMemory(e)) {
+                try {
+                    models[rank].device().emptyCache();
+                } catch (RuntimeException ignored) {
+                    // the original failure is the one to report
+                }
+            }
+            throw e;
+        }
+    }
+
+    /** Whether a failure is a CUDA out of memory error (anywhere in its cause chain). */
+    static boolean isOutOfMemory(Throwable t) {
+        for (int depth = 0; t != null && depth < 10; depth++, t = t.getCause()) {
+            String m = t.getMessage();
+            if (m != null && m.toLowerCase(java.util.Locale.ROOT).contains("out of memory")) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /** A failure of a forward pass; an out of memory gets a message that says what to change, and fails only the request. */
+    private static RuntimeException outOfMemoryFailure(RuntimeException e) {
+        if (!isOutOfMemory(e)) {
+            return e;
+        }
+        return new smile.llm.GpuMemoryException("the GPU memory left after loading the model and the KV pool is not enough for this forward "
+                + "pass; the GPU caches were released and other requests are not affected. Fewer concurrent requests, a shorter "
+                + "prompt, a lower smile.chat.max-batch-size or a lower smile.chat.mem-fraction-static may work", e);
     }
 
     /** Keeps rank 0's result and releases the others. */
@@ -441,7 +493,13 @@ public class MiniMax implements LanguageModel, ModelExecutor, AutoCloseable {
             int[] ids = tokenizer.encodeWithSpecials(out.toString());
             Tensor imagePixels = images.isEmpty() ? null : stack(images);
             Tensor videoPixels = clips.isEmpty() ? null : stack(clips);
-            return new MiniMaxMultimodal(ids, imagePixels, grids(images), videoPixels, grids(clips));
+            int[][] imageGrids = grids(images), videoGrids = grids(clips);
+            String[] imageKeys = images.stream().map(x -> MiniMaxMultimodal.mediaKey(x.pixels(), x.grid())).toArray(String[]::new);
+            String[] videoKeys = clips.stream().map(x -> MiniMaxMultimodal.mediaKey(x.pixels(), x.grid())).toArray(String[]::new);
+            int[] key = MiniMaxMultimodal.mediaCacheKey(ids, vision.args().imageTokenId(), vision.args().videoTokenId(),
+                    Arrays.stream(imageGrids).mapToInt(g -> g[0] * g[1] * g[2] / merge2).toArray(), imageKeys,
+                    Arrays.stream(videoGrids).mapToInt(g -> g[0] * g[1] * g[2] / merge2).toArray(), videoKeys);
+            return new MiniMaxMultimodal(ids, imagePixels, imageGrids, videoPixels, videoGrids, key);
         } finally {
             for (var p : images) {
                 p.pixels().close();
@@ -469,6 +527,12 @@ public class MiniMax implements LanguageModel, ModelExecutor, AutoCloseable {
 
     private static int[][] grids(List<MiniMaxVisionProcessor.Patches> items) {
         return items.stream().map(MiniMaxVisionProcessor.Patches::grid).toArray(int[][]::new);
+    }
+
+    /** Multimodal prompts take part in prefix reuse, keyed by their media's content ({@link MiniMaxMultimodal#cacheKey()}). */
+    @Override
+    public boolean supportsMultimodalPrefixReuse() {
+        return cluster == null && model.kvCachePool().isPrefixReuseEnabled();
     }
 
     @Override
@@ -511,6 +575,15 @@ public class MiniMax implements LanguageModel, ModelExecutor, AutoCloseable {
             m.kvCachePool().activateStep(requestId);
         }
         multimodalRequests.add(requestId);
+        if (supportsMultimodalPrefixReuse()) {
+            multimodalKeys.put(requestId, mm.cacheKey());
+        }
+        int mediaRows = 0;
+        for (int j = from; j < to; j++) {
+            if (ids[j] == imageId || ids[j] == videoId) {
+                mediaRows++;
+            }
+        }
 
         // 1. Encode all media on rank 0 (images first, then videos), 2. every rank prefills window by window
         // Encode media once on the vision tower's device (an in-group TP rank or an external GPU),
@@ -519,7 +592,10 @@ public class MiniMax implements LanguageModel, ModelExecutor, AutoCloseable {
         final int vRank = visionRank;
         final ScalarType vDtype = models[0].dtype();
         Tensor embeddings;
-        if (vRank >= 0 && vRank < models.length) {
+        if (mediaRows == 0) {
+            // a resumed prefill whose range holds no media position (the prefix cache covered them): nothing to encode
+            embeddings = null;
+        } else if (vRank >= 0 && vRank < models.length) {
             Tensor[] encoded = onRanks(r -> {
                 if (r != vRank) {
                     return null;
@@ -1655,14 +1731,23 @@ public class MiniMax implements LanguageModel, ModelExecutor, AutoCloseable {
 
     private void finishLocal(int requestId, int[] sequenceTokens) {
         boolean media = multimodalRequests.remove(requestId);
-        if (media || !snapshotDraft(requestId, sequenceTokens)) {
+        int[] key = multimodalKeys.remove(requestId);
+        int[] tokens = sequenceTokens;
+        boolean reusable = !media;
+        if (media && key != null && sequenceTokens != null && key.length <= sequenceTokens.length) {
+            // the cached sequence is the media-keyed prompt followed by the generated tokens
+            tokens = Arrays.copyOf(key, sequenceTokens.length);
+            System.arraycopy(sequenceTokens, key.length, tokens, key.length, sequenceTokens.length - key.length);
+            reusable = true;
+        }
+        if (!reusable || !snapshotDraft(requestId, tokens)) {
             releaseDraft(requestId);
         }
         for (MiniMaxModel m : models) {
-            if (media) {
-                m.kvCachePool().unbindRequest(requestId);   // placeholder ids must not become a reusable prefix
+            if (reusable) {
+                m.kvCachePool().finishRequest(requestId, tokens);
             } else {
-                m.kvCachePool().finishRequest(requestId, sequenceTokens);
+                m.kvCachePool().unbindRequest(requestId);   // placeholder ids must not become a reusable prefix
             }
         }
     }
@@ -1679,6 +1764,7 @@ public class MiniMax implements LanguageModel, ModelExecutor, AutoCloseable {
     private void evictLocal(int requestId) {
         releaseDraft(requestId);
         multimodalRequests.remove(requestId);
+        multimodalKeys.remove(requestId);
         for (MiniMaxModel m : models) {
             m.kvCachePool().unbindRequest(requestId);
         }

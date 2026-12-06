@@ -100,4 +100,16 @@ public class MessageDeserializerTest {
         assertEquals("call_1", message.toolCallId());
         assertEquals("72F", message.content());
     }
+
+    @Test
+    public void testGivenReasoningContentOnAssistantThenKept() throws Exception {
+        Message m = mapper.readValue("""
+                {"role":"assistant","content":"because","reasoning_content":"why"}
+                """, Message.class);
+        assertEquals("why", m.reasoning());
+        assertEquals("because", m.content());
+        assertNull(mapper.readValue("""
+                {"role":"user","content":"hi","reasoning_content":"x"}
+                """, Message.class).reasoning());
+    }
 }

@@ -138,6 +138,11 @@ public interface LanguageModel {
 }
 ```
 
+> **`logprobs`:** the flag is part of the Java interface, but the HTTP API does not support it for any model and rejects
+> `logprobs: true` with 400. This is deliberate: OpenAI offers
+> log-probabilities only on some non-reasoning models, Anthropic's API never has, and a reasoning model's hidden
+> thinking tokens would make per-token values misleading. Do not add it for new models.
+
 Passing a non-null `cancelRequested` supplier enables cooperative cancel: the
 implementation checks it between decode steps and throws
 `CancellationException` when it returns `true` (KV is still unbound in
@@ -317,13 +322,13 @@ the routed experts are split over the GPUs (TP8 + EP8) and multiplied as weight-
 | `GlmVisionTower`, `GlmVisionProcessor`, `GlmMultimodal` | Vision tower (fp32) and the prompt with its patch rows; each GPU keeps an LRU of encoded images |
 
 **Decode** (HTTP, 8x A100 80 GB, 32 slots, temperature 0.6, 256-token essays): plain decode 66 / 325 / 519 / 787 tok/s for 1 / 8 / 16 / 32 concurrent requests;
-MTP speculation (3 drafts, off by default: `-Dsmile.glm.speculative=true` loads the layer and `smile.chat.speculative=true` turns it on) 95 / 475 / 681 / 906 tok/s,
+MTP speculation (3 drafts, on by default; `smile.chat.speculative=false` or `SMILE_GLM_MTP=0` skips the layer) 95 / 475 / 681 / 906 tok/s,
 x1.15 to x1.46. A plain step takes 13.6 ms for one sequence and 25.6 ms for 32. The output distribution is unchanged: the target verifies the drafts in one
 CUDA-graph window and keeps the longest matching prefix.
 
 **Prefill and long context.** A 2048-token chunk at 32k context takes 321 ms (about 6.4k prompt tok/s); a 115k-token prompt 10.8 s through HTTP; needle-in-a-haystack
 12/12 up to 115k tokens; a 524k-token prompt completes. Fidelity against an fp32 Hugging Face run is 98-99.8 % on short prompts and 99.5-99.7 % on long ones.
-`serve/README.md` section 2.2 has the tables and switches (`SMILE_GLM_GRAPH`, `SMILE_GLM_MTP`, `GLM_ATTEND_TC`, `GLM_X3_GEMM`, `-Dsmile.glm.prefix.cache.mb`).
+The latent KV cache is bf16, and fp8 above 262144 tokens of context (`SMILE_GLM_KV_FP8` forces either; fp8 costs 17 % prefill and 6 % decode speed on the A100); an 862k-token prompt completes in 322 s. `serve/README.md` section 2.2 has the tables and switches (`SMILE_GLM_GRAPH`, `SMILE_GLM_MTP`, `SMILE_GLM_KV_FP8`, `GLM_ATTEND_TC`, `GLM_X3_GEMM`, `-Dsmile.glm.prefix.cache.mb`).
 
 ## MiniMax-M3.1-Flash (`smile.llm.model.minimax`)
 
@@ -523,7 +528,7 @@ to try).
 **Long context.** Global attention in the reference/prefill path runs over key blocks of `smile.inkling.attn.tile` (2048) with an online softmax (the sink
 is the initial state, the relative bias reaches 1024 back so only the last blocks gather it), so memory no longer grows with `T x S`. Global K/V caches can be
 stored as E4M3 (`-Dsmile.inkling.kv.fp8=true`; keys are L2-clipped and values RMS-normalized, so no scale is needed; next-token total variation 1e-4 against bf16
-on a 6000-token prompt). The decode attention kernel scores 32 keys per warp (lane per key) with 8 / 64 splits for local / global layers
+on a 6000-token prompt). The decode attention kernel scores 32 keys per warp (lane per key) with 8 / 128 splits for local / global layers (a global split holds at least 128 keys; shorter contexts leave splits empty). With an fp8 cache it converts four values per step with a byte permute and a few logic operations instead of the library's conversion, which the A100 (no fp8 hardware) emulates in about 20 instructions per value: the kernel at 1M keys went from 20.6 to 3.6 ms and Mini's decode at 188k tokens from 43 to 15 ms per token; the prefill tile kernel uses the same conversion and 16-byte shared-memory loads (24% faster standalone at 30k and 150k keys, same output; Mini's prefill of 45k / 112k / 188k tokens 12.8 / 22.4 / 55.5 s -> 12.1 / 21.1 / 52.5 s)
 (`smile.inkling.local.splits`, `smile.inkling.global.splits`; a short range falls back to a lane-per-dimension path). Prefix snapshots stop at 32768 tokens
 (`smile.inkling.prefix.max`) because a snapshot holds the whole history. For more cache than one GPU holds, the caches of the last N global applications can live
 on a second GPU (`-Dsmile.inkling.kv.spill.device=1 -Dsmile.inkling.kv.spill.apps=7`): the kernels read them over peer access.

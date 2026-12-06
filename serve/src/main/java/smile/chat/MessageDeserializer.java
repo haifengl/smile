@@ -56,6 +56,10 @@ public class MessageDeserializer extends JsonDeserializer<Message> {
         List<ToolCall> toolCalls = parseToolCalls(node.get("tool_calls"));
         String toolCallId = node.hasNonNull("tool_call_id") ? node.get("tool_call_id").asText() : null;
         String name = node.hasNonNull("name") ? node.get("name").asText() : null;
+        // reasoning of an assistant turn: OpenAI-compatible servers send reasoning_content (vLLM also reasoning)
+        String reasoning = node.hasNonNull("reasoning_content") && node.get("reasoning_content").isTextual()
+                ? node.get("reasoning_content").asText()
+                : node.hasNonNull("reasoning") && node.get("reasoning").isTextual() ? node.get("reasoning").asText() : null;
 
         JsonNode content = node.get("content");
         List<ContentPart> parts;
@@ -77,7 +81,7 @@ public class MessageDeserializer extends JsonDeserializer<Message> {
         } else {
             throw new IOException("message content must be a string or array");
         }
-        return new Message(role, parts, toolCalls, toolCallId, name);
+        return new Message(role, parts, toolCalls, toolCallId, name, role == Role.assistant ? reasoning : null);
     }
 
     private static List<ContentPart> parseParts(JsonNode content) throws IOException {
