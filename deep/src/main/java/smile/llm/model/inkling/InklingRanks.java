@@ -122,15 +122,18 @@ public final class InklingRanks implements AutoCloseable {
         List<Future<T>> futures = new ArrayList<>();
         for (int r = 0; r < workers.length; r++) {
             int rank = r;
-            futures.add(workers[r].submit(() -> task.apply(rank)));
+            futures.add(workers[r].submit(() -> guardOom(rank, task)));
         }
         List<T> out = new ArrayList<>();
         RuntimeException failure = null;
         for (Future<T> f : futures) {
             try {
-                out.add(f.get());
+                // once a rank has failed, the others may wait forever in a collective for it: do not wait for them
+                out.add(failure == null ? f.get() : f.get(30, java.util.concurrent.TimeUnit.SECONDS));
             } catch (ExecutionException e) {
                 failure = e.getCause() instanceof RuntimeException re ? re : new RuntimeException(e.getCause());
+            } catch (java.util.concurrent.TimeoutException e) {
+                // reported through the failure that stalled it
             } catch (InterruptedException e) {
                 Thread.currentThread().interrupt();
                 throw new RuntimeException(e);
@@ -140,6 +143,25 @@ public final class InklingRanks implements AutoCloseable {
             throw failure;
         }
         return out;
+    }
+
+    /**
+     * Runs a task on a rank. A CUDA out of memory leaves the blocks the failed pass had cached in the allocator, so every later
+     * request, even a short one, would fail too: the rank gives them back before the failure goes on.
+     */
+    private <T> T guardOom(int rank, IntFunction<T> task) {
+        try {
+            return task.apply(rank);
+        } catch (RuntimeException | Error e) {
+            if (InklingTp.isOutOfMemory(e)) {
+                try {
+                    models[rank].device.emptyCache();
+                } catch (RuntimeException ignored) {
+                    // the original failure is the one to report
+                }
+            }
+            throw e;
+        }
     }
 
     /** Runs {@code task} on one rank's thread. */

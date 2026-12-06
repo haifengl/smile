@@ -568,7 +568,7 @@ MXFP8 copies of the dense weights (about 1.9 GB more GPU memory with them), `SMI
 
 Long prompts: `smile.chat.max-seq-len` up to the model's 1,048,576. Global-layer KV costs 32 KB per token in bf16, so add `-Dsmile.inkling.kv.fp8=true`
 (16 KB per token, no measurable quality change) beyond ~120k tokens; one 40 GB GPU holds about 300k tokens with it. For more, spill the caches of the last global layers to a second
-GPU with `-Dsmile.inkling.kv.spill.device=1 -Dsmile.inkling.kv.spill.apps=7`. Decode slows with the context (14 ms per token at 35k, 33 ms at 131k, 53 ms at 250k, 214 ms at 980k with the spill); a 980k-token prompt prefills at 245 tok/s (67 min) and the needle test passes.
+GPU with `-Dsmile.inkling.kv.spill.device=1 -Dsmile.inkling.kv.spill.apps=7`. Decode slows with the context (14 ms per token at 35k, 33 ms at 131k, 53 ms at 250k, 214 ms at 980k with the spill, measured before the fp8 attention kernel below; on one A100-80GB with the fp8 cache Mini now needs 11 / 13 / 15 ms per token at 45k / 112k / 188k, it was 19 / 30 / 43 ms); a 980k-token prompt prefills at 245 tok/s (67 min) and the needle test passes.
 The implementation and the knobs are in [deep/LLM.md](../deep/LLM.md#inkling-2-mini-smilellmmodelinkling).
 
 #### Inkling-2-Small on 8 GPUs

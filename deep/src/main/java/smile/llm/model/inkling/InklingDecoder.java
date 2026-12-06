@@ -42,7 +42,7 @@ final class InklingDecoder {
     /** Timing experiments only ({@code -Dsmile.inkling.debug.skip=moe,attn,proj}): the results are wrong. */
     private static final String SKIP = System.getProperty("smile.inkling.debug.skip", "");
     private static final int LOCAL_SPLITS = Integer.getInteger("smile.inkling.local.splits", 8);
-    private static final int GLOBAL_SPLITS = Integer.getInteger("smile.inkling.global.splits", 64);
+    private static final int GLOBAL_SPLITS = Integer.getInteger("smile.inkling.global.splits", 128);
 
     private final InklingModel model;
     private final InklingModelArgs args;

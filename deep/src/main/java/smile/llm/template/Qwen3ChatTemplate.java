@@ -248,8 +248,9 @@ public final class Qwen3ChatTemplate implements ChatTemplate {
                 }
                 case user -> sb.append("<|im_start|>user\n").append(content).append("<|im_end|>\n");
                 case assistant -> {
-                    String reasoning = "";
-                    if (variant.splitThinkFromContent() && content.contains("</think>")) {
+                    String reasoning = message.reasoning() != null ? message.reasoning() : "";
+                    // an explicit reasoning_content is used as is and the content is not split, as in the template
+                    if (message.reasoning() == null && variant.splitThinkFromContent() && content.contains("</think>")) {
                         String[] segments = content.split("</think>", -1);
                         String head = PyJson.rstripNewlines(segments[0]);
                         String[] opened = head.split("<think>", -1);

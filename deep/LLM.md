@@ -528,7 +528,7 @@ to try).
 **Long context.** Global attention in the reference/prefill path runs over key blocks of `smile.inkling.attn.tile` (2048) with an online softmax (the sink
 is the initial state, the relative bias reaches 1024 back so only the last blocks gather it), so memory no longer grows with `T x S`. Global K/V caches can be
 stored as E4M3 (`-Dsmile.inkling.kv.fp8=true`; keys are L2-clipped and values RMS-normalized, so no scale is needed; next-token total variation 1e-4 against bf16
-on a 6000-token prompt). The decode attention kernel scores 32 keys per warp (lane per key) with 8 / 64 splits for local / global layers
+on a 6000-token prompt). The decode attention kernel scores 32 keys per warp (lane per key) with 8 / 128 splits for local / global layers (a global split holds at least 128 keys; shorter contexts leave splits empty). With an fp8 cache it converts four values per step with a byte permute and a few logic operations instead of the library's conversion, which the A100 (no fp8 hardware) emulates in about 20 instructions per value: the kernel at 1M keys went from 20.6 to 3.6 ms and Mini's decode at 188k tokens from 43 to 15 ms per token
 (`smile.inkling.local.splits`, `smile.inkling.global.splits`; a short range falls back to a lane-per-dimension path). Prefix snapshots stop at 32768 tokens
 (`smile.inkling.prefix.max`) because a snapshot holds the whole history. For more cache than one GPU holds, the caches of the last N global applications can live
 on a second GPU (`-Dsmile.inkling.kv.spill.device=1 -Dsmile.inkling.kv.spill.apps=7`): the kernels read them over peer access.

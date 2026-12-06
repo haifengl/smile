@@ -622,6 +622,31 @@ __device__ __forceinline__ void load4v(const bf16* base, int64_t elem, bool fp8,
 }
 
 /**
+ * Four e4m3 values of a packed word as floats scaled by 2^-8 (the caller multiplies the scale back in). The A100 has no
+ * hardware fp8 conversion, so the library's conversion is emulated in software (about 20 instructions per value); this is
+ * a byte permute and a few logic operations per pair: the sign and the 7 magnitude bits of the byte go to the fp16
+ * positions (sign 15, exponent 14..10 with the top bit 0, mantissa 9..7), which reads as the e4m3 value times 2^-8 for
+ * normal and subnormal numbers alike. Exact (the cache holds finite values only).
+ */
+__device__ __forceinline__ void fp8x4_scaled(uint32_t u, float* f) {
+    const uint32_t w0 = __byte_perm(u, 0u, 0x1404), w1 = __byte_perm(u, 0u, 0x3424);
+    const uint32_t h0 = (w0 & 0x80008000u) | ((w0 & 0x7F007F00u) >> 1);
+    const uint32_t h1 = (w1 & 0x80008000u) | ((w1 & 0x7F007F00u) >> 1);
+    const float2 a = __half22float2(*reinterpret_cast<const __half2*>(&h0));
+    const float2 b = __half22float2(*reinterpret_cast<const __half2*>(&h1));
+    f[0] = a.x; f[1] = a.y; f[2] = b.x; f[3] = b.y;
+}
+
+/** Like {@link load4v}; fp8 values come scaled by 2^-8 (see {@link fp8x4_scaled}). */
+__device__ __forceinline__ void load4vs(const bf16* base, int64_t elem, bool fp8, float* f) {
+    if (fp8) {
+        fp8x4_scaled(*reinterpret_cast<const uint32_t*>(reinterpret_cast<const uint8_t*>(base) + elem), f);
+    } else {
+        load4(base + elem, f);
+    }
+}
+
+/**
  * Decode attention of one KV head (3 query heads) over a range of keys, with the relative bias, in an online softmax.
  * Grid (nb, 8, nsplit), block 128 (4 warps; a lane owns 4 of the 128 head dims). With nsplit 1 the sink, the output gate
  * and the bf16 output are written directly; otherwise partial results go to the merge kernel.
@@ -637,7 +662,9 @@ __global__ void attn_kernel(AttnArgs a) {
     const int cap = (int) e[6];
     const int lo = a.window ? max(0, pos - a.window + 1) : a.lowkey;
     const int n = pos + 1 - lo;
-    const int chunk = (n + a.nsplit - 1) / a.nsplit;
+    // global layers: a split holds at least 128 keys (shorter chunks take the slower few-key path below), so the splits the
+    // context is too short for stay empty and merge as nothing; the decode graph keeps one launch shape for every length
+    const int chunk = max((n + a.nsplit - 1) / a.nsplit, a.window || a.nsplit == 1 ? 1 : 128);
     const int j0 = lo + z * chunk, j1 = min(pos + 1, j0 + chunk);
     const bool fp8 = e[7] != 0;
     float m[Q], l[Q], acc[Q][4] = {};
@@ -734,32 +761,40 @@ __global__ void attn_kernel(AttnArgs a) {
                 float d[Q];
 #pragma unroll
                 for (int i = 0; i < Q; i++) d[i] = 0.f;
-                uint4 raw[16];                      // all loads first: 16 requests in flight per lane
+                if (fp8) {
+                    // the 128-byte row as 8 loads of 16 bytes, all in flight, then 4 values at a time
+                    uint4 raw[8];
     #pragma unroll
-                for (int c = 0; c < 16; c++) {
-                    if (fp8) {
-                        const uint2 u = *reinterpret_cast<const uint2*>(reinterpret_cast<const uint8_t*>(kc) + row + c * 8);
-                        raw[c] = make_uint4(u.x, u.y, 0u, 0u);
-                    } else {
-                        raw[c] = *reinterpret_cast<const uint4*>(kc + row + c * 8);
+                    for (int c = 0; c < 8; c++) raw[c] = *reinterpret_cast<const uint4*>(reinterpret_cast<const uint8_t*>(kc) + row + c * 16);
+    #pragma unroll
+                    for (int c = 0; c < 8; c++) {
+                        const uint32_t wd[4] = {raw[c].x, raw[c].y, raw[c].z, raw[c].w};
+    #pragma unroll
+                        for (int w = 0; w < 4; w++) {
+                            float f[4];
+                            fp8x4_scaled(wd[w], f);
+    #pragma unroll
+                            for (int hh = 0; hh < Q; hh++) {
+                                const float4 qa = q_s[hh][c * 4 + w];
+                                d[hh] += qa.x * f[0] + qa.y * f[1] + qa.z * f[2] + qa.w * f[3];
+                            }
+                        }
                     }
-                }
+                } else {
+                    uint4 raw[16];
     #pragma unroll
-                for (int c = 0; c < 16; c++) {
-                    float f[8];
-                    if (fp8) {
-                        const uint8_t* by = reinterpret_cast<const uint8_t*>(&raw[c]);
+                    for (int c = 0; c < 16; c++) raw[c] = *reinterpret_cast<const uint4*>(kc + row + c * 8);
     #pragma unroll
-                        for (int i = 0; i < 8; i++) f[i] = fp8_to_float(by[i]);
-                    } else {
+                    for (int c = 0; c < 16; c++) {
+                        float f[8];
                         const __nv_bfloat162* bb = reinterpret_cast<const __nv_bfloat162*>(&raw[c]);
     #pragma unroll
                         for (int i = 0; i < 4; i++) { f[2 * i] = __low2float(bb[i]); f[2 * i + 1] = __high2float(bb[i]); }
-                    }
     #pragma unroll
-                    for (int hh = 0; hh < Q; hh++) {
-                        const float4 qa = q_s[hh][2 * c], qb = q_s[hh][2 * c + 1];
-                        d[hh] += qa.x * f[0] + qa.y * f[1] + qa.z * f[2] + qa.w * f[3] + qb.x * f[4] + qb.y * f[5] + qb.z * f[6] + qb.w * f[7];
+                        for (int hh = 0; hh < Q; hh++) {
+                            const float4 qa = q_s[hh][2 * c], qb = q_s[hh][2 * c + 1];
+                            d[hh] += qa.x * f[0] + qa.y * f[1] + qa.z * f[2] + qa.w * f[3] + qb.x * f[4] + qb.y * f[5] + qb.z * f[6] + qb.w * f[7];
+                        }
                     }
                 }
                 const int dist = pos - j;
@@ -783,7 +818,7 @@ __global__ void attn_kernel(AttnArgs a) {
     #pragma unroll
                         for (int i = 0; i < 16; i++) bias += rel_s[hh][i] * pw[i];
                     }
-                    s[hh] = d[hh] * 0.08838834764831845f + bias;
+                    s[hh] = d[hh] * (fp8 ? 22.627416997969522f : 0.08838834764831845f) + bias;   // fp8: 128^-0.5 * 2^8, see fp8x4_scaled
                 }
             }
             float p[Q];
@@ -807,13 +842,13 @@ __global__ void attn_kernel(AttnArgs a) {
                 for (int u = 0; u < 8; u++) {
                     const int jk = min(tb + kb + u, last);
                     const int slot = a.window ? jk % cap : jk;
-                    load4v(vc, ((int64_t) g * cap + slot) * 128 + lane * 4, fp8, vf[u]);
+                    load4vs(vc, ((int64_t) g * cap + slot) * 128 + lane * 4, fp8, vf[u]);
                 }
     #pragma unroll
                 for (int u = 0; u < 8; u++) {
     #pragma unroll
                     for (int hh = 0; hh < Q; hh++) {
-                        const float pk = __shfl_sync(0xffffffffu, p[hh], kb + u);
+                        const float pk = __shfl_sync(0xffffffffu, p[hh], kb + u) * (fp8 ? 256.f : 1.f);   // fp8 values are scaled by 2^-8
     #pragma unroll
                         for (int i = 0; i < 4; i++) acc[hh][i] += pk * vf[u][i];
                     }

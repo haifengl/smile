@@ -335,17 +335,34 @@ public final class DeepSeek implements LanguageModel, ModelExecutor, AutoCloseab
         RuntimeException failure = null;
         for (Future<?> f : futures) {
             try {
-                f.get();
+                // once a rank has failed, the others may wait forever in a collective for it: do not wait for them
+                if (failure == null) {
+                    f.get();
+                } else {
+                    f.get(30, java.util.concurrent.TimeUnit.SECONDS);
+                }
             } catch (ExecutionException e) {
                 failure = failure != null ? failure : new RuntimeException(e.getCause());
+            } catch (java.util.concurrent.TimeoutException e) {
+                // reported through the failure that stalled it
             } catch (InterruptedException e) {
                 Thread.currentThread().interrupt();
                 throw new RuntimeException(e);
             }
         }
         if (failure != null) {
-            throw failure;
+            throw outOfMemoryFailure(failure);
         }
+    }
+
+    /** An out of memory in any forward pass (prefill, decode, verify) fails only its request (HTTP 503). */
+    static RuntimeException outOfMemoryFailure(RuntimeException e) {
+        if (!isOutOfMemory(e) || e instanceof smile.llm.GpuMemoryException) {
+            return e;
+        }
+        return new smile.llm.GpuMemoryException("the GPU memory left after loading the model and the caches is not enough for this "
+                + "forward pass; the GPU caches were released and other requests are not affected. Fewer concurrent requests, a "
+                + "shorter prompt or a lower smile.chat.max-batch-size may work", e);
     }
 
     /** Runs {@code task(rank)} on every rank thread; returns rank 0's result, the others are discarded. */

@@ -464,7 +464,8 @@ public final class InferenceEngine implements AutoCloseable {
                     if (!next.handle.future().isDone()) {
                         next.handle.future().completeExceptionally(cancel);
                     }
-                } catch (Throwable t) {
+                } catch (Throwable t0) {
+                    Throwable t = asOutOfMemory(t0);
                     if (!next.handle.future().isDone()) {
                         next.handle.future().completeExceptionally(t);
                     }
@@ -1328,7 +1329,27 @@ public final class InferenceEngine implements AutoCloseable {
         inFlight.decrementAndGet();
     }
 
-    private void failActive(Active a, Throwable t) {
+    /**
+     * A CUDA out of memory in any model fails only the request that hit it, with a message that says what to change
+     * (HTTP 503); other failures are kept as they are.
+     */
+    static Throwable asOutOfMemory(Throwable t) {
+        if (t instanceof smile.llm.GpuMemoryException) {
+            return t;
+        }
+        for (Throwable c = t; c != null; c = c.getCause()) {
+            String m = c.getMessage();
+            if (m != null && m.toLowerCase(java.util.Locale.ROOT).contains("out of memory")) {
+                return new smile.llm.GpuMemoryException("the GPU memory left after loading the model and the KV cache is not "
+                        + "enough for this request; other requests are not affected. Fewer concurrent requests, a shorter prompt "
+                        + "or a lower smile.chat.max-batch-size may work", t);
+            }
+        }
+        return t;
+    }
+
+    private void failActive(Active a, Throwable t0) {
+        Throwable t = asOutOfMemory(t0);
         safeEvict(a);
         a.phase = Phase.DONE;
         a.kvRequestId = -1;

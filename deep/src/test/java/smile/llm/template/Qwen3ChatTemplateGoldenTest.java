@@ -164,4 +164,13 @@ public class Qwen3ChatTemplateGoldenTest {
         }
         assertEquals(3 * goldens.size(), checked);
     }
+
+    @Test
+    public void testGivenReasoningFieldThenItReplacesTheThinkBlock() throws Exception {
+        Qwen3ChatTemplate template = new Qwen3ChatTemplate(
+                Qwen3ChatTemplate.Variant.detect(resource("Qwen3.8-27B.jinja")), false);
+        Message a = new Message(Role.assistant, List.of(new TextPart("because")), null, null, null, "  why \n");
+        String text = template.encode(List.of(Message.user("q"), a, Message.user("q2")), ChatOptions.NONE);
+        assertTrue(text.contains("<|im_start|>assistant\n<think>\nwhy\n</think>\n\nbecause<|im_end|>"), text);
+    }
 }
