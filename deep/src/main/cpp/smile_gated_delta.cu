@@ -221,10 +221,33 @@ __global__ void __launch_bounds__(128) gated_delta_recurrent_fast_kernel(
         st[r] = state_bh[static_cast<int64_t>(warp * kFastRows + r) * V + col];
     }
 
+    // The loads of token t + 1 are issued before the math of token t (the chain per token is latency-bound: the loads of
+    // the next token overlap the two block-wide reductions of this one).
+    float kr_n = 0.f, qr_n = 0.f, vv_n = 0.f, g_n = 0.f, beta_n = 0.f;
+    if (S > 0) {
+        kr_n = k[bh * S * kFastK + tid];
+        qr_n = q[bh * S * kFastK + tid];
+        vv_n = v[bh * S * V + col];
+        if (a_raw == nullptr) {
+            g_n = g[bh * S];
+            beta_n = beta[bh * S];
+        }
+    }
     for (int64_t t = 0; t < S; ++t) {
         const int p = static_cast<int>(t & 1);
         const int64_t qk_off = (bh * S + t) * kFastK;
         const int64_t v_off = (bh * S + t) * V;
+        const float kr = kr_n, qr = qr_n, vv = vv_n;
+        const float g_cur = g_n, beta_cur = beta_n;
+        if (t + 1 < S) {
+            kr_n = k[qk_off + kFastK + tid];
+            qr_n = q[qk_off + kFastK + tid];
+            vv_n = v[v_off + V + col];
+            if (a_raw == nullptr) {
+                g_n = g[bh * S + t + 1];
+                beta_n = beta[bh * S + t + 1];
+            }
+        }
         float g_t, beta_t;
         if (a_raw != nullptr) {
             // Decode (S == 1) with the gates folded in: g = -exp(A_log) * softplus(a + dt_bias), beta = sigmoid(b).
@@ -235,12 +258,10 @@ __global__ void __launch_bounds__(128) gated_delta_recurrent_fast_kernel(
             g_t = expf(-expf(a_log[hh]) * sp);
             beta_t = 1.f / (1.f + expf(-__bfloat162float(b_raw[ab_idx])));
         } else {
-            g_t = expf(g[bh * S + t]);
-            beta_t = beta[bh * S + t];
+            g_t = expf(g_cur);
+            beta_t = beta_cur;
         }
 
-        const float kr = k[qk_off + tid];
-        const float qr = q[qk_off + tid];
         s_k[p][tid] = kr;
         s_q[p][tid] = qr;
         float qq = qr * qr, kk = kr * kr, qk = qr * kr;
@@ -255,7 +276,6 @@ __global__ void __launch_bounds__(128) gated_delta_recurrent_fast_kernel(
             s_norm[p][warp][1] = kk;
             s_norm[p][warp][2] = qk;
         }
-        const float vv = v[v_off + col];
         __syncthreads();
 
         qq = s_norm[p][0][0] + s_norm[p][1][0] + s_norm[p][2][0] + s_norm[p][3][0];
