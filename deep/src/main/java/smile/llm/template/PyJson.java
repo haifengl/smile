@@ -54,6 +54,24 @@ final class PyJson {
         return s.substring(start, end);
     }
 
+    /** Python's {@code str.lstrip()}: removes leading Unicode whitespace. */
+    static String lstrip(String s) {
+        int start = 0;
+        while (start < s.length() && isPySpace(s.charAt(start))) {
+            start++;
+        }
+        return s.substring(start);
+    }
+
+    /** Python's {@code str.rstrip()}: removes trailing Unicode whitespace. */
+    static String rstrip(String s) {
+        int end = s.length();
+        while (end > 0 && isPySpace(s.charAt(end - 1))) {
+            end--;
+        }
+        return s.substring(0, end);
+    }
+
     /** Python's {@code s.lstrip('\n')}. */
     static String lstripNewlines(String s) {
         int start = 0;
