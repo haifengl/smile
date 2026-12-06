@@ -130,6 +130,9 @@ public class QwenVlProcessor {
             if (root.has("size") && root.get("size").has("longest_edge")) {
                 maxPixels = root.get("size").get("longest_edge").asInt();
             }
+            if (root.has("size") && root.get("size").has("shortest_edge")) {
+                minPixels = root.get("size").get("shortest_edge").asInt();
+            }
             if (root.has("image_mean") && root.get("image_mean").isArray()) {
                 mean = new double[]{
                         root.get("image_mean").get(0).asDouble(),
@@ -312,6 +315,31 @@ public class QwenVlProcessor {
             }
         }
         return types;
+    }
+
+    /**
+     * The patches of one image for a model whose chat format is rendered elsewhere.
+     *
+     * @param pixelValues the flattened patches {@code [n, patchDim]} (float32, on the CPU).
+     * @param gridThw     the grid {@code [t, h, w]} in patches.
+     */
+    public record ImagePatches(Tensor pixelValues, int[] gridThw) { }
+
+    /**
+     * Loads and patchifies an image ({@code data:} URL, file or http URL).
+     *
+     * @param url the image.
+     * @return the patches.
+     * @throws IOException if the image cannot be read.
+     */
+    public ImagePatches image(String url) throws IOException {
+        PatchPack pack = packImage(loadImage(url), maxPixels);
+        int patchDim = visionArgs.patchDim();
+        float[] flat = new float[pack.patches.size() * patchDim];
+        for (int i = 0; i < pack.patches.size(); i++) {
+            System.arraycopy(pack.patches.get(i), 0, flat, i * patchDim, patchDim);
+        }
+        return new ImagePatches(Tensor.of(flat, pack.patches.size(), patchDim), pack.gridThw);
     }
 
     private PatchPack packImage(BufferedImage src, int maxPix) {

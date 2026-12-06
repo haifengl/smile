@@ -1028,10 +1028,25 @@ public class ChatService implements OpenAiModelContributor {
                             mm, maxGenLen, temperature(request), topP(request),
                             request.logprobs, request.seed, listener, chatOptions,
                             speculative, speculativeTokens);
+                } else if (model instanceof smile.llm.model.qwen4.Qwen4 q4 && q4.isMultimodal()) {
+                    smile.llm.model.qwen4.Qwen4Multimodal mm;
+                    try {
+                        mm = q4.processMultimodal(messages, chatOptions);
+                    } catch (IllegalArgumentException e) {
+                        throw new jakarta.ws.rs.BadRequestException(e.getMessage(), e);
+                    } catch (java.io.IOException e) {
+                        throw new jakarta.ws.rs.BadRequestException("cannot read media: " + e.getMessage(), e);
+                    }
+                    int maxGenLen = request.resolveMaxTokens(model.maxSeqLen(), mm.inputIds().length);
+                    promptLen = mm.inputIds().length;
+                    genReq = smile.llm.engine.GenerationRequest.ofMultimodal(
+                            mm, maxGenLen, temperature(request), topP(request),
+                            request.logprobs, request.seed, listener, chatOptions,
+                            speculative, speculativeTokens);
                 } else if (!(model instanceof Qwen qwen) || !qwen.isMultimodal()) {
                     // A client error (HTTP 400), not a server failure: this model is text-only.
                     throw new jakarta.ws.rs.BadRequestException(
-                            "Multimodal content requires a vision checkpoint (Qwen3.8, MiniMax-M3, GLM-5.3 or Inkling-2 with its "
+                            "Multimodal content requires a vision checkpoint (Qwen3.8, Qwen4, MiniMax-M3, GLM-5.3 or Inkling-2 with its "
                                     + "vision weights) or a GenAI multimodal model; model '" + modelId
                                     + "' is text-only");
                 } else {

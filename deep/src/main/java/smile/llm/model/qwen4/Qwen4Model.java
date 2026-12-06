@@ -42,6 +42,7 @@ public final class Qwen4Model implements AutoCloseable {
     private final Qwen4Attention[] attention;
     private final Qwen4Moe[] moe;
     private final Qwen4Ple ple;
+    private final Qwen4Vision vision;
     /** Receives named intermediate activations (tests); may be {@code null}. */
     public volatile BiConsumer<String, Tensor> tap;
 
@@ -51,6 +52,8 @@ public final class Qwen4Model implements AutoCloseable {
         private final Qwen4Ple.State ple;
         private int position;
         private int capacity;
+        private float[][] rope;
+        private int ropeDelta;
         private Decode decode;
         private int decodeSteps;
 
@@ -91,6 +94,7 @@ public final class Qwen4Model implements AutoCloseable {
         final Tensor ids;
         final Tensor posF;
         final Tensor posL;
+        final Tensor ropeF;
         final Tensor rows;
         Tensor logits;
         java.lang.foreign.MemorySegment graph;
@@ -99,6 +103,7 @@ public final class Qwen4Model implements AutoCloseable {
             this.ids = keep(Tensor.zeros(new Tensor.Options().dtype(ScalarType.Int64).device(device()), 1));
             this.posF = keep(Tensor.zeros(new Tensor.Options().dtype(ScalarType.Float).device(device()), 1));
             this.posL = keep(Tensor.zeros(new Tensor.Options().dtype(ScalarType.Int64).device(device()), 1));
+            this.ropeF = keep(Tensor.zeros(new Tensor.Options().dtype(ScalarType.Float).device(device()), 1));
             this.rows = keep(Tensor.zeros(new Tensor.Options().dtype(ScalarType.UInt8).device(device()), pleRows, rowWidth));
         }
 
@@ -110,6 +115,7 @@ public final class Qwen4Model implements AutoCloseable {
             ids.close();
             posF.close();
             posL.close();
+            ropeF.close();
             rows.close();
             if (logits != null) {
                 logits.close();
@@ -117,7 +123,7 @@ public final class Qwen4Model implements AutoCloseable {
         }
     }
 
-    private Qwen4Model(Qwen4ModelArgs args, DeepSeekCheckpoint ck) {
+    private Qwen4Model(Qwen4ModelArgs args, DeepSeekCheckpoint ck, String dir) {
         this.args = args;
         this.ck = ck;
         int n = args.numLayers();
@@ -141,6 +147,19 @@ public final class Qwen4Model implements AutoCloseable {
         }
         this.mixer = new Qwen4Hc(ck, "model.language_model.hyper_connection_mixer.", args, false);
         this.ple = args.pleLayer() < n ? new Qwen4Ple(ck, args) : null;
+        Qwen4Vision v = null;
+        if (!"0".equals(System.getenv("SMILE_QWEN4_VISION")) && dir != null) {
+            try {
+                v = Qwen4Vision.load(dir, ck, null);
+            } catch (IOException e) {
+                throw new java.io.UncheckedIOException(e);
+            }
+        }
+        this.vision = v;
+    }
+
+    Qwen4Vision vision() {
+        return vision;
     }
 
     /**
@@ -158,7 +177,7 @@ public final class Qwen4Model implements AutoCloseable {
         if (layers > 0 && layers < args.numLayers()) {
             args = args.slice(layers);
         }
-        return new Qwen4Model(args, new DeepSeekCheckpoint(Path.of(checkpointDir)));
+        return new Qwen4Model(args, new DeepSeekCheckpoint(Path.of(checkpointDir)), checkpointDir);
     }
 
     /**
@@ -371,7 +390,36 @@ public final class Qwen4Model implements AutoCloseable {
      * @return the logits, float32.
      */
     public Tensor forward(Session s, int[] ids, boolean all) {
-        if (!all && ids.length == 1 && s.position > 0 && tap == null && DECODE_FIXED) {
+        return forward(s, ids, all, null, null);
+    }
+
+    /**
+     * Gives a request the rotary positions of its prompt (a prompt with images).
+     *
+     * @param s     the request.
+     * @param rope  {@code [3][length]} positions (time, height, width) of the prompt tokens.
+     * @param delta the offset of the positions of the tokens after the prompt.
+     */
+    public void setRope(Session s, float[][] rope, int delta) {
+        s.rope = rope;
+        s.ropeDelta = delta;
+    }
+
+    /**
+     * Runs a chunk of a prompt with images: the embeddings of the placeholder rows are replaced by the vision features.
+     *
+     * @param s       the request.
+     * @param ids     the tokens of the chunk.
+     * @param rows    the rows of the chunk that are image placeholders.
+     * @param feature the vision features of those rows {@code [rows.length, dim]} (bfloat16), or {@code null}.
+     * @return the logits of the last token.
+     */
+    public Tensor forward(Session s, int[] ids, int[] rows, Tensor feature) {
+        return forward(s, ids, false, rows, feature);
+    }
+
+    private Tensor forward(Session s, int[] ids, boolean all, int[] padRows, Tensor features) {
+        if (padRows == null && !all && ids.length == 1 && s.position > 0 && tap == null && DECODE_FIXED) {
             return decode(s, ids[0]);
         }
         ensureCapacity(s, s.position + ids.length);
@@ -383,6 +431,13 @@ public final class Qwen4Model implements AutoCloseable {
         Tensor.push(scope);
         try {
             Tensor emb = o("aten::embedding", embed, Tensor.of(idl).to(device()));
+            if (padRows != null && padRows.length > 0) {
+                long[] rl = new long[padRows.length];
+                for (int i = 0; i < rl.length; i++) {
+                    rl[i] = padRows[i];
+                }
+                emb = o("aten::index_copy", emb, 0L, Tensor.of(rl).to(device()), features);
+            }
             tap("embed", emb);
             Tensor x = cat(1, emb, emb, emb, emb);
             for (int l = 0; l < args.numLayers(); l++) {
@@ -398,7 +453,7 @@ public final class Qwen4Model implements AutoCloseable {
                     tap("attnin" + l, m.block());
                     prof("hc", m.block());
                     Tensor a = args.fullAttention()[l]
-                            ? attention[l].forward(m.block(), (Qwen4Attention.State) s.layers[l], s.position)
+                            ? attention[l].forward(m.block(), (Qwen4Attention.State) s.layers[l], s.position, s.rope)
                             : gdn[l].forward(m.block(), (Qwen4Gdn.State) s.layers[l]);
                     tap("attn" + l, a);
                     prof(args.fullAttention()[l] ? "attention" : "gdn", a);
@@ -461,6 +516,7 @@ public final class Qwen4Model implements AutoCloseable {
         set(d.ids, Tensor.of(new long[]{token}).to(device()));
         set(d.posF, Tensor.of(new float[]{pos}).to(device()));
         set(d.posL, Tensor.of(new long[]{pos}).to(device()));
+        set(d.ropeF, Tensor.of(new float[]{pos + s.ropeDelta}).to(device()));
         Tensor result;
         if (graphs && s.decodeSteps >= 1) {
             if (d.graph == null) {
@@ -509,7 +565,7 @@ public final class Qwen4Model implements AutoCloseable {
             }
             Qwen4Hc.Mixed m = attnHc[l].mix(x);
             Tensor a = args.fullAttention()[l]
-                    ? attention[l].decode(m.block(), (Qwen4Attention.State) s.layers[l], d.posF, d.posL)
+                    ? attention[l].decode(m.block(), (Qwen4Attention.State) s.layers[l], d.posF, d.posL, d.ropeF)
                     : gdn[l].forward(m.block(), (Qwen4Gdn.State) s.layers[l]);
             x = attnHc[l].combine(x, a, m.normed());
             Qwen4Hc.Mixed m2 = mlpHc[l].mix(x);

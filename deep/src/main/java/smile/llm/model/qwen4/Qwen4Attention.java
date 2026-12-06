@@ -118,6 +118,33 @@ final class Qwen4Attention {
         st.scratchSlot = null;
     }
 
+    /** Frequency {@code i} reads the {@code i % 3}-th position axis (time, height, width: the interleaved layout, sections 11 / 11 / 10). */
+    private Tensor axisIndex;
+
+    /** {@code [n, half]} cos and sin (float32) of three position axes {@code [3, n]}. */
+    private Tensor[] cosSin3(Tensor pos3) {
+        int half = args.ropeDim() / 2;
+        if (axisIndex == null) {
+            long[] a = new long[half];
+            for (int i = 0; i < half; i++) {
+                a[i] = i % 3;
+            }
+            axisIndex = keep(Tensor.of(a).to(device()));
+            cosSin(rangeF(0, 1));       // creates invFreq
+        }
+        Tensor per = o("aten::transpose.int", o("aten::index_select", pos3, 0L, axisIndex), 0L, 1L);   // [n, half]
+        Tensor ang = mul(per, unsqueeze(invFreq, 0));
+        return new Tensor[]{o("aten::cos", ang), o("aten::sin", ang)};
+    }
+
+    private static Tensor positions3(float[][] rope, long start, long n) {
+        float[] flat = new float[(int) (3 * n)];
+        for (int a = 0; a < 3; a++) {
+            System.arraycopy(rope[a], (int) start, flat, (int) (a * n), (int) n);
+        }
+        return Tensor.of(flat, 3, n).to(device());
+    }
+
     /** {@code [n, half]} cos and sin (float32) of the positions. */
     private Tensor[] cosSin(Tensor positions) {
         int half = args.ropeDim() / 2;
@@ -161,6 +188,20 @@ final class Qwen4Attention {
      * @return {@code [T, dim]} bfloat16.
      */
     Tensor forward(Tensor x, State st, int p0) {
+        return forward(x, st, p0, null);
+    }
+
+    /**
+     * The layer on a chunk of tokens.
+     *
+     * @param x    the block input {@code [T, dim]} (bfloat16).
+     * @param st   the request's caches (updated).
+     * @param p0   the index of the first token.
+     * @param rope the rotary positions {@code [3][length of the prompt]} (time, height, width) of a request with images, or
+     *             {@code null} when every axis is the index.
+     * @return {@code [T, dim]} bfloat16.
+     */
+    Tensor forward(Tensor x, State st, int p0, float[][] rope) {
         long t = x.size(0);
         int nh = args.numHeads();
         int nkv = args.numKvHeads();
@@ -170,7 +211,7 @@ final class Qwen4Attention {
         int idim = args.indexHeadDim();
         double eps = args.normEps();
         Tensor positions = rangeF(p0, t);
-        Tensor[] cs = cosSin(positions);
+        Tensor[] cs = rope == null ? cosSin(positions) : cosSin3(positions3(rope, p0, t));
 
         Tensor qg = reshape(linear(x, qProj), t, nh, 2L * hd);
         Tensor q = rope(gemmaRms(contiguous(narrow(qg, 2, 0, hd)), qNorm, eps, hd), cs);               // [T, nh, hd]
@@ -193,8 +234,19 @@ final class Qwen4Attention {
             Tensor pooled = o("aten::mean.dim", f32(groups), new long[]{1}, false);                   // [ng, idim] float32
             Tensor pooledB = pooled.to(ScalarType.BFloat16);
             Tensor normed = gemmaRms(pooledB, indexKNorm, eps, idim);
-            Tensor gpos = o("aten::mul.Scalar", rangeF(g0, g1 - g0), (double) ratio);
-            Tensor[] gcs = cosSin(gpos);
+            Tensor[] gcs;
+            if (rope == null) {
+                gcs = cosSin(o("aten::mul.Scalar", rangeF(g0, g1 - g0), (double) ratio));
+            } else {
+                // the pooled key sits at the rotary position of the first token of its group
+                float[] flat = new float[3 * ng];
+                for (int a = 0; a < 3; a++) {
+                    for (int i = 0; i < ng; i++) {
+                        flat[a * ng + i] = rope[a][(g0 + i) * ratio];
+                    }
+                }
+                gcs = cosSin3(Tensor.of(flat, 3, ng).to(device()));
+            }
             put(st.compressed, g0, reshape(rope(unsqueeze(normed, 1), gcs), (long) ng, idim));
         }
 
@@ -289,9 +341,10 @@ final class Qwen4Attention {
      * @param st    the request's caches.
      * @param posF  the position of the token, float32 {@code [1]} on the device.
      * @param posL  the position, int64 {@code [1]}.
+     * @param ropeF the rotary position (the position plus the offset of a request with images), float32 {@code [1]}.
      * @return {@code [1, dim]} bfloat16.
      */
-    Tensor decode(Tensor x, State st, Tensor posF, Tensor posL) {
+    Tensor decode(Tensor x, State st, Tensor posF, Tensor posL, Tensor ropeF) {
         ensureConstants(st);
         int nh = args.numHeads();
         int nkv = args.numKvHeads();
@@ -302,7 +355,7 @@ final class Qwen4Attention {
         double eps = args.normEps();
         int blocks = st.capBlocks;
         int topBlocks = Math.min(args.indexBudget() / ratio, blocks);
-        Tensor[] cs = cosSin(posF);
+        Tensor[] cs = cosSin(ropeF);
 
         Tensor qg = reshape(linear(x, qProj), 1, nh, 2L * hd);
         Tensor q = rope(gemmaRms(contiguous(narrow(qg, 2, 0, hd)), qNorm, eps, hd), cs);               // [1, nh, hd]
@@ -320,7 +373,7 @@ final class Qwen4Attention {
         Tensor groupRows = o("aten::index_select", st.raw, 0L, lastIdx);                               // [ratio, idim]
         Tensor pooled = o("aten::mean.dim", f32(groupRows), new long[]{0}, true).to(ScalarType.BFloat16);   // [1, idim]
         Tensor pnorm = gemmaRms(pooled, indexKNorm, eps, idim);
-        Tensor gpos = o("aten::clamp", o("aten::sub.Scalar", posF, (double) (ratio - 1)), 0.0, null);
+        Tensor gpos = o("aten::clamp", o("aten::sub.Scalar", ropeF, (double) (ratio - 1)), 0.0, null);
         Tensor roped = reshape(rope(unsqueeze(pnorm, 1), cosSin(gpos)), 1, idim);
         Tensor nbF = o("aten::floor", o("aten::div.Scalar", o("aten::add.Scalar", posF, 1.0), (double) ratio));
         Tensor nbL = nbF.to(ScalarType.Int64);                                                          // visible blocks [1]

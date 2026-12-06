@@ -56,6 +56,8 @@ public final class Qwen4 implements LanguageModel, ModelExecutor {
     private final Qwen4PrefixCache prefixCache;
     private final int prefixMinTokens = Integer.getInteger("smile.qwen4.prefix.min.tokens", 512);
     private final Map<Integer, Qwen4PrefixCache.Entry> prefixMatches = new ConcurrentHashMap<>();
+    /** The vision features of a request with images, until it ends. */
+    private final Map<Integer, Tensor> features = new ConcurrentHashMap<>();
 
     private Qwen4(String name, Qwen4Model model, Qwen4Tokenizer tokenizer, int maxSeqLen) {
         this.name = name;
@@ -331,6 +333,125 @@ public final class Qwen4 implements LanguageModel, ModelExecutor {
         }
     }
 
+    /**
+     * Whether the checkpoint has a vision tower.
+     *
+     * @return {@code true} when images can be answered.
+     */
+    public boolean isMultimodal() {
+        return model.vision() != null;
+    }
+
+    /**
+     * Prepares a prompt with images: the chat encoding, the placeholder runs, the rotary positions of the three axes and the
+     * preprocessed images.
+     *
+     * @param dialog  the messages.
+     * @param options chat options.
+     * @return the prompt.
+     * @throws IOException if an image cannot be read.
+     */
+    public Qwen4Multimodal processMultimodal(Message[] dialog, ChatOptions options) throws IOException {
+        Qwen4Vision vision = model.vision();
+        if (vision == null) {
+            throw new IllegalArgumentException("this Qwen4 checkpoint has no vision weights");
+        }
+        List<Qwen4Vision.Image> images = new ArrayList<>();
+        for (Message m : dialog) {
+            for (var part : m.parts()) {
+                if (part instanceof smile.llm.ImageUrlPart image) {
+                    images.add(vision.preprocess(image.url()));
+                } else if (part instanceof smile.llm.VideoUrlPart) {
+                    throw new IllegalArgumentException("Qwen4 video input is not supported yet");
+                } else if (part instanceof smile.llm.AudioUrlPart) {
+                    throw new IllegalArgumentException("Qwen4 does not accept audio input");
+                }
+            }
+        }
+        int[] raw = tokenizer.encodeDialog(Arrays.asList(dialog), options);
+        int padId = tokenizer.base().specialToken("<|image_pad|>");
+        List<Integer> ids = new ArrayList<>();
+        int next = 0;
+        for (int id : raw) {
+            if (id == padId) {
+                if (next >= images.size()) {
+                    throw new IllegalArgumentException("more image placeholders than images");
+                }
+                for (int i = 0; i < images.get(next).tokens(); i++) {
+                    ids.add(padId);
+                }
+                next++;
+            } else {
+                ids.add(id);
+            }
+        }
+        if (next != images.size()) {
+            throw new IllegalArgumentException("the prompt has " + next + " image placeholders for " + images.size() + " images");
+        }
+        int[] expanded = ids.stream().mapToInt(Integer::intValue).toArray();
+        int[] types = new int[expanded.length];
+        for (int i = 0; i < types.length; i++) {
+            types[i] = expanded[i] == padId ? 1 : 0;
+        }
+        int[][] grids = images.stream().map(Qwen4Vision.Image::grid).toArray(int[][]::new);
+        var mrope = smile.llm.model.qwen.InterleavedMRope.getRopeIndex(types, grids, new int[0][], 2);
+        float[][] rope = new float[3][expanded.length];
+        for (int i = 0; i < expanded.length; i++) {
+            rope[0][i] = mrope.t()[i];
+            rope[1][i] = mrope.h()[i];
+            rope[2][i] = mrope.w()[i];
+        }
+        return new Qwen4Multimodal(expanded, rope, mrope.ropeDelta(), images, padId);
+    }
+
+    @Override
+    public Tensor prefillMultimodal(int requestId, smile.llm.engine.MultimodalPrompt prompt, int from, int to) {
+        if (!(prompt instanceof Qwen4Multimodal mm)) {
+            throw new IllegalArgumentException("not a Qwen4 prompt");
+        }
+        Qwen4Model.Session s = session(requestId);
+        if (s.position() != from) {
+            throw new IllegalStateException("request " + requestId + " is at position " + s.position() + ", not " + from);
+        }
+        int[] ids = mm.inputIds();
+        try (var guard = Tensor.noGradGuard()) {
+            if (from == 0) {
+                model.setRope(s, mm.rope, mm.ropeDelta);
+                List<Tensor> parts = new ArrayList<>();
+                for (Qwen4Vision.Image image : mm.images) {
+                    Tensor f = model.vision().encode(image);
+                    f.detachFromScopes();
+                    parts.add(f);
+                }
+                Tensor all = parts.size() == 1 ? parts.get(0) : smile.torch.Aten.one("aten::cat", parts.toArray(new Tensor[0]), 0L);
+                all.detachFromScopes();
+                features.put(requestId, all);
+            }
+            Tensor all = features.get(requestId);
+            int before = 0;
+            for (int i = 0; i < from; i++) {
+                before += ids[i] == mm.imagePad ? 1 : 0;
+            }
+            List<Integer> rows = new ArrayList<>();
+            for (int i = from; i < to; i++) {
+                if (ids[i] == mm.imagePad) {
+                    rows.add(i - from);
+                }
+            }
+            Tensor chunk = rows.isEmpty() ? null : narrowRows(all, before, rows.size());
+            Tensor logits = model.forward(s, Arrays.copyOfRange(ids, from, to), rows.stream().mapToInt(Integer::intValue).toArray(), chunk);
+            if (to < ids.length) {
+                logits.close();
+                return Tensor.zeros(new Tensor.Options().dtype(ScalarType.Float), 1);
+            }
+            return logits.reshape(1, logits.size(0));
+        }
+    }
+
+    private static Tensor narrowRows(Tensor all, int start, int n) {
+        return smile.torch.Aten.one("aten::narrow", all, 0L, (long) start, (long) n);
+    }
+
     @Override
     public Tensor decodeStep(int[] requestIds, int[] lastTokens, int[] positions) {
         try (var guard = Tensor.noGradGuard()) {
@@ -368,6 +489,10 @@ public final class Qwen4 implements LanguageModel, ModelExecutor {
         Qwen4Model.Session s = sessions.remove(requestId);
         if (s != null) {
             s.close();
+        }
+        Tensor f = features.remove(requestId);
+        if (f != null) {
+            f.close();
         }
     }
 
