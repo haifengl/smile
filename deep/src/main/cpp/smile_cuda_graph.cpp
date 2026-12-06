@@ -150,6 +150,54 @@ int smile_cuda_graph_replay(ST_CudaGraph graph) {
 #endif
 }
 
+/** Launches the graph on its capture stream and returns at once; {@link smile_cuda_graph_wait} waits for it. */
+int smile_cuda_graph_replay_async(ST_CudaGraph graph) {
+#ifdef USE_CUDA
+    if (graph == nullptr || !graph->instantiated || graph->graph == nullptr
+        || !graph->capture_stream.has_value()) {
+        smile_torch_set_error("smile_cuda_graph_replay_async: graph not ready");
+        return -1;
+    }
+    try {
+        c10::cuda::CUDAGuard guard(graph->device_index);
+        // the inputs were written on the caller's current stream
+        at::cuda::getCurrentCUDAStream(graph->device_index).synchronize();
+        at::cuda::CUDAStreamGuard stream_guard(*graph->capture_stream);
+        graph->graph->replay();
+        return 0;
+    } catch (const std::exception &ex) {
+        smile_torch_set_error(ex.what());
+        return -1;
+    }
+#else
+    (void)graph;
+    smile_torch_set_error("CUDA not available");
+    return -1;
+#endif
+}
+
+/** Waits until everything launched on the graph's capture stream has finished. */
+int smile_cuda_graph_wait(ST_CudaGraph graph) {
+#ifdef USE_CUDA
+    if (graph == nullptr || !graph->capture_stream.has_value()) {
+        smile_torch_set_error("smile_cuda_graph_wait: graph not ready");
+        return -1;
+    }
+    try {
+        c10::cuda::CUDAGuard guard(graph->device_index);
+        graph->capture_stream->synchronize();
+        return 0;
+    } catch (const std::exception &ex) {
+        smile_torch_set_error(ex.what());
+        return -1;
+    }
+#else
+    (void)graph;
+    smile_torch_set_error("CUDA not available");
+    return -1;
+#endif
+}
+
 int smile_cuda_graph_is_ready(ST_CudaGraph graph) {
 #ifdef USE_CUDA
     return (graph != nullptr && graph->instantiated && graph->graph != nullptr) ? 1 : 0;

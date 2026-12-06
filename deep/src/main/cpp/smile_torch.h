@@ -1213,6 +1213,8 @@ SMILE_API int smile_cuda_graph_capture_end(ST_CudaGraph graph);
 
 /** Replays a captured graph (inputs must be updated in place first). */
 SMILE_API int smile_cuda_graph_replay(ST_CudaGraph graph);
+SMILE_API int smile_cuda_graph_replay_async(ST_CudaGraph graph);
+SMILE_API int smile_cuda_graph_wait(ST_CudaGraph graph);
 
 /** @return 1 when capture has completed and the graph is replayable. */
 SMILE_API int smile_cuda_graph_is_ready(ST_CudaGraph graph);

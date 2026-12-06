@@ -849,6 +849,16 @@ public final class Native {
                 .map(s -> LINKER.downcallHandle(s, FunctionDescriptor.of(ValueLayout.JAVA_INT,
                         ValueLayout.ADDRESS)))
                 .orElse(null);
+        static final MethodHandle CUDA_GRAPH_REPLAY_ASYNC = smile_torch_h.SYMBOL_LOOKUP
+                .find("smile_cuda_graph_replay_async")
+                .map(s -> LINKER.downcallHandle(s, FunctionDescriptor.of(ValueLayout.JAVA_INT,
+                        ValueLayout.ADDRESS)))
+                .orElse(null);
+        static final MethodHandle CUDA_GRAPH_WAIT = smile_torch_h.SYMBOL_LOOKUP
+                .find("smile_cuda_graph_wait")
+                .map(s -> LINKER.downcallHandle(s, FunctionDescriptor.of(ValueLayout.JAVA_INT,
+                        ValueLayout.ADDRESS)))
+                .orElse(null);
         static final MethodHandle CUDA_GRAPH_IS_READY = smile_torch_h.SYMBOL_LOOKUP
                 .find("smile_cuda_graph_is_ready")
                 .map(s -> LINKER.downcallHandle(s, FunctionDescriptor.of(ValueLayout.JAVA_INT,
@@ -4033,6 +4043,52 @@ public final class Native {
             throw e;
         } catch (Throwable t) {
             throw new RuntimeException("smile_cuda_graph_capture_end failed", t);
+        }
+    }
+
+    /**
+     * Whether graphs can be launched without waiting ({@link #cudaGraphReplayAsync}, {@link #cudaGraphWait}).
+     *
+     * @return {@code true} when the native library has both calls.
+     */
+    public static boolean cudaGraphAsyncAvailable() {
+        return Bindings.CUDA_GRAPH_REPLAY_ASYNC != null && Bindings.CUDA_GRAPH_WAIT != null;
+    }
+
+    /**
+     * Launches an instantiated graph on its own stream and returns; the inputs written so far on the current stream are
+     * complete. Pair with {@link #cudaGraphWait}.
+     *
+     * @param handle instantiated graph handle.
+     */
+    public static void cudaGraphReplayAsync(MemorySegment handle) {
+        try {
+            int rc = (int) Bindings.CUDA_GRAPH_REPLAY_ASYNC.invokeExact(handle);
+            if (rc != 0) {
+                throw new RuntimeException(lastError());
+            }
+        } catch (RuntimeException e) {
+            throw e;
+        } catch (Throwable t) {
+            throw new RuntimeException("smile_cuda_graph_replay_async failed", t);
+        }
+    }
+
+    /**
+     * Waits until a graph launched with {@link #cudaGraphReplayAsync} has finished.
+     *
+     * @param handle instantiated graph handle.
+     */
+    public static void cudaGraphWait(MemorySegment handle) {
+        try {
+            int rc = (int) Bindings.CUDA_GRAPH_WAIT.invokeExact(handle);
+            if (rc != 0) {
+                throw new RuntimeException(lastError());
+            }
+        } catch (RuntimeException e) {
+            throw e;
+        } catch (Throwable t) {
+            throw new RuntimeException("smile_cuda_graph_wait failed", t);
         }
     }
 

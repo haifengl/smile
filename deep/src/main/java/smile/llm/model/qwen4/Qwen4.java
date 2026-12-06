@@ -484,14 +484,16 @@ public final class Qwen4 implements LanguageModel, ModelExecutor {
     @Override
     public Tensor decodeStep(int[] requestIds, int[] lastTokens, int[] positions) {
         try (var guard = Tensor.noGradGuard()) {
-            Tensor[] rows = new Tensor[requestIds.length];
-            for (int i = 0; i < rows.length; i++) {
-                Qwen4Model.Session s = session(requestIds[i]);
-                if (s.position() != positions[i]) {
-                    throw new IllegalStateException("request " + requestIds[i] + " is at position " + s.position() + ", not " + positions[i]);
+            Qwen4Model.Session[] ss = new Qwen4Model.Session[requestIds.length];
+            for (int i = 0; i < ss.length; i++) {
+                ss[i] = session(requestIds[i]);
+                if (ss[i].position() != positions[i]) {
+                    throw new IllegalStateException("request " + requestIds[i] + " is at position " + ss[i].position() + ", not " + positions[i]);
                 }
-                Tensor logits = model.forward(s, new int[]{lastTokens[i]});
-                rows[i] = logits.reshape(1, logits.size(0));
+            }
+            Tensor[] rows = model.decodeBatch(ss, lastTokens);
+            for (int i = 0; i < rows.length; i++) {
+                rows[i] = rows[i].reshape(1, rows[i].size(0));
             }
             if (rows.length == 1) {
                 return rows[0];

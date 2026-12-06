@@ -495,8 +495,8 @@ public final class Qwen4Model implements AutoCloseable {
         smile.torch.Native.copy_(dst, src);
     }
 
-    /** One decode token (fixed shapes; a CUDA graph from the second token on). */
-    private Tensor decode(Session s, int token) {
+    /** Writes the inputs of one decode token into the fixed buffers (and grows the caches when needed). */
+    private Decode prepareDecode(Session s, int token) {
         if (s.decode == null) {
             s.decode = new Decode(args.headsPerNgram() * (args.ngramSize() - 1), 128);
         }
@@ -517,6 +517,11 @@ public final class Qwen4Model implements AutoCloseable {
         set(d.posF, Tensor.of(new float[]{pos}).to(device()));
         set(d.posL, Tensor.of(new long[]{pos}).to(device()));
         set(d.ropeF, Tensor.of(new float[]{pos + s.ropeDelta}).to(device()));
+        return d;
+    }
+
+    /** The decode step after {@link #prepareDecode}: a CUDA graph from the second token on, eager before. */
+    private Tensor runDecode(Session s, Decode d) {
         Tensor result;
         if (graphs && s.decodeSteps >= 1) {
             if (d.graph == null) {
@@ -537,6 +542,52 @@ public final class Qwen4Model implements AutoCloseable {
         s.decodeSteps++;
         s.position++;
         return result;
+    }
+
+    /** One decode token (fixed shapes; a CUDA graph from the second token on). */
+    private Tensor decode(Session s, int token) {
+        return runDecode(s, prepareDecode(s, token));
+    }
+
+    /** {@code SMILE_QWEN4_OVERLAP=0} runs the decode steps of several requests one after the other. */
+    private static final boolean OVERLAP = !"0".equals(System.getenv("SMILE_QWEN4_OVERLAP"));
+
+    /**
+     * One decode token of several requests. A request with a captured graph launches it on the graph's own stream without
+     * waiting, so the small kernels of the requests overlap on the GPU; the others run one after the other.
+     *
+     * @param ss     the requests (all at a position above 0).
+     * @param tokens the token of each request.
+     * @return the logits of each request, {@code [vocab]} float32.
+     */
+    public Tensor[] decodeBatch(Session[] ss, int[] tokens) {
+        Tensor[] out = new Tensor[ss.length];
+        boolean[] launched = new boolean[ss.length];
+        boolean async = OVERLAP && graphs && ss.length > 1 && smile.torch.Native.cudaGraphAsyncAvailable() && tap == null && DECODE_FIXED;
+        for (int i = 0; i < ss.length; i++) {
+            Session s = ss[i];
+            if (!async) {
+                out[i] = forward(s, new int[]{tokens[i]});
+                continue;
+            }
+            Decode d = prepareDecode(s, tokens[i]);
+            if (s.decodeSteps >= 1 && d.graph != null) {
+                smile.torch.Native.cudaGraphReplayAsync(d.graph);
+                launched[i] = true;
+            } else {
+                out[i] = runDecode(s, d);
+            }
+        }
+        for (int i = 0; i < ss.length; i++) {
+            if (launched[i]) {
+                Session s = ss[i];
+                smile.torch.Native.cudaGraphWait(s.decode.graph);
+                out[i] = o("aten::clone", s.decode.logits);
+                s.decodeSteps++;
+                s.position++;
+            }
+        }
+        return out;
     }
 
     private void capture(Session s, Decode d) {
