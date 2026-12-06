@@ -29,8 +29,7 @@ import static smile.llm.model.qwen4.Qx.*;
 final class Qwen4Moe {
     private final Qwen4ModelArgs args;
     private final Tensor router;             // [experts, dim] bf16
-    private final Tensor sharedGate;         // [inter, dim]
-    private final Tensor sharedUp;
+    private final Tensor sharedGateUp;       // [2 * inter, dim] (gate rows first)
     private final Tensor sharedDown;         // [dim, inter]
     private final Tensor sharedExpertGate;   // [1, dim]
     private Tensor w13q;
@@ -41,8 +40,8 @@ final class Qwen4Moe {
     Qwen4Moe(DeepSeekCheckpoint ck, String prefix, Qwen4ModelArgs args) {
         this.args = args;
         this.router = load(ck, prefix + "gate.weight");
-        this.sharedGate = load(ck, prefix + "shared_expert.gate_proj.weight");
-        this.sharedUp = load(ck, prefix + "shared_expert.up_proj.weight");
+        this.sharedGateUp = keep(cat(0, ck.get(prefix + "shared_expert.gate_proj.weight").to(device()),
+                ck.get(prefix + "shared_expert.up_proj.weight").to(device())));
         this.sharedDown = load(ck, prefix + "shared_expert.down_proj.weight");
         this.sharedExpertGate = load(ck, prefix + "shared_expert_gate.weight");
         loadExperts(ck, prefix + "experts.");
@@ -126,9 +125,13 @@ final class Qwen4Moe {
         Tensor down = Native.marlinMoeFp8Gemm(act, w2q, w2s, align, contiguous(weights), block, 1, true);
         Tensor routed = o("aten::sum.dim_IntList", reshape(f32(down), n, topk, dim), new long[]{1}, false);   // [T, dim] float32
 
-        Tensor sGate = linear(x, sharedGate);
-        Tensor sUp = linear(x, sharedUp);
-        Tensor shared = linear(mul(silu(sGate), sUp), sharedDown);               // [T, dim] bf16
+        Tensor sGateUp = linear(x, sharedGateUp);                                // [T, 2 * inter]
+        Tensor sAct = Native.glmSwiglu(sGateUp, 0.0);
+        if (sAct == null) {
+            long si = sharedGateUp.size(0) / 2;
+            sAct = mul(silu(contiguous(narrow(sGateUp, 1, 0, si))), contiguous(narrow(sGateUp, 1, si, si)));
+        }
+        Tensor shared = linear(sAct, sharedDown);                                // [T, dim] bf16
         Tensor factor = sigmoid(linear(x, sharedExpertGate));                    // [T, 1]
         return bf16(add(routed, f32(mul(shared, factor))));
     }

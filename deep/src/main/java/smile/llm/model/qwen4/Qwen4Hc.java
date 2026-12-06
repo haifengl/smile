@@ -34,6 +34,13 @@ final class Qwen4Hc {
     private final Tensor up;
     private final Tensor inject;
 
+    /** The fused kernels take bfloat16 streams only; {@code SMILE_QWEN4_HC_UNFUSED=1} selects the torch op sequence. */
+    private static final boolean UNFUSED = System.getenv("SMILE_QWEN4_HC_UNFUSED") != null;
+
+    private static boolean fused(Tensor x) {
+        return !UNFUSED && x.dtype() == smile.deep.tensor.ScalarType.BFloat16;
+    }
+
     /** The normalised stream and the block input. */
     record Mixed(Tensor block, Tensor normed) { }
 
@@ -55,10 +62,17 @@ final class Qwen4Hc {
      */
     Mixed mix(Tensor x) {
         long t = x.size(0);
-        Tensor n = gemmaRms(x, normW, eps, dim);                                             // [T, hc*dim]
+        Tensor n = fused(x) ? smile.torch.Native.hcNorm(x, normW, eps, hc) : null;
+        if (n == null) {
+            n = gemmaRms(x, normW, eps, dim);                                                // [T, hc*dim]
+        }
         Tensor g1 = silu(o("aten::div.Scalar", linear(n, down), (double) hc));               // [T, rank]
-        Tensor g2 = reshape(sigmoid(linear(g1, up)), t, hc, dim);
-        Tensor mixed = o("aten::mean.dim", mul(g2, reshape(n, t, hc, dim)), new long[]{1}, false);
+        Tensor g = linear(g1, up);
+        Tensor mixed = fused(x) ? smile.torch.Native.hcGateMix(g, n, hc) : null;
+        if (mixed == null) {
+            Tensor g2 = reshape(sigmoid(g), t, hc, dim);
+            mixed = o("aten::mean.dim", mul(g2, reshape(n, t, hc, dim)), new long[]{1}, false);
+        }
         return new Mixed(mixed, n);
     }
 
@@ -72,7 +86,12 @@ final class Qwen4Hc {
      */
     Tensor combine(Tensor x, Tensor blockOut, Tensor normed) {
         long t = x.size(0);
-        Tensor inj = o("aten::mul.Scalar", sigmoid(o("aten::div.Scalar", linear(normed, inject), (double) hc)), 2.0);   // [T, hc]
+        Tensor proj = linear(normed, inject);                                                // [T, hc]
+        Tensor fusedOut = fused(x) ? smile.torch.Native.hcCombine(x, blockOut, proj, hc) : null;
+        if (fusedOut != null) {
+            return fusedOut;
+        }
+        Tensor inj = o("aten::mul.Scalar", sigmoid(o("aten::div.Scalar", proj, (double) hc)), 2.0);
         Tensor out = add(reshape(x, t, hc, dim), mul(reshape(blockOut, t, 1, dim), reshape(inj, t, hc, 1)));
         return reshape(out, t, (long) hc * dim);
     }

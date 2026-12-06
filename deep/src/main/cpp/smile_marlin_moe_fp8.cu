@@ -53,7 +53,34 @@ __global__ void moe_align_kernel(const int32_t* __restrict__ topk_ids, int numel
     }
     __syncthreads();
 
-    if (threadIdx.x == 0) {
+    if (num_local <= blockDim.x) {
+        // parallel layout: an inclusive scan (Hillis-Steele) of the padded counts, one thread per expert
+        const bool active = threadIdx.x < num_local;
+        int padded = 0;
+        if (active) {
+            padded = (counts[threadIdx.x] + block - 1) / block * block;
+            offsets[threadIdx.x] = padded;
+        }
+        __syncthreads();
+        for (int d = 1; d < num_local; d <<= 1) {
+            int add = (active && threadIdx.x >= d) ? offsets[threadIdx.x - d] : 0;
+            __syncthreads();
+            if (active) offsets[threadIdx.x] += add;
+            __syncthreads();
+        }
+        int start = 0;
+        if (active) {
+            const int incl = offsets[threadIdx.x];
+            start = incl - padded;
+            for (int b = 0; b < padded / block; b++) expert_ids[start / block + b] = threadIdx.x;
+            if (threadIdx.x == num_local - 1) num_post_padded[0] = incl;
+        }
+        __syncthreads();
+        if (active) {
+            offsets[threadIdx.x] = start;
+            counts[threadIdx.x] = 0;  // reused as the scatter cursor
+        }
+    } else if (threadIdx.x == 0) {
         int off = 0;
         for (int e = 0; e < num_local; e++) {
             offsets[e] = off;

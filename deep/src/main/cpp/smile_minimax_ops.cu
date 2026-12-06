@@ -1229,6 +1229,148 @@ extern "C" ST_Tensor smile_sigmoid_gate_mul(ST_Tensor attn, ST_Tensor gate) {
     }
 }
 
+// ------------------------------------------------------------------------------------------------ Qwen4 hyper-connections
+// Each kernel reproduces the bf16 rounding points of the torch op sequence it replaces.
+
+__device__ __forceinline__ float hc_rnd(float v) { return __bfloat162float(__float2bfloat16(v)); }
+
+/** One block per (row, branch): y = bf16(x * rsqrt(mean(x^2) + eps) * w) over a group of {@code dim} values. */
+__global__ void hc_norm_kernel(const __nv_bfloat16* __restrict__ x, const float* __restrict__ w,
+                               __nv_bfloat16* __restrict__ y, int dim, int hc, float eps) {
+    const int64_t base = (int64_t) blockIdx.x * dim;
+    float ss = 0.f;
+    for (int i = threadIdx.x; i < dim; i += blockDim.x) {
+        float v = __bfloat162float(x[base + i]);
+        ss += v * v;
+    }
+    __shared__ float smem[32];
+    const int lane = threadIdx.x & 31, warp = threadIdx.x >> 5;
+    for (int o = 16; o > 0; o >>= 1) ss += __shfl_xor_sync(0xffffffffu, ss, o);
+    if (lane == 0) smem[warp] = ss;
+    __syncthreads();
+    float tot = 0.f;
+    for (int i = 0; i < (blockDim.x >> 5); i++) tot += smem[i];
+    const float r = rsqrtf(tot / dim + eps);
+    const int64_t woff = (int64_t) (blockIdx.x % hc) * dim;
+    for (int i = threadIdx.x; i < dim; i += blockDim.x) {
+        y[base + i] = __float2bfloat16(__bfloat162float(x[base + i]) * r * w[woff + i]);
+    }
+}
+
+/** out[t, i] = bf16(sum_b bf16(bf16(sigmoid(g[t, b, i])) * n[t, b, i]) / hc). */
+__global__ void hc_gate_mix_kernel(const __nv_bfloat16* __restrict__ g, const __nv_bfloat16* __restrict__ n,
+                                   __nv_bfloat16* __restrict__ out, int64_t tokens, int hc, int dim) {
+    const int64_t total = tokens * dim;
+    for (int64_t idx = (int64_t) blockIdx.x * blockDim.x + threadIdx.x; idx < total; idx += (int64_t) gridDim.x * blockDim.x) {
+        const int64_t t = idx / dim;
+        const int i = (int) (idx - t * dim);
+        float acc = 0.f;
+        for (int b = 0; b < hc; b++) {
+            const int64_t o = (t * hc + b) * dim + i;
+            const float sg = hc_rnd(1.f / (1.f + __expf(-__bfloat162float(g[o]))));
+            acc += hc_rnd(sg * __bfloat162float(n[o]));
+        }
+        out[idx] = __float2bfloat16(acc / hc);
+    }
+}
+
+/** out[t, b, i] = bf16(x[t, b, i] + bf16(blockOut[t, i] * inj[t, b])), inj = bf16(2 * bf16(sigmoid(bf16(proj[t, b] / hc)))). */
+__global__ void hc_combine_kernel(const __nv_bfloat16* __restrict__ x, const __nv_bfloat16* __restrict__ blk,
+                                  const __nv_bfloat16* __restrict__ proj, __nv_bfloat16* __restrict__ out,
+                                  int64_t tokens, int hc, int dim) {
+    const int64_t total = tokens * hc * dim;
+    for (int64_t idx = (int64_t) blockIdx.x * blockDim.x + threadIdx.x; idx < total; idx += (int64_t) gridDim.x * blockDim.x) {
+        const int64_t tb = idx / dim;
+        const int i = (int) (idx - tb * dim);
+        const int64_t t = tb / hc;
+        const float d = hc_rnd(__bfloat162float(proj[tb]) / hc);
+        const float sg = hc_rnd(1.f / (1.f + __expf(-d)));
+        const float inj = hc_rnd(sg * 2.f);
+        const float m = hc_rnd(__bfloat162float(blk[t * dim + i]) * inj);
+        out[idx] = __float2bfloat16(__bfloat162float(x[idx]) + m);
+    }
+}
+
+/** {@code bf16(gemma rms norm)} of {@code x [T, hc*dim]} per branch with a float32 factor {@code w [hc*dim]} (= 1 + weight). */
+extern "C" ST_Tensor smile_hc_norm(ST_Tensor x, ST_Tensor w, double eps, int64_t hc) {
+    try {
+        smile_torch_clear_error();
+        at::Tensor xt = require_cuda(x, "smile_hc_norm: x").contiguous();
+        at::Tensor wt = require_cuda(w, "smile_hc_norm: w").contiguous();
+        if (xt.scalar_type() != at::kBFloat16 || wt.scalar_type() != at::kFloat || xt.dim() != 2 || hc < 1
+                || xt.size(1) % hc != 0 || wt.numel() != xt.size(1)) {
+            throw std::runtime_error("smile_hc_norm: bf16 [T, hc*dim] and float [hc*dim] required");
+        }
+        c10::cuda::CUDAGuard guard(xt.get_device());
+        const int64_t dim = xt.size(1) / hc, t = xt.size(0);
+        at::Tensor y = at::empty_like(xt);
+        if (t > 0) {
+            // one block per (row, branch); blockIdx.x % hc is the branch
+            hc_norm_kernel<<<(unsigned) (t * hc), 256, 0, stream_of(xt)>>>(
+                    (const __nv_bfloat16*) xt.data_ptr(), wt.data_ptr<float>(), (__nv_bfloat16*) y.data_ptr(), (int) dim, (int) hc, (float) eps);
+            check_launch("smile_hc_norm");
+        }
+        return new ST_Tensor_{ y };
+    } catch (const std::exception& e) {
+        set_err(e.what());
+        return nullptr;
+    }
+}
+
+extern "C" ST_Tensor smile_hc_gate_mix(ST_Tensor g, ST_Tensor n, int64_t hc) {
+    try {
+        smile_torch_clear_error();
+        at::Tensor gt = require_cuda(g, "smile_hc_gate_mix: g").contiguous();
+        at::Tensor nt = require_cuda(n, "smile_hc_gate_mix: n").contiguous();
+        if (gt.scalar_type() != at::kBFloat16 || nt.scalar_type() != at::kBFloat16 || gt.sizes() != nt.sizes()
+                || gt.dim() != 2 || hc < 1 || gt.size(1) % hc != 0) {
+            throw std::runtime_error("smile_hc_gate_mix: matching bf16 [T, hc*dim] required");
+        }
+        c10::cuda::CUDAGuard guard(gt.get_device());
+        const int64_t dim = gt.size(1) / hc, t = gt.size(0);
+        at::Tensor out = at::empty({t, dim}, gt.options());
+        if (t > 0) {
+            const int64_t total = t * dim;
+            hc_gate_mix_kernel<<<(unsigned) std::min<int64_t>((total + 255) / 256, 4096), 256, 0, stream_of(gt)>>>(
+                    (const __nv_bfloat16*) gt.data_ptr(), (const __nv_bfloat16*) nt.data_ptr(),
+                    (__nv_bfloat16*) out.data_ptr(), t, (int) hc, (int) dim);
+            check_launch("smile_hc_gate_mix");
+        }
+        return new ST_Tensor_{ out };
+    } catch (const std::exception& e) {
+        set_err(e.what());
+        return nullptr;
+    }
+}
+
+extern "C" ST_Tensor smile_hc_combine(ST_Tensor x, ST_Tensor blk, ST_Tensor proj, int64_t hc) {
+    try {
+        smile_torch_clear_error();
+        at::Tensor xt = require_cuda(x, "smile_hc_combine: x").contiguous();
+        at::Tensor bt = require_cuda(blk, "smile_hc_combine: blockOut").contiguous();
+        at::Tensor pt = require_cuda(proj, "smile_hc_combine: proj").contiguous();
+        if (xt.scalar_type() != at::kBFloat16 || bt.scalar_type() != at::kBFloat16 || pt.scalar_type() != at::kBFloat16
+                || xt.dim() != 2 || hc < 1 || xt.size(1) % hc != 0 || bt.numel() != xt.numel() / hc
+                || pt.numel() != xt.size(0) * hc) {
+            throw std::runtime_error("smile_hc_combine: bf16 x [T, hc*dim], blockOut [T, dim], proj [T, hc] required");
+        }
+        c10::cuda::CUDAGuard guard(xt.get_device());
+        const int64_t dim = xt.size(1) / hc, t = xt.size(0);
+        at::Tensor out = at::empty_like(xt);
+        if (t > 0) {
+            const int64_t total = t * hc * dim;
+            hc_combine_kernel<<<(unsigned) std::min<int64_t>((total + 255) / 256, 4096), 256, 0, stream_of(xt)>>>(
+                    (const __nv_bfloat16*) xt.data_ptr(), (const __nv_bfloat16*) bt.data_ptr(),
+                    (const __nv_bfloat16*) pt.data_ptr(), (__nv_bfloat16*) out.data_ptr(), t, (int) hc, (int) dim);
+            check_launch("smile_hc_combine");
+        }
+        return new ST_Tensor_{ out };
+    } catch (const std::exception& e) {
+        set_err(e.what());
+        return nullptr;
+    }
+}
+
 /** Returns 0 when written, -1 (error set) when the layout is unsupported; nothing is written then. */
 extern "C" int smile_kv_write(ST_Tensor k_layer, ST_Tensor v_layer, ST_Tensor k, ST_Tensor v, ST_Tensor slots) {
     try {

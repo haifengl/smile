@@ -222,6 +222,21 @@ public final class Native {
                 .map(s -> LINKER.downcallHandle(s, FunctionDescriptor.of(ValueLayout.ADDRESS,
                         ValueLayout.ADDRESS, ValueLayout.ADDRESS, ValueLayout.ADDRESS, ValueLayout.ADDRESS)))
                 .orElse(null);
+        static final MethodHandle HC_NORM = smile_torch_h.SYMBOL_LOOKUP
+                .find("smile_hc_norm")
+                .map(s -> LINKER.downcallHandle(s, FunctionDescriptor.of(ValueLayout.ADDRESS,
+                        ValueLayout.ADDRESS, ValueLayout.ADDRESS, ValueLayout.JAVA_DOUBLE, ValueLayout.JAVA_LONG)))
+                .orElse(null);
+        static final MethodHandle HC_GATE_MIX = smile_torch_h.SYMBOL_LOOKUP
+                .find("smile_hc_gate_mix")
+                .map(s -> LINKER.downcallHandle(s, FunctionDescriptor.of(ValueLayout.ADDRESS,
+                        ValueLayout.ADDRESS, ValueLayout.ADDRESS, ValueLayout.JAVA_LONG)))
+                .orElse(null);
+        static final MethodHandle HC_COMBINE = smile_torch_h.SYMBOL_LOOKUP
+                .find("smile_hc_combine")
+                .map(s -> LINKER.downcallHandle(s, FunctionDescriptor.of(ValueLayout.ADDRESS,
+                        ValueLayout.ADDRESS, ValueLayout.ADDRESS, ValueLayout.ADDRESS, ValueLayout.JAVA_LONG)))
+                .orElse(null);
         static final MethodHandle SIGMOID_GATE_MUL = smile_torch_h.SYMBOL_LOOKUP
                 .find("smile_sigmoid_gate_mul")
                 .map(s -> LINKER.downcallHandle(s, FunctionDescriptor.of(ValueLayout.ADDRESS,
@@ -2081,6 +2096,30 @@ public final class Native {
             }
             return new Tensor[]{new Tensor(a), new Tensor(b)};
         }
+    }
+
+    /** Qwen4 hyper-connection norm of {@code x [T, hc*dim]} (bf16) per branch with the float factor {@code onePlusW}; {@code null} when unavailable. */
+    public static Tensor hcNorm(Tensor x, Tensor onePlusW, double eps, long hc) {
+        if (!FUSED_OPS_ENABLED || Bindings.HC_NORM == null || !x.device().isCUDA()) {
+            return null;
+        }
+        return fusedResult(Bindings.HC_NORM, x.handle(), onePlusW.handle(), eps, hc);
+    }
+
+    /** {@code mean over branches of sigmoid(g) * n}, both {@code [T, hc*dim]} bf16; {@code null} when unavailable. */
+    public static Tensor hcGateMix(Tensor g, Tensor n, long hc) {
+        if (!FUSED_OPS_ENABLED || Bindings.HC_GATE_MIX == null || !g.device().isCUDA()) {
+            return null;
+        }
+        return fusedResult(Bindings.HC_GATE_MIX, g.handle(), n.handle(), hc);
+    }
+
+    /** Adds a block output {@code [T, dim]} to every branch of {@code x [T, hc*dim]} with the factor from {@code proj [T, hc]}; {@code null} when unavailable. */
+    public static Tensor hcCombine(Tensor x, Tensor blockOut, Tensor proj, long hc) {
+        if (!FUSED_OPS_ENABLED || Bindings.HC_COMBINE == null || !x.device().isCUDA()) {
+            return null;
+        }
+        return fusedResult(Bindings.HC_COMBINE, x.handle(), blockOut.handle(), proj.handle(), hc);
     }
 
     /** {@code attn * sigmoid(gate)} where {@code gate} is a strided {@code [B,S,H,D]} view; {@code null} when unsupported. */
