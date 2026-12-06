@@ -31,13 +31,15 @@ public final class Qwen4Multimodal implements MultimodalPrompt {
     final int ropeDelta;
     final List<Qwen4Vision.Image> images;
     final int imagePad;
+    final int videoPad;
 
-    Qwen4Multimodal(int[] inputIds, float[][] rope, int ropeDelta, List<Qwen4Vision.Image> images, int imagePad) {
+    Qwen4Multimodal(int[] inputIds, float[][] rope, int ropeDelta, List<Qwen4Vision.Image> images, int imagePad, int videoPad) {
         this.inputIds = inputIds;
         this.rope = rope;
         this.ropeDelta = ropeDelta;
         this.images = images;
         this.imagePad = imagePad;
+        this.videoPad = videoPad;
     }
 
     @Override
@@ -45,30 +47,33 @@ public final class Qwen4Multimodal implements MultimodalPrompt {
         return inputIds;
     }
 
+    /** Whether a token is the placeholder of an image or a video. */
+    boolean isPad(int id) {
+        return id == imagePad || id == videoPad;
+    }
+
     /**
-     * The prefix cache key: the ids with every image placeholder replaced by an id (above the vocabulary) that identifies the
-     * image and the position inside it.
+     * The prefix cache key: the ids with every placeholder replaced by an id (above the vocabulary) that identifies the
+     * medium and the position inside it.
      */
     @Override
     public int[] cacheKey() {
         int[] key = inputIds.clone();
-        int image = -1;
+        int media = 0;
         int offset = 0;
-        boolean inRun = false;
         for (int i = 0; i < key.length; i++) {
-            if (key[i] != imagePad) {
-                inRun = false;
+            if (!isPad(key[i])) {
                 continue;
             }
-            if (!inRun) {
-                image++;
-                offset = 0;
-                inRun = true;
-            }
-            int h = images.get(image).key().hashCode();
-            h = h * 0x9E3779B1 + images.get(image).grid()[0] * 31 + images.get(image).grid()[1] * 7 + images.get(image).grid()[2];
+            Qwen4Vision.Image m = images.get(media);
+            int h = m.key().hashCode();
+            h = h * 0x9E3779B1 + m.grid()[0] * 31 + m.grid()[1] * 7 + m.grid()[2];
             key[i] = 0x40000000 | ((h * 31 + offset) & 0x3fffffff);
             offset++;
+            if (offset == m.tokens()) {
+                media++;
+                offset = 0;
+            }
         }
         return key;
     }

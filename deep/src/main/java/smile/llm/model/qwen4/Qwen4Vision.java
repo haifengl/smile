@@ -39,6 +39,7 @@ final class Qwen4Vision implements AutoCloseable {
     private final QwenVisionArgs args;
     private final QwenVisionTower tower;
     private final QwenVlProcessor processor;
+    private String dir;
 
     private Qwen4Vision(QwenVisionArgs args, QwenVisionTower tower, QwenVlProcessor processor) {
         this.args = args;
@@ -83,7 +84,9 @@ final class Qwen4Vision implements AutoCloseable {
         tower.loadStateDict(state, true);
         tower.eval();
         QwenVlProcessor processor = QwenVlProcessor.fromCheckpoint(dir, args, tokenizer);
-        return new Qwen4Vision(args, tower, processor);
+        Qwen4Vision vision = new Qwen4Vision(args, tower, processor);
+        vision.dir = dir;
+        return vision;
     }
 
     QwenVisionArgs args() {
@@ -91,11 +94,67 @@ final class Qwen4Vision implements AutoCloseable {
     }
 
     /** One preprocessed image. */
-    record Image(Tensor pixels, int[] grid, int tokens, String key) { }
+    record Image(Tensor pixels, int[] grid, int tokens, String key, double[] times) {
+        /** Whether this is a clip (one entry of {@code times} per group of frames). */
+        boolean video() {
+            return times != null;
+        }
+    }
 
     Image preprocess(String url) throws IOException {
         QwenVlProcessor.ImagePatches p = processor.image(url);
-        return new Image(p.pixelValues(), p.gridThw(), args.mergedTokens(p.gridThw()[0], p.gridThw()[1], p.gridThw()[2]), url);
+        return new Image(p.pixelValues(), p.gridThw(), args.mergedTokens(p.gridThw()[0], p.gridThw()[1], p.gridThw()[2]), url, null);
+    }
+
+    private int[] videoBounds;       // {shortest_edge, longest_edge} of video_preprocessor_config.json
+
+    private int[] videoBounds() throws IOException {
+        if (videoBounds == null) {
+            videoBounds = new int[]{4096, 25165824};
+            File f = new File(dir, "video_preprocessor_config.json");
+            if (f.exists()) {
+                var size = new tools.jackson.databind.ObjectMapper().readTree(f).get("size");
+                if (size != null) {
+                    videoBounds = new int[]{size.get("shortest_edge").asInt(), size.get("longest_edge").asInt()};
+                }
+            }
+        }
+        return videoBounds;
+    }
+
+    /**
+     * Prepares a clip like the checkpoint's processor: {@code int(total / nativeFps * fps)} frames (at least 4, at most 768,
+     * at most the clip) at {@code linspace(0, total - 1, n).round()}, resized together, with the midpoint time of every pair
+     * of frames.
+     *
+     * @param url the video: a directory of frames, a GIF, or (with {@code ffmpeg} on the PATH) a video file.
+     * @param fps the sampling rate (2 when {@code null}).
+     * @return the clip.
+     * @throws IOException if the clip cannot be read.
+     */
+    Image prepareVideo(String url, Double fps) throws IOException {
+        double rate = fps == null ? 2.0 : fps;
+        List<java.awt.image.BufferedImage> all = processor.loadVideoFrames(url, rate);
+        int total = all.size();
+        // frames of a directory or a GIF carry no native rate: every frame counts (a clip decoded by ffmpeg is already at `rate`)
+        double nativeFps = rate;
+        int n = Math.min(Math.min(Math.max((int) (total / nativeFps * rate), 4), 768), total);
+        int[] indices = new int[n];
+        List<java.awt.image.BufferedImage> frames = new ArrayList<>();
+        for (int i = 0; i < n; i++) {
+            indices[i] = n == 1 ? 0 : (int) Math.rint(i * (total - 1.0) / (n - 1));
+            frames.add(all.get(indices[i]));
+        }
+        int[] bounds = videoBounds();
+        QwenVlProcessor.ImagePatches p = processor.video(frames, bounds[0], bounds[1]);
+        int groups = p.gridThw()[0];
+        double[] times = new double[groups];
+        for (int g = 0; g < groups; g++) {
+            int a = Math.min(2 * g, n - 1);
+            int b = Math.min(2 * g + 1, n - 1);
+            times[g] = (indices[a] / nativeFps + indices[b] / nativeFps) / 2;
+        }
+        return new Image(p.pixelValues(), p.gridThw(), args.mergedTokens(p.gridThw()[0], p.gridThw()[1], p.gridThw()[2]), url, times);
     }
 
     /**

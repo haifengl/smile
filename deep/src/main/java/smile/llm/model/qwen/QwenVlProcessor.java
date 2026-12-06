@@ -513,8 +513,18 @@ public class QwenVlProcessor {
      * Samples video frames via ffmpeg when available; otherwise requires a
      * directory of frame images (for tests).
      */
-    List<BufferedImage> loadVideoFrames(String url, double fps) throws IOException {
+    public List<BufferedImage> loadVideoFrames(String url, double fps) throws IOException {
+        if (url.startsWith("data:")) {
+            int comma = url.indexOf(',');
+            if (comma < 0) {
+                throw new IOException("invalid data URL");
+            }
+            return gifFrames(Base64.getDecoder().decode(url.substring(comma + 1)), url);
+        }
         Path path = pathFromUrl(url);
+        if (!Files.isDirectory(path) && path.getFileName().toString().toLowerCase().endsWith(".gif")) {
+            return gifFrames(Files.readAllBytes(path), url);
+        }
         if (Files.isDirectory(path)) {
             List<BufferedImage> frames = new ArrayList<>();
             try (var stream = Files.list(path)) {
@@ -561,6 +571,85 @@ public class QwenVlProcessor {
             }
             Files.deleteIfExists(tmp);
         }
+    }
+
+    /** The frames of an animated GIF (other containers need {@code ffmpeg}). */
+    private static List<BufferedImage> gifFrames(byte[] bytes, String what) throws IOException {
+        try (var in = ImageIO.createImageInputStream(new ByteArrayInputStream(bytes))) {
+            var readers = ImageIO.getImageReaders(in);
+            if (!readers.hasNext()) {
+                throw new IOException("cannot decode the video " + (what.length() > 60 ? what.substring(0, 60) : what)
+                        + ": only GIF files, directories of frames and (with ffmpeg on the PATH) video files are supported");
+            }
+            var reader = readers.next();
+            if (!reader.getFormatName().equalsIgnoreCase("gif")) {
+                throw new IOException("cannot decode a " + reader.getFormatName() + " file as video: only GIF files, directories "
+                        + "of frames and (with ffmpeg on the PATH) video files are supported");
+            }
+            reader.setInput(in);
+            int n = reader.getNumImages(true);
+            List<BufferedImage> frames = new ArrayList<>();
+            for (int i = 0; i < n; i++) {
+                frames.add(reader.read(i));
+            }
+            reader.dispose();
+            if (frames.isEmpty()) {
+                throw new IOException("no frames in the GIF");
+            }
+            return frames;
+        }
+    }
+
+    /**
+     * The patches of a clip as the HuggingFace Qwen3-VL video processor makes them: the frames are resized together
+     * ({@code smart_resize} over all frames with the temporal factor), the last frame is repeated to a multiple of the
+     * temporal patch size, and patches pack the frames of a temporal group.
+     *
+     * @param frames the sampled frames.
+     * @param minPix the smallest {@code t * h * w} (the video config's {@code shortest_edge}).
+     * @param maxPix the largest {@code t * h * w} (the video config's {@code longest_edge}).
+     * @return the patches and the grid {@code (t, h, w)} in patch units.
+     */
+    public ImagePatches video(List<BufferedImage> frames, int minPix, int maxPix) {
+        int n = frames.size();
+        if (n < temporalPatchSize) {
+            throw new IllegalArgumentException("a video needs at least " + temporalPatchSize + " frames, got " + n);
+        }
+        int factor = patchSize * mergeSize;
+        int height = frames.get(0).getHeight();
+        int width = frames.get(0).getWidth();
+        if (height < factor || width < factor) {
+            double scale = Math.max((double) factor / height, (double) factor / width);
+            height = (int) (height * scale);
+            width = (int) (width * scale);
+        }
+        int hBar = (int) Math.rint((double) height / factor) * factor;
+        int wBar = (int) Math.rint((double) width / factor) * factor;
+        long tBar = (long) Math.rint((double) n / temporalPatchSize) * temporalPatchSize;
+        if (tBar * hBar * wBar > maxPix) {
+            double beta = Math.sqrt((double) n * height * width / maxPix);
+            hBar = Math.max(factor, (int) Math.floor(height / beta / factor) * factor);
+            wBar = Math.max(factor, (int) Math.floor(width / beta / factor) * factor);
+        } else if (tBar * hBar * wBar < minPix) {
+            double beta = Math.sqrt((double) minPix / ((double) n * height * width));
+            hBar = (int) Math.ceil(height * beta / factor) * factor;
+            wBar = (int) Math.ceil(width * beta / factor) * factor;
+        }
+        List<BufferedImage> resized = new ArrayList<>();
+        for (BufferedImage f : frames) {
+            resized.add(resize(f, wBar, hBar));
+        }
+        while (resized.size() % temporalPatchSize != 0) {
+            resized.add(resized.get(resized.size() - 1));
+        }
+        int t = resized.size() / temporalPatchSize;
+        List<float[]> patches = extractPatches(resized, t, hBar / patchSize, wBar / patchSize);
+        int patchDim = visionArgs.patchDim();
+        float[] flat = new float[patches.size() * patchDim];
+        for (int i = 0; i < patches.size(); i++) {
+            System.arraycopy(patches.get(i), 0, flat, i * patchDim, patchDim);
+        }
+        return new ImagePatches(Tensor.of(flat, patches.size(), patchDim), new int[]{t, hBar / patchSize, wBar / patchSize});
     }
 
     private record PatchPack(List<float[]> patches, int[] gridThw) {}

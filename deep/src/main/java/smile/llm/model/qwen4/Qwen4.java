@@ -361,8 +361,8 @@ public final class Qwen4 implements LanguageModel, ModelExecutor {
             for (var part : m.parts()) {
                 if (part instanceof smile.llm.ImageUrlPart image) {
                     images.add(vision.preprocess(image.url()));
-                } else if (part instanceof smile.llm.VideoUrlPart) {
-                    throw new IllegalArgumentException("Qwen4 video input is not supported yet");
+                } else if (part instanceof smile.llm.VideoUrlPart video) {
+                    images.add(vision.prepareVideo(video.url(), video.fps()));
                 } else if (part instanceof smile.llm.AudioUrlPart) {
                     throw new IllegalArgumentException("Qwen4 does not accept audio input");
                 }
@@ -370,38 +370,66 @@ public final class Qwen4 implements LanguageModel, ModelExecutor {
         }
         int[] raw = tokenizer.encodeDialog(Arrays.asList(dialog), options);
         int padId = tokenizer.base().specialToken("<|image_pad|>");
+        int videoPadId = tokenizer.base().specialToken("<|video_pad|>");
+        int startId = tokenizer.base().specialToken("<|vision_start|>");
+        int endId = tokenizer.base().specialToken("<|vision_end|>");
         List<Integer> ids = new ArrayList<>();
+        List<Integer> kinds = new ArrayList<>();                // 0 text, 1 image, 2 video token
+        List<int[]> frameGrids = new ArrayList<>();             // one grid {1, h, w} per frame run of a clip
         int next = 0;
         for (int id : raw) {
-            if (id == padId) {
+            if (id == padId || id == videoPadId) {
                 if (next >= images.size()) {
-                    throw new IllegalArgumentException("more image placeholders than images");
+                    throw new IllegalArgumentException("more media placeholders than media");
                 }
-                for (int i = 0; i < images.get(next).tokens(); i++) {
-                    ids.add(padId);
+                Qwen4Vision.Image media = images.get(next++);
+                if ((id == videoPadId) != media.video()) {
+                    throw new IllegalArgumentException("a " + (media.video() ? "video" : "image") + " does not match its placeholder");
                 }
-                next++;
+                if (!media.video()) {
+                    for (int i = 0; i < media.tokens(); i++) {
+                        ids.add(padId);
+                        kinds.add(1);
+                    }
+                } else {
+                    // per group of frames: <t seconds><|vision_start|> pads <|vision_end|> (the template's own start and end wrap them all)
+                    int perFrame = media.tokens() / media.grid()[0];
+                    for (int g = 0; g < media.grid()[0]; g++) {
+                        String stamp = "<" + new java.math.BigDecimal(media.times()[g]).setScale(1, java.math.RoundingMode.HALF_EVEN).toPlainString() + " seconds>";
+                        for (int t : tokenizer.base().encode(stamp, false, false)) {
+                            ids.add(t);
+                            kinds.add(0);
+                        }
+                        ids.add(startId);
+                        kinds.add(0);
+                        for (int i = 0; i < perFrame; i++) {
+                            ids.add(videoPadId);
+                            kinds.add(2);
+                        }
+                        frameGrids.add(new int[]{1, media.grid()[1], media.grid()[2]});
+                        ids.add(endId);
+                        kinds.add(0);
+                    }
+                }
             } else {
                 ids.add(id);
+                kinds.add(0);
             }
         }
         if (next != images.size()) {
-            throw new IllegalArgumentException("the prompt has " + next + " image placeholders for " + images.size() + " images");
+            throw new IllegalArgumentException("the prompt has " + next + " media placeholders for " + images.size() + " media");
         }
         int[] expanded = ids.stream().mapToInt(Integer::intValue).toArray();
-        int[] types = new int[expanded.length];
-        for (int i = 0; i < types.length; i++) {
-            types[i] = expanded[i] == padId ? 1 : 0;
-        }
-        int[][] grids = images.stream().map(Qwen4Vision.Image::grid).toArray(int[][]::new);
-        var mrope = smile.llm.model.qwen.InterleavedMRope.getRopeIndex(types, grids, new int[0][], 2);
+        int[] types = kinds.stream().mapToInt(Integer::intValue).toArray();
+        int[][] grids = images.stream().filter(m -> !m.video()).map(Qwen4Vision.Image::grid).toArray(int[][]::new);
+        var mrope = smile.llm.model.qwen.InterleavedMRope.getRopeIndex(types, grids, frameGrids.toArray(new int[0][]), 2);
         float[][] rope = new float[3][expanded.length];
         for (int i = 0; i < expanded.length; i++) {
             rope[0][i] = mrope.t()[i];
             rope[1][i] = mrope.h()[i];
             rope[2][i] = mrope.w()[i];
         }
-        return new Qwen4Multimodal(expanded, rope, mrope.ropeDelta(), images, padId);
+        return new Qwen4Multimodal(expanded, rope, mrope.ropeDelta(), images, padId, videoPadId);
     }
 
     @Override
@@ -426,7 +454,7 @@ public final class Qwen4 implements LanguageModel, ModelExecutor {
             if (all == null) {
                 boolean needed = false;                      // a resumed request may have no image left to encode
                 for (int i = from; i < ids.length && !needed; i++) {
-                    needed = ids[i] == mm.imagePad;
+                    needed = mm.isPad(ids[i]);
                 }
                 if (needed) {
                     List<Tensor> parts = new ArrayList<>();
@@ -447,7 +475,7 @@ public final class Qwen4 implements LanguageModel, ModelExecutor {
             }
             int before = 0;
             for (int i = 0; i < from; i++) {
-                before += ids[i] == mm.imagePad ? 1 : 0;
+                before += mm.isPad(ids[i]) ? 1 : 0;
             }
             Tensor logits = null;
             int start = from;
@@ -457,7 +485,7 @@ public final class Qwen4 implements LanguageModel, ModelExecutor {
                 }
                 List<Integer> rows = new ArrayList<>();
                 for (int i = start; i < end; i++) {
-                    if (ids[i] == mm.imagePad) {
+                    if (mm.isPad(ids[i])) {
                         rows.add(i - start);
                     }
                 }
