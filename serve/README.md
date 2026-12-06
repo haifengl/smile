@@ -690,7 +690,8 @@ layers, every layer followed by a 256-expert MoE (top 8 plus a shared expert), a
 layer with a 20.5 GB fp8 table) runs on **one A100-80GB**: 38 GB of weights on the GPU, the n-gram table in host memory, the rest for caches. It is detected from
 `config.json` (`model_type` `qwen4_moe`) or a repo id containing `qwen4-`; the chat format is the checkpoint's own (`reasoning_effort` `xhigh` / `high` /
 `low` / `off`, or `thinking: disabled`; OpenAI-style `none`, `minimal`, `medium` and `max` are mapped to the nearest), the model thinks before it answers and the
-reasoning is hidden like for the other reasoning models. Images and video, MTP speculation and prefix reuse are not implemented yet.
+reasoning is hidden like for the other reasoning models. Prefix reuse keeps whole-request snapshots of the state (the DeltaNet states cannot be rewound; `-Dsmile.qwen4.prefix.cache.mb`,
+default 4096; `-Dsmile.qwen4.prefix.min.tokens`, default 512): a second question about the same 9,021-token document takes 1.1 s instead of 8.7 s. Images and video and MTP speculation are not implemented yet.
 
 Measured on one A100-80GB (luna3), through HTTP unless noted:
 

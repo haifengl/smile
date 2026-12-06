@@ -187,6 +187,117 @@ public final class Qwen4Model implements AutoCloseable {
         return s;
     }
 
+    /** The state of a request after {@code position} tokens (device copies; freed by {@link #close}). */
+    public static final class Snapshot {
+        private final int position;
+        private final Object[] layers;        // per layer: Tensor[] copies
+        private final long[] previous;
+        private final Tensor pleConv;
+        private final long bytes;
+
+        private Snapshot(int position, Object[] layers, long[] previous, Tensor pleConv, long bytes) {
+            this.position = position;
+            this.layers = layers;
+            this.previous = previous;
+            this.pleConv = pleConv;
+            this.bytes = bytes;
+        }
+
+        /** @return the number of tokens the state covers. */
+        public int position() {
+            return position;
+        }
+
+        /** @return the device memory of the copies. */
+        public long bytes() {
+            return bytes;
+        }
+
+        /** Frees the copies. */
+        public void close() {
+            for (Object o : layers) {
+                for (Tensor t : (Tensor[]) o) {
+                    t.close();
+                }
+            }
+            pleConv.close();
+        }
+    }
+
+    private static long bytesOf(Tensor t) {
+        long n = 1;
+        for (long d : t.shape()) {
+            n *= d;
+        }
+        return n * (t.dtype() == ScalarType.Float || t.dtype() == ScalarType.Int32 ? 4 : t.dtype() == ScalarType.Int64 ? 8
+                : t.dtype() == ScalarType.UInt8 ? 1 : 2);
+    }
+
+    private static Tensor copyOf(Tensor t) {
+        return keep(o("aten::clone", t));
+    }
+
+    /**
+     * Copies the state of a request.
+     *
+     * @param s the request, {@code s.position()} tokens in.
+     * @return the snapshot.
+     */
+    public Snapshot snapshot(Session s) {
+        int pos = s.position;
+        int blocks = pos / args.indexRatio();
+        Object[] layers = new Object[s.layers.length];
+        long bytes = 0;
+        for (int i = 0; i < layers.length; i++) {
+            Tensor[] t;
+            if (s.layers[i] instanceof Qwen4Attention.State a) {
+                t = new Tensor[]{copyOf(narrow(a.k, 0, 0, pos)), copyOf(narrow(a.v, 0, 0, pos)),
+                        copyOf(narrow(a.raw, 0, 0, pos)), copyOf(narrow(a.compressed, 0, 0, blocks))};
+            } else {
+                Qwen4Gdn.State g = (Qwen4Gdn.State) s.layers[i];
+                t = new Tensor[]{copyOf(g.conv), copyOf(g.recurrent)};
+            }
+            for (Tensor x : t) {
+                bytes += bytesOf(x);
+            }
+            layers[i] = t;
+        }
+        Tensor conv = copyOf(s.ple.conv);
+        bytes += bytesOf(conv);
+        return new Snapshot(pos, layers, s.ple.previous.clone(), conv, bytes);
+    }
+
+    /**
+     * Sets a fresh request to the state of a snapshot.
+     *
+     * @param snap the snapshot.
+     * @param s    a request at position 0.
+     */
+    public void restore(Snapshot snap, Session s) {
+        if (s.position != 0) {
+            throw new IllegalStateException("restore needs a request at position 0");
+        }
+        ensureCapacity(s, snap.position + 1);
+        for (int i = 0; i < s.layers.length; i++) {
+            Tensor[] t = (Tensor[]) snap.layers[i];
+            if (s.layers[i] instanceof Qwen4Attention.State a) {
+                smile.torch.Native.copy_(narrow(a.k, 0, 0, t[0].size(0)), t[0]);
+                smile.torch.Native.copy_(narrow(a.v, 0, 0, t[1].size(0)), t[1]);
+                smile.torch.Native.copy_(narrow(a.raw, 0, 0, t[2].size(0)), t[2]);
+                if (t[3].size(0) > 0) {
+                    smile.torch.Native.copy_(narrow(a.compressed, 0, 0, t[3].size(0)), t[3]);
+                }
+            } else {
+                Qwen4Gdn.State g = (Qwen4Gdn.State) s.layers[i];
+                smile.torch.Native.copy_(g.conv, t[0]);
+                smile.torch.Native.copy_(g.recurrent, t[1]);
+            }
+        }
+        smile.torch.Native.copy_(s.ple.conv, snap.pleConv);
+        System.arraycopy(snap.previous, 0, s.ple.previous, 0, snap.previous.length);
+        s.position = snap.position;
+    }
+
     /** Grows the attention caches of a request when {@code needed} positions do not fit (a CUDA graph is captured again). */
     private void ensureCapacity(Session s, int needed) {
         int capacity = s.capacity;

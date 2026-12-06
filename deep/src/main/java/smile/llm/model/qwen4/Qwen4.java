@@ -53,12 +53,17 @@ public final class Qwen4 implements LanguageModel, ModelExecutor {
     private final int maxSeqLen;
     private final Map<Integer, Qwen4Model.Session> sessions = new ConcurrentHashMap<>();
     private final AtomicInteger nextId = new AtomicInteger(1);
+    private final Qwen4PrefixCache prefixCache;
+    private final int prefixMinTokens = Integer.getInteger("smile.qwen4.prefix.min.tokens", 512);
+    private final Map<Integer, Qwen4PrefixCache.Entry> prefixMatches = new ConcurrentHashMap<>();
 
     private Qwen4(String name, Qwen4Model model, Qwen4Tokenizer tokenizer, int maxSeqLen) {
         this.name = name;
         this.model = model;
         this.tokenizer = tokenizer;
         this.maxSeqLen = maxSeqLen;
+        long mb = Long.getLong("smile.qwen4.prefix.cache.mb", 4096L);
+        this.prefixCache = mb > 0 ? new Qwen4PrefixCache(mb << 20, e -> e.snapshot.close()) : null;
     }
 
     /**
@@ -233,17 +238,65 @@ public final class Qwen4 implements LanguageModel, ModelExecutor {
         }
         int id = nextId.getAndIncrement();
         sessions.put(id, model.newSession(Math.min(totalCapacity + 8, (prompt == null ? 0 : prompt.length) + 2048)));   // grows on demand
+        if (prefixCache != null && prompt != null) {
+            Qwen4PrefixCache.Entry hit = prefixCache.acquire(prompt);
+            if (hit != null) {
+                prefixMatches.put(id, hit);
+            }
+        }
         return id;
     }
 
     @Override
     public int prefixLen(int requestId) {
-        return 0;
+        Qwen4PrefixCache.Entry hit = prefixMatches.get(requestId);
+        return hit == null ? 0 : hit.position();
+    }
+
+    @Override
+    public void warmPrefix(int requestId, int[] prompt, int prefixLen) {
+        Qwen4PrefixCache.Entry hit = prefixMatches.remove(requestId);
+        if (hit == null) {
+            if (prefixLen != 0) {
+                throw new IllegalStateException("request " + requestId + " has no prefix snapshot for " + prefixLen + " tokens");
+            }
+            return;
+        }
+        try {
+            if (hit.position() != prefixLen) {
+                throw new IllegalStateException("prefix snapshot at " + hit.position() + " cannot serve a restart at " + prefixLen);
+            }
+            try (var guard = Tensor.noGradGuard()) {
+                model.restore(hit.snapshot, session(requestId));
+            }
+            logger.info("Qwen4 prefix reuse: request {} resumes at token {} of {}", requestId, prefixLen, prompt.length);
+        } finally {
+            prefixCache.unpin(hit);
+        }
     }
 
     @Override
     public Tensor prefill(int requestId, int[] prompt, int prefixLen) {
         return prefillChunk(requestId, prompt, prefixLen, prompt.length);
+    }
+
+    /** Positions inside {@code (from, to]} at which the state is worth keeping: the prompt without its last token, and powers of two. */
+    private List<Integer> snapshotCuts(int[] prompt, int from, int to) {
+        List<Integer> cuts = new ArrayList<>();
+        if (prefixCache == null) {
+            return cuts;
+        }
+        int limit = prompt.length - 1;
+        for (int p = Math.max(from + 1, prefixMinTokens); p <= Math.min(to, limit); p++) {
+            boolean wanted = p == limit || (p >= 4096 && Integer.bitCount(p) == 1);
+            if (wanted && !prefixCache.has(prompt, p)) {
+                cuts.add(p);
+            }
+            if (p >= 4096 && p < limit) {
+                p = Math.min(Integer.highestOneBit(p) << 1, limit) - 1;       // skip to the next power of two
+            }
+        }
+        return cuts;
     }
 
     @Override
@@ -253,7 +306,23 @@ public final class Qwen4 implements LanguageModel, ModelExecutor {
             throw new IllegalStateException("request " + requestId + " is at position " + s.position() + ", not " + from);
         }
         try (var guard = Tensor.noGradGuard()) {
-            Tensor logits = model.forward(s, Arrays.copyOfRange(prompt, from, to));         // [vocab]
+            List<Integer> cuts = snapshotCuts(prompt, from, to);
+            List<Integer> ends = new ArrayList<>(cuts);
+            if (ends.isEmpty() || ends.get(ends.size() - 1) != to) {
+                ends.add(to);
+            }
+            Tensor logits = null;
+            int start = from;
+            for (int end : ends) {
+                if (logits != null) {
+                    logits.close();
+                }
+                logits = model.forward(s, Arrays.copyOfRange(prompt, start, end));         // [vocab]
+                start = end;
+                if (cuts.contains(end)) {
+                    prefixCache.put(new Qwen4PrefixCache.Entry(Arrays.copyOf(prompt, end), model.snapshot(s)));
+                }
+            }
             if (to < prompt.length) {
                 logits.close();
                 return Tensor.zeros(new Tensor.Options().dtype(ScalarType.Float), 1);
@@ -292,6 +361,10 @@ public final class Qwen4 implements LanguageModel, ModelExecutor {
 
     @Override
     public void evict(int requestId) {
+        Qwen4PrefixCache.Entry hit = prefixMatches.remove(requestId);
+        if (hit != null) {
+            prefixCache.unpin(hit);
+        }
         Qwen4Model.Session s = sessions.remove(requestId);
         if (s != null) {
             s.close();
