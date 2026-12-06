@@ -104,6 +104,55 @@ final class Qwen4Gdn {
         return linear(reshape(gated, 1, valueDim), outProj);
     }
 
+    /**
+     * One token of several requests: the projections, the conv + gates + recurrent kernel and the gated norm run over all
+     * rows; the states of the requests are gathered into one batch and written back.
+     *
+     * @param x   the block inputs {@code [B, dim]}.
+     * @param sts the states of the B requests (updated).
+     * @return {@code [B, dim]}, or {@code null} when unsupported (nothing modified).
+     */
+    Tensor decodeBatch(Tensor x, State[] sts) {
+        if (!smile.torch.Native.hasGatedDeltaDecodeFused() || x.dtype() != ScalarType.BFloat16) {
+            return null;
+        }
+        if (convWeightF == null) {
+            convWeightF = keep(f32(convWeight));
+        }
+        int b = sts.length;
+        int hk = args.linearKeyHeads();
+        int hv = args.linearValueHeads();
+        int dk = args.linearKeyDim();
+        int dv = args.linearValueDim();
+        Tensor mixedRaw = linear(x, inProjQkv);                                              // [B, convDim]
+        Tensor z = linear(x, inProjZ);                                                       // [B, valueDim]
+        Tensor[] ab = b <= 8 ? smile.torch.Native.gemv2(x, inProjA, inProjB) : null;
+        Tensor a = ab != null ? ab[0] : linear(x, inProjA);
+        Tensor bb = ab != null ? ab[1] : linear(x, inProjB);
+        Tensor[] convs = new Tensor[b];
+        Tensor[] recs = new Tensor[b];
+        for (int i = 0; i < b; i++) {
+            convs[i] = sts[i].conv;
+            recs[i] = sts[i].recurrent;
+        }
+        Tensor conv = cat(0, convs);                                                         // [B, convDim, K-1]
+        Tensor rec = cat(0, recs);                                                           // [B, Hv, Dk, Dv]
+        Tensor core = smile.torch.Native.gatedDeltaDecodeFused(contiguous(mixedRaw), conv, convWeightF,
+                contiguous(a), contiguous(bb), aLog, dtBias, rec, hk, hv, dk, dv);
+        if (core == null) {
+            return null;
+        }
+        for (int i = 0; i < b; i++) {
+            smile.torch.Native.copy_(sts[i].conv, narrow(conv, 0, i, 1));
+            smile.torch.Native.copy_(sts[i].recurrent, narrow(rec, 0, i, 1));
+        }
+        Tensor gated = smile.torch.Native.q4GdnGatedNorm(core, reshape(z, (long) b * hv, dv), normWeight, args.normEps());
+        if (gated == null) {
+            return null;
+        }
+        return linear(reshape(gated, b, valueDim), outProj);
+    }
+
     State newState() {
         var bf = new Tensor.Options().dtype(ScalarType.BFloat16).device(device());
         var fl = new Tensor.Options().dtype(ScalarType.Float).device(device());

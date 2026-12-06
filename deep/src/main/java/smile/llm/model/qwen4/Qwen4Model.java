@@ -56,6 +56,7 @@ public final class Qwen4Model implements AutoCloseable {
         private int ropeDelta;
         private Decode decode;
         private int decodeSteps;
+        private int epoch;                 // grows with every growth of the caches (their addresses change)
 
         private Session(Object[] layers, Qwen4Ple.State ple) {
             this.layers = layers;
@@ -331,6 +332,7 @@ public final class Qwen4Model implements AutoCloseable {
             }
         }
         s.capacity = bigger;
+        s.epoch++;
         if (s.decode != null && s.decode.graph != null) {
             smile.torch.Native.cudaGraphDestroy(s.decode.graph);
             s.decode.graph = null;
@@ -567,9 +569,188 @@ public final class Qwen4Model implements AutoCloseable {
     /** {@code SMILE_QWEN4_OVERLAP=0} runs the decode steps of several requests one after the other. */
     private static final boolean OVERLAP = !"0".equals(System.getenv("SMILE_QWEN4_OVERLAP"));
 
+    /** {@code SMILE_QWEN4_BATCH=0} never batches the decode steps of several requests into one graph. */
+    private static final boolean BATCHING = !"0".equals(System.getenv("SMILE_QWEN4_BATCH"));
+
+    /** The decode step of a fixed set of requests as one CUDA graph (the requests' caches are read at fixed addresses). */
+    private static final class BatchDecode {
+        final Session[] members;
+        final int[] epochs;
+        final Tensor ids;
+        final Tensor posF;
+        final Tensor posL;
+        final Tensor ropeF;
+        final Tensor rows;
+        final int pleRows;
+        Tensor logits;
+        java.lang.foreign.MemorySegment graph;
+        boolean warm;                       // one eager step ran
+
+        BatchDecode(Session[] members, int pleRows) {
+            this.members = members;
+            this.pleRows = pleRows;
+            this.epochs = new int[members.length];
+            for (int i = 0; i < members.length; i++) {
+                epochs[i] = members[i].epoch;
+            }
+            int b = members.length;
+            this.ids = keep(Tensor.zeros(new Tensor.Options().dtype(ScalarType.Int64).device(device()), b));
+            this.posF = keep(Tensor.zeros(new Tensor.Options().dtype(ScalarType.Float).device(device()), b));
+            this.posL = keep(Tensor.zeros(new Tensor.Options().dtype(ScalarType.Int64).device(device()), b));
+            this.ropeF = keep(Tensor.zeros(new Tensor.Options().dtype(ScalarType.Float).device(device()), b));
+            this.rows = keep(Tensor.zeros(new Tensor.Options().dtype(ScalarType.UInt8).device(device()), (long) b * pleRows, 128));
+        }
+
+        boolean matches(Session[] ss) {
+            if (ss.length != members.length) {
+                return false;
+            }
+            for (int i = 0; i < ss.length; i++) {
+                if (ss[i] != members[i] || ss[i].epoch != epochs[i]) {
+                    return false;
+                }
+            }
+            return true;
+        }
+
+        void close() {
+            if (graph != null) {
+                smile.torch.Native.cudaGraphDestroy(graph);
+                graph = null;
+            }
+            ids.close();
+            posF.close();
+            posL.close();
+            ropeF.close();
+            rows.close();
+            if (logits != null) {
+                logits.close();
+            }
+        }
+    }
+
+    private BatchDecode batch;
+
+    private Tensor[] decodeGroup(Session[] ss, int[] tokens) {
+        int b = ss.length;
+        for (Session s : ss) {
+            ensureCapacity(s, s.position + 1);
+            for (int i = 0; i < s.layers.length; i++) {
+                if (s.layers[i] instanceof Qwen4Attention.State a) {
+                    attention[i].ensureConstants(a);
+                }
+            }
+        }
+        if (batch == null || !batch.matches(ss)) {
+            if (batch != null) {
+                batch.close();
+            }
+            batch = new BatchDecode(ss.clone(), args.headsPerNgram() * (args.ngramSize() - 1));
+        }
+        BatchDecode d = batch;
+        long[] idl = new long[b];
+        float[] pf = new float[b];
+        long[] pl = new long[b];
+        float[] rf = new float[b];
+        for (int i = 0; i < b; i++) {
+            idl[i] = tokens[i];
+            pf[i] = ss[i].position;
+            pl[i] = ss[i].position;
+            rf[i] = ss[i].position + ss[i].ropeDelta;
+            if (ple != null) {
+                Tensor rows = ple.rows(new int[]{tokens[i]}, ss[i].ple);
+                set(narrow(d.rows, 0, (long) i * d.pleRows, d.pleRows), rows);
+                rows.close();
+            }
+        }
+        set(d.ids, Tensor.of(idl).to(device()));
+        set(d.posF, Tensor.of(pf).to(device()));
+        set(d.posL, Tensor.of(pl).to(device()));
+        set(d.ropeF, Tensor.of(rf).to(device()));
+        Tensor logits;
+        if (!d.warm) {
+            AutoScope scope = new AutoScope();
+            Tensor.push(scope);
+            try (var guard = Tensor.noGradGuard()) {
+                logits = decodeBodyBatch(ss, d);
+                logits.promoteToParent();
+            } finally {
+                Tensor.pop();
+            }
+            d.warm = true;
+        } else {
+            if (d.graph == null) {
+                d.graph = smile.torch.Native.cudaGraphCreate();
+                smile.torch.Native.cudaGraphCaptureBegin(d.graph, device().index());
+                Tensor out;
+                AutoScope scope = new AutoScope();
+                Tensor.push(scope);
+                try (var guard = Tensor.noGradGuard()) {
+                    out = decodeBodyBatch(ss, d);
+                    out.promoteToParent();
+                } finally {
+                    smile.torch.Native.cudaGraphCaptureEnd(d.graph);
+                    Tensor.pop();
+                }
+                d.logits = keep(out);
+            }
+            smile.torch.Native.cudaGraphReplay(d.graph);
+            logits = o("aten::clone", d.logits);
+        }
+        Tensor[] out = new Tensor[b];
+        for (int i = 0; i < b; i++) {
+            out[i] = o("aten::clone", o("aten::select.int", logits, 0L, (long) i));
+            ss[i].decodeSteps++;
+            ss[i].position++;
+        }
+        logits.close();
+        return out;
+    }
+
+    /** The decode token of B requests as device operators on the fixed input buffers of the batch. */
+    private Tensor decodeBodyBatch(Session[] ss, BatchDecode d) {
+        int b = ss.length;
+        Tensor emb = o("aten::embedding", embed, d.ids);                                        // [B, dim]
+        Tensor x = cat(1, emb, emb, emb, emb);
+        for (int l = 0; l < args.numLayers(); l++) {
+            if (l == args.pleLayer() && ple != null) {
+                Tensor[] parts = new Tensor[b];
+                for (int i = 0; i < b; i++) {
+                    parts[i] = ple.apply(narrow(x, 0, i, 1), narrow(d.rows, 0, (long) i * d.pleRows, d.pleRows), 1, ss[i].ple);
+                }
+                x = cat(0, parts);
+            }
+            Qwen4Hc.Mixed m = attnHc[l].mix(x);
+            Tensor a;
+            if (args.fullAttention()[l]) {
+                Tensor[] parts = new Tensor[b];
+                for (int i = 0; i < b; i++) {
+                    parts[i] = attention[l].decode(narrow(m.block(), 0, i, 1), (Qwen4Attention.State) ss[i].layers[l],
+                            narrow(d.posF, 0, i, 1), narrow(d.posL, 0, i, 1), narrow(d.ropeF, 0, i, 1));
+                }
+                a = cat(0, parts);
+            } else {
+                Qwen4Gdn.State[] sts = new Qwen4Gdn.State[b];
+                for (int i = 0; i < b; i++) {
+                    sts[i] = (Qwen4Gdn.State) ss[i].layers[l];
+                }
+                a = gdn[l].decodeBatch(m.block(), sts);
+                if (a == null) {
+                    throw new IllegalStateException("the batched DeltaNet decode is not available");
+                }
+            }
+            x = attnHc[l].combine(x, a, m.normed());
+            Qwen4Hc.Mixed m2 = mlpHc[l].mix(x);
+            x = mlpHc[l].combine(x, moe[l].forward(m2.block()), m2.normed());
+        }
+        Tensor fin = mixer.mix(x).block();
+        return o("aten::contiguous", f32(linear(fin, lmHead)));                                // [B, vocab]
+    }
+
     /**
-     * One decode token of several requests. A request with a captured graph launches it on the graph's own stream without
-     * waiting, so the small kernels of the requests overlap on the GPU; the others run one after the other.
+     * One decode token of several requests. Requests that decoded before form one batch (one CUDA graph over all their
+     * rows, built for this set of requests and reused while it stays the same); a request with a captured graph of its own
+     * launches it without waiting, so it overlaps with the batch; the others run one after the other.
      *
      * @param ss     the requests (all at a position above 0).
      * @param tokens the token of each request.
@@ -579,8 +760,22 @@ public final class Qwen4Model implements AutoCloseable {
         Tensor[] out = new Tensor[ss.length];
         boolean[] launched = new boolean[ss.length];
         boolean async = OVERLAP && graphs && ss.length > 1 && smile.torch.Native.cudaGraphAsyncAvailable() && tap == null && DECODE_FIXED;
+        java.util.List<Integer> group = new java.util.ArrayList<>();
+        if (async && BATCHING) {
+            for (int i = 0; i < ss.length; i++) {
+                if (ss[i].decodeSteps >= 1) {
+                    group.add(i);
+                }
+            }
+            if (group.size() < 2) {
+                group.clear();
+            }
+        }
         for (int i = 0; i < ss.length; i++) {
             Session s = ss[i];
+            if (group.contains(i)) {
+                continue;
+            }
             if (!async) {
                 out[i] = forward(s, new int[]{tokens[i]});
                 continue;
@@ -591,6 +786,18 @@ public final class Qwen4Model implements AutoCloseable {
                 launched[i] = true;
             } else {
                 out[i] = runDecode(s, d);
+            }
+        }
+        if (!group.isEmpty()) {
+            Session[] gs = new Session[group.size()];
+            int[] gt = new int[group.size()];
+            for (int k = 0; k < gs.length; k++) {
+                gs[k] = ss[group.get(k)];
+                gt[k] = tokens[group.get(k)];
+            }
+            Tensor[] rows = decodeGroup(gs, gt);
+            for (int k = 0; k < gs.length; k++) {
+                out[group.get(k)] = rows[k];
             }
         }
         for (int i = 0; i < ss.length; i++) {

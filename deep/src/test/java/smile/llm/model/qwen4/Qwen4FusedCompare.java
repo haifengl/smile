@@ -32,6 +32,8 @@ public class Qwen4FusedCompare {
         return model.forward(s, new int[]{token}).to(Device.CPU()).floatArray();
     }
 
+    static double last;
+
     static void compare(String name, float[] a, float[] b, double[] acc) {
         double worst = 0;
         int ia = 0, ib = 0;
@@ -44,6 +46,12 @@ public class Qwen4FusedCompare {
                 ib = j;
             }
         }
+        double dd = 0, nn = 0;
+        for (int j = 0; j < a.length; j++) {
+            dd += (a[j] - b[j]) * (double) (a[j] - b[j]);
+            nn += a[j] * (double) a[j];
+        }
+        last = Math.sqrt(dd / nn);
         acc[0] = Math.max(acc[0], worst);
         acc[1] += ia == ib ? 0 : 1;
     }
@@ -86,9 +94,11 @@ public class Qwen4FusedCompare {
                 acc[2][0] = 0;
                 compare("generic/generic", g0, g1, acc[0]);
                 compare("generic/attention", g0, f2, acc[1]);
+                double r1 = last;
                 compare("generic/gdn", g0, f3, acc[2]);
+                double r2 = last;
                 if (i < 8 || i % 10 == 0) {
-                    System.out.printf("step %2d: attention %.3f  deltanet %.3f%n", i, acc[1][0], acc[2][0]);
+                    System.out.printf("step %2d: attention %.3f (relL2 %.4f)  deltanet %.3f (relL2 %.4f)%n", i, acc[1][0], r1, acc[2][0], r2);
                 }
                 acc[1][0] = Math.max(acc[1][0], before1);
                 acc[2][0] = Math.max(acc[2][0], before2);
