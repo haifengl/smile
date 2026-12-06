@@ -50,6 +50,10 @@ final class Qwen4Ple {
             java.util.Arrays.fill(previous, eos);
             this.conv = conv;
         }
+
+        void close() {
+            conv.close();
+        }
     }
 
     Qwen4Ple(DeepSeekCheckpoint ck, Qwen4ModelArgs args) {

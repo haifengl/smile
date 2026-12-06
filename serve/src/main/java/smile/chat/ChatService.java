@@ -487,7 +487,7 @@ public class ChatService implements OpenAiModelContributor {
             return false;
         }
         if (isQwenCheckpoint(checkpointDir) || isMiniMaxCheckpoint(checkpointDir) || isDeepSeekCheckpoint(checkpointDir)
-                || isGlmCheckpoint(checkpointDir) || isInklingCheckpoint(checkpointDir)) {
+                || isGlmCheckpoint(checkpointDir) || isInklingCheckpoint(checkpointDir) || isQwen4Checkpoint(checkpointDir)) {
             return true;
         }
         // Llama-family: HF config.json model_type llama, or classic tokenizer layout.
@@ -507,7 +507,8 @@ public class ChatService implements OpenAiModelContributor {
      * Returns {@code true} when the HF id looks like a builtin Torch Llama/Qwen family.
      */
     static boolean isBuiltinTorchFamily(String modelSpec) {
-        if (isMiniMaxRepoId(modelSpec) || isDeepSeekRepoId(modelSpec) || isGlmRepoId(modelSpec) || isInklingRepoId(modelSpec)) {
+        if (isMiniMaxRepoId(modelSpec) || isDeepSeekRepoId(modelSpec) || isGlmRepoId(modelSpec) || isInklingRepoId(modelSpec)
+                || isQwen4RepoId(modelSpec)) {
             return true;
         }
         return GenAISupportedModels.matchRepoId(modelSpec)
@@ -1198,6 +1199,11 @@ public class ChatService implements OpenAiModelContributor {
         if (isGlmCheckpoint(localPath)) {
             return buildGlm(localPath.toString(), config);
         }
+        if (isQwen4Checkpoint(localPath)) {
+            byte device = parallelConfig(config).devices()[0];
+            logger.infof("Loading Qwen4 from %s on cuda:%d", localPath, device);
+            return smile.llm.model.qwen4.Qwen4.build(localPath.toString(), 0, config.maxSeqLen(), device);
+        }
         if (isInklingCheckpoint(localPath)) {
             return buildInkling(localPath.toString(), config);
         }
@@ -1360,6 +1366,36 @@ public class ChatService implements OpenAiModelContributor {
             }
         }
         return false;
+    }
+
+    /**
+     * Returns {@code true} when {@code config.json} identifies a Qwen4 checkpoint ({@code model_type} {@code qwen4*} or an
+     * {@code architectures} entry {@code Qwen4*}).
+     */
+    static boolean isQwen4Checkpoint(Path checkpointDir) throws IOException {
+        Path configJson = checkpointDir.resolve("config.json");
+        if (!Files.isRegularFile(configJson)) {
+            return false;
+        }
+        JsonNode root = new ObjectMapper().readTree(configJson.toFile());
+        String modelType = root.has("model_type") ? root.get("model_type").asString() : "";
+        if (modelType.startsWith("qwen4")) {
+            return true;
+        }
+        if (root.has("architectures") && root.get("architectures").isArray()) {
+            for (JsonNode n : root.get("architectures")) {
+                String arch = n.asString();
+                if (arch != null && arch.startsWith("Qwen4")) {
+                    return true;
+                }
+            }
+        }
+        return false;
+    }
+
+    /** Returns {@code true} when a Hugging Face repo id names a Qwen4 model. */
+    static boolean isQwen4RepoId(String modelSpec) {
+        return modelSpec != null && modelSpec.toLowerCase(java.util.Locale.ROOT).matches(".*qwen4-.*");
     }
 
     /** Returns {@code true} when a Hugging Face repo id names a GLM-5.x model. */
@@ -1601,6 +1637,11 @@ public class ChatService implements OpenAiModelContributor {
         if (isGlmCheckpoint(checkpoint)) {
             return List.of("processor_config.json");
         }
+        if (isQwen4Checkpoint(checkpoint)) {
+            return List.of("tokenizer-compat/tokenizer.json", "tokenizer-compat/vocab.json", "tokenizer-compat/merges.txt",
+                    "tokenizer-compat/tokenizer_config.json", "generation_config.json", "tokenizer_config.json",
+                    "preprocessor_config.json", "processor_config.json", "video_preprocessor_config.json");
+        }
         if (isInklingCheckpoint(checkpoint)) {
             return List.of("hf_quant_config.json", "mtp.safetensors");
         }
@@ -1615,6 +1656,8 @@ public class ChatService implements OpenAiModelContributor {
             throws IOException {
         if (isQwenCheckpoint(checkpoint)) {
             resolveHuggingFaceQwenTokenizer(repoId, revision, modelLoaderThreads);
+        } else if (isQwen4Checkpoint(checkpoint)) {
+            logger.infof("Qwen4 tokenizer files come with the auxiliary files of %s", repoId);
         } else if (isMiniMaxCheckpoint(checkpoint)
                 || isDeepSeekCheckpoint(checkpoint)
                 || isGlmCheckpoint(checkpoint)

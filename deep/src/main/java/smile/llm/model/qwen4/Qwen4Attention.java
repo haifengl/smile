@@ -54,6 +54,13 @@ final class Qwen4Attention {
             this.raw = raw;
             this.compressed = compressed;
         }
+
+        void close() {
+            k.close();
+            v.close();
+            raw.close();
+            compressed.close();
+        }
     }
 
     Qwen4Attention(DeepSeekCheckpoint ck, String prefix, Qwen4ModelArgs args) {

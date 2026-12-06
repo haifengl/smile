@@ -64,6 +64,20 @@ public final class Qwen4Model implements AutoCloseable {
         public int position() {
             return position;
         }
+
+        /** Frees the caches and states. */
+        public void close() {
+            for (Object o : layers) {
+                if (o instanceof Qwen4Attention.State a) {
+                    a.close();
+                } else if (o instanceof Qwen4Gdn.State g) {
+                    g.close();
+                }
+            }
+            if (ple != null) {
+                ple.close();
+            }
+        }
     }
 
     private Qwen4Model(Qwen4ModelArgs args, DeepSeekCheckpoint ck) {

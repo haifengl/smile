@@ -47,6 +47,11 @@ final class Qwen4Gdn {
             this.conv = conv;
             this.recurrent = recurrent;
         }
+
+        void close() {
+            conv.close();
+            recurrent.close();
+        }
     }
 
     Qwen4Gdn(DeepSeekCheckpoint ck, String prefix, Qwen4ModelArgs args) {
