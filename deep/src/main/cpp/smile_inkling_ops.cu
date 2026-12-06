@@ -926,10 +926,12 @@ __global__ void __launch_bounds__(128) attn_tile_kernel(AttnArgs a) {
     const int chunk = (n + a.nsplit - 1) / a.nsplit;
     const int k0 = lo_u + z * chunk, k1 = min(hi_u + 1, k0 + chunk);
 
-    __shared__ float Qs[V][128];
-    __shared__ float Ks[TK][129];
-    __shared__ float Vs[TK][128];
-    __shared__ float Ps[V][TK];
+    // 16-byte aligned rows so that the score and value loops read four floats per shared-memory instruction (the loops are
+    // bound by shared-memory loads, one per multiply-add before); Ks is padded to 132 floats against bank conflicts
+    __shared__ __align__(16) float Qs[V][128];
+    __shared__ __align__(16) float Ks[TK][132];
+    __shared__ __align__(16) float Vs[TK][128];
+    __shared__ __align__(16) float Ps[V][TK];
     __shared__ float Rs[V][16];
     __shared__ float Ms[V], Ls[V], Al[V];
 
@@ -961,11 +963,11 @@ __global__ void __launch_bounds__(128) attn_tile_kernel(AttnArgs a) {
             if (j < k1) {
                 const int slot = a.window ? j % cap : j;
                 const int64_t off = ((int64_t) g * cap + slot) * 128 + c * 4;
-                load4v(kc, off, fp8, kf);
-                load4v(vc, off, fp8, vf);
+                load4vs(kc, off, fp8, kf);       // fp8 values come scaled by 2^-8 (fp8x4_scaled); the scale is put back below
+                load4vs(vc, off, fp8, vf);
             }
 #pragma unroll
-            for (int u = 0; u < 4; u++) { Ks[key][c * 4 + u] = kf[u]; Vs[key][c * 4 + u] = vf[u]; }
+            for (int u = 0; u < 4; u++) { Ks[key][c * 4 + u] = kf[u]; Vs[key][c * 4 + u] = vf[u]; }   // (a float4 store would conflict on Ks)
         }
         __syncthreads();
         // scores of key kk for the Q heads of row vg
@@ -974,10 +976,13 @@ __global__ void __launch_bounds__(128) attn_tile_kernel(AttnArgs a) {
         float s[Q];
 #pragma unroll
         for (int hh = 0; hh < Q; hh++) s[hh] = 0.f;
-        for (int d = 0; d < 128; d++) {
-            const float kv = Ks[kk][d];
+        for (int d = 0; d < 128; d += 4) {
+            const float4 kv = *reinterpret_cast<const float4*>(&Ks[kk][d]);
 #pragma unroll
-            for (int hh = 0; hh < Q; hh++) s[hh] += Qs[vg * Q + hh][d] * kv;
+            for (int hh = 0; hh < Q; hh++) {
+                const float4 qv = *reinterpret_cast<const float4*>(&Qs[vg * Q + hh][d]);
+                s[hh] += qv.x * kv.x; s[hh] += qv.y * kv.y; s[hh] += qv.z * kv.z; s[hh] += qv.w * kv.w;   // same order as one value at a time
+            }
         }
         float bias[Q];
 #pragma unroll
@@ -1003,7 +1008,7 @@ __global__ void __launch_bounds__(128) attn_tile_kernel(AttnArgs a) {
         // online softmax over the 16 keys of the tile (the 16 lanes of this thread's row), per head
 #pragma unroll
         for (int hh = 0; hh < Q; hh++) {
-            const float sc = valid ? s[hh] * 0.08838834764831845f + bias[hh] : -INFINITY;
+            const float sc = valid ? s[hh] * (fp8 ? 22.627416997969522f : 0.08838834764831845f) + bias[hh] : -INFINITY;   // fp8: 128^-0.5 * 2^8
             float mx = sc;
 #pragma unroll
             for (int o = TK / 2; o > 0; o >>= 1) mx = fmaxf(mx, __shfl_xor_sync(0xffffffffu, mx, o));
@@ -1014,7 +1019,7 @@ __global__ void __launch_bounds__(128) attn_tile_kernel(AttnArgs a) {
             float ps = p;
 #pragma unroll
             for (int o = TK / 2; o > 0; o >>= 1) ps += __shfl_xor_sync(0xffffffffu, ps, o);
-            Ps[v][kk] = p;
+            Ps[v][kk] = fp8 ? p * 256.f : p;     // the staged fp8 values are scaled by 2^-8; the denominator uses p
             if (kk == 0) {
                 const float al = __expf(mold - mnew);
                 Al[v] = al;
@@ -1031,7 +1036,10 @@ __global__ void __launch_bounds__(128) attn_tile_kernel(AttnArgs a) {
         for (int v = 0; v < V; v++) {
             float x = acc[v] * Al[v];
 #pragma unroll
-            for (int key = 0; key < TK; key++) x += Ps[v][key] * vv[key];
+            for (int key = 0; key < TK; key += 4) {
+                const float4 pv = *reinterpret_cast<const float4*>(&Ps[v][key]);
+                x += pv.x * vv[key]; x += pv.y * vv[key + 1]; x += pv.z * vv[key + 2]; x += pv.w * vv[key + 3];
+            }
             acc[v] = x;
         }
         __syncthreads();
