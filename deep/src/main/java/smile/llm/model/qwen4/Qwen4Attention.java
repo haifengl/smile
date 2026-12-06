@@ -46,13 +46,21 @@ final class Qwen4Attention {
         final Tensor k;                   // [cap, kvHeads, hd]
         final Tensor v;
         final Tensor raw;                 // [cap, indexHeadDim] raw indexer keys
-        final Tensor compressed;          // [cap / ratio + 1, indexHeadDim]
+        final Tensor compressed;          // [cap / ratio + 1, indexHeadDim]; the last row is scratch
+        final int capBlocks;
+        // constants of the fixed-shape decode step (created once: no host transfers inside a CUDA graph)
+        Tensor blockIds;                  // int64 [capBlocks]
+        Tensor tokenOffsets;              // int64 [ratio]
+        Tensor tailOffsets;               // int64 [ratio - 1]
+        Tensor lastFour;                  // int64 [ratio] = -(ratio-1) .. 0
+        Tensor scratchSlot;               // int64 [1]
 
-        State(Tensor k, Tensor v, Tensor raw, Tensor compressed) {
+        State(Tensor k, Tensor v, Tensor raw, Tensor compressed, int capBlocks) {
             this.k = k;
             this.v = v;
             this.raw = raw;
             this.compressed = compressed;
+            this.capBlocks = capBlocks;
         }
 
         void close() {
@@ -83,7 +91,8 @@ final class Qwen4Attention {
                 keep(Tensor.zeros(bf, capacity, args.numKvHeads(), args.headDim())),
                 keep(Tensor.zeros(bf, capacity, args.numKvHeads(), args.headDim())),
                 keep(Tensor.zeros(bf, capacity, args.indexHeadDim())),
-                keep(Tensor.zeros(bf, capacity / args.indexRatio() + 1, args.indexHeadDim())));
+                keep(Tensor.zeros(bf, capacity / args.indexRatio() + 1, args.indexHeadDim())),
+                capacity / args.indexRatio());
     }
 
     /** {@code [n, half]} cos and sin (float32) of the positions. */
@@ -232,5 +241,105 @@ final class Qwen4Attention {
         }
         Tensor outAll = pieces.size() == 1 ? pieces.get(0) : cat(0, pieces.toArray(new Tensor[0]));
         return linear(outAll, oProj);
+    }
+
+    private void ensureConstants(State st) {
+        if (st.blockIds != null) {
+            return;
+        }
+        int ratio = args.indexRatio();
+        st.blockIds = keep(rangeL(st.capBlocks));
+        st.tokenOffsets = keep(rangeL(ratio));
+        st.tailOffsets = keep(rangeL(ratio - 1));
+        long[] last = new long[ratio];
+        for (int i = 0; i < ratio; i++) {
+            last[i] = i - (ratio - 1);
+        }
+        st.lastFour = keep(Tensor.of(last).to(device()));
+        st.scratchSlot = keep(Tensor.of(new long[]{st.capBlocks}).to(device()));
+    }
+
+    /**
+     * One decode token with shapes that do not depend on the position (so that the step can be captured in a CUDA graph):
+     * the scores run over all {@code capBlocks} compressed keys, masked beyond the visible ones, the top blocks and the
+     * tail make a fixed-width selection, and every cache write goes through a device-side index.
+     *
+     * @param x     the block input {@code [1, dim]}.
+     * @param st    the request's caches.
+     * @param posF  the position of the token, float32 {@code [1]} on the device.
+     * @param posL  the position, int64 {@code [1]}.
+     * @return {@code [1, dim]} bfloat16.
+     */
+    Tensor decode(Tensor x, State st, Tensor posF, Tensor posL) {
+        ensureConstants(st);
+        int nh = args.numHeads();
+        int nkv = args.numKvHeads();
+        int hd = args.headDim();
+        int ratio = args.indexRatio();
+        int ih = args.indexHeads();
+        int idim = args.indexHeadDim();
+        double eps = args.normEps();
+        int blocks = st.capBlocks;
+        int topBlocks = Math.min(args.indexBudget() / ratio, blocks);
+        Tensor[] cs = cosSin(posF);
+
+        Tensor qg = reshape(linear(x, qProj), 1, nh, 2L * hd);
+        Tensor q = rope(gemmaRms(contiguous(narrow(qg, 2, 0, hd)), qNorm, eps, hd), cs);               // [1, nh, hd]
+        Tensor gate = contiguous(narrow(qg, 2, hd, hd));
+        Tensor k = rope(gemmaRms(reshape(linear(x, kProj), 1, nkv, hd), kNorm, eps, hd), cs);
+        Tensor v = reshape(linear(x, vProj), 1, nkv, hd);
+        o("aten::index_copy_", st.k, 0L, posL, k);
+        o("aten::index_copy_", st.v, 0L, posL, v);
+
+        Tensor pq = linear(x, indexProj);
+        Tensor qi = rope(gemmaRms(reshape(contiguous(narrow(pq, 1, 0, (long) ih * idim)), 1, ih, idim), indexQNorm, eps, idim), cs);
+        o("aten::index_copy_", st.raw, 0L, posL, contiguous(narrow(pq, 1, (long) ih * idim, idim)));
+        // the group that ends at this token (only a real group when (pos + 1) % ratio == 0, else it goes to the scratch row)
+        Tensor lastIdx = o("aten::clamp", add(posL, st.lastFour), 0L, null);                           // [ratio]
+        Tensor groupRows = o("aten::index_select", st.raw, 0L, lastIdx);                               // [ratio, idim]
+        Tensor pooled = o("aten::mean.dim", f32(groupRows), new long[]{0}, true).to(ScalarType.BFloat16);   // [1, idim]
+        Tensor pnorm = gemmaRms(pooled, indexKNorm, eps, idim);
+        Tensor gpos = o("aten::clamp", o("aten::sub.Scalar", posF, (double) (ratio - 1)), 0.0, null);
+        Tensor roped = reshape(rope(unsqueeze(pnorm, 1), cosSin(gpos)), 1, idim);
+        Tensor nbF = o("aten::floor", o("aten::div.Scalar", o("aten::add.Scalar", posF, 1.0), (double) ratio));
+        Tensor nbL = nbF.to(ScalarType.Int64);                                                          // visible blocks [1]
+        Tensor boundary = o("aten::eq.Scalar", o("aten::sub.Tensor", o("aten::add.Scalar", posL, 1L), o("aten::mul.Scalar", nbL, (long) ratio)), 0L);
+        Tensor slot = o("aten::where.self", boundary, o("aten::sub.Scalar", nbL, 1L), st.scratchSlot);
+        o("aten::index_copy_", st.compressed, 0L, slot, roped);
+
+        Tensor tokens;
+        Tensor tailBase = o("aten::mul.Scalar", nbL, (long) ratio);                                     // [1]
+        Tensor tailTok = add(unsqueeze(tailBase, 1), unsqueeze(st.tailOffsets, 0));                     // [1, ratio-1]
+        Tensor tailValid = o("aten::le.Tensor", tailTok, unsqueeze(posL, 1));
+        Tensor tailIds = o("aten::where.ScalarOther", tailValid, tailTok, -1L);
+        if (topBlocks > 0) {
+            Tensor comp = narrow(st.compressed, 0, 0, blocks);
+            Tensor scores = o("aten::matmul", reshape(qi, ih, idim), o("aten::t", comp));               // [ih, blocks]
+            scores = o("aten::sum.dim_IntList", o("aten::relu", f32(scores)), new long[]{0}, true);   // [1, blocks]
+            Tensor invisible = o("aten::ge.Tensor", unsqueeze(st.blockIds, 0), unsqueeze(nbL, 1));
+            scores = o("aten::masked_fill.Scalar", scores, invisible, Double.NEGATIVE_INFINITY);
+            Tensor[] tk = many("aten::topk", scores, (long) topBlocks, 1L, true, false);
+            Tensor ok = o("aten::isfinite", tk[0]);                                                     // [1, topBlocks]
+            Tensor tok = add(unsqueeze(o("aten::mul.Scalar", tk[1], (long) ratio), 2), unsqueeze(unsqueeze(st.tokenOffsets, 0), 0));
+            tok = o("aten::where.ScalarOther", unsqueeze(ok, 2).expand(1, topBlocks, ratio), tok, -1L);
+            tokens = cat(1, reshape(tok, 1, (long) topBlocks * ratio), tailIds);
+        } else {
+            tokens = tailIds;
+        }
+        Tensor valid = o("aten::ge.Scalar", tokens, 0L);
+        long wn = tokens.size(1);
+        Tensor flat = reshape(o("aten::clamp", tokens, 0L, null), wn);
+        Tensor ksel = reshape(o("aten::index_select", st.k, 0L, flat), 1, wn, nkv, hd);
+        Tensor vsel = reshape(o("aten::index_select", st.v, 0L, flat), 1, wn, nkv, hd);
+        Tensor kt = reshape(contiguous(o("aten::permute", ksel, new long[]{0, 2, 1, 3})), nkv, wn, hd);
+        Tensor vt = reshape(contiguous(o("aten::permute", vsel, new long[]{0, 2, 1, 3})), nkv, wn, hd);
+        int per = nh / nkv;
+        Tensor qq = reshape(q, nkv, per, hd);
+        Tensor sc = o("aten::mul.Scalar", o("aten::bmm", f32(qq), o("aten::transpose.int", f32(kt), 1L, 2L)), 1.0 / Math.sqrt(hd));   // [nkv, per, W]
+        Tensor mask = reshape(unsqueeze(valid, 1).expand(1, nkv, wn), nkv, 1, wn);
+        sc = o("aten::masked_fill.Scalar", sc, o("aten::logical_not", mask), Double.NEGATIVE_INFINITY);
+        Tensor att = o("aten::bmm", o("aten::softmax.int", sc, 2L, null), f32(vt));                     // [nkv, per, hd]
+        Tensor out = mul(reshape(att, 1, (long) nh * hd).to(ScalarType.BFloat16), sigmoid(reshape(gate, 1, (long) nh * hd)));
+        return linear(out, oProj);
     }
 }

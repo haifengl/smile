@@ -137,12 +137,25 @@ final class Qwen4Ple {
      * @return the new stream.
      */
     Tensor forward(Tensor x, int[] ids, State st) {
+        long t = ids.length;
+        return apply(x, rows(ids, st), t, st);
+    }
+
+    /** The table rows {@code [T * heads, 128]} (uint8, on the device) of the tokens; updates the previous tokens in {@code st}. */
+    Tensor rows(int[] ids, State st) {
+        long[] hashed = ngramIds(ids, st);
+        return keepRows(o("aten::index_select", table, 0L, Tensor.of(hashed)).to(device()));
+    }
+
+    private static Tensor keepRows(Tensor t) {
+        return t;
+    }
+
+    /** The layer from the table rows (all device operators, fixed shapes for one token). */
+    Tensor apply(Tensor x, Tensor rowsU8, long t, State st) {
         int hc = args.hcCount();
         int dim = args.dim();
-        long t = ids.length;
-        long[] hashed = ngramIds(ids, st);
-        Tensor rows = o("aten::index_select", table, 0L, Tensor.of(hashed));                       // [T*heads, 128] uint8
-        Tensor emb = mul(o("aten::view.dtype", rows.to(device()), ScalarType.Float8e4m3fn).to(ScalarType.BFloat16), tableScale);
+        Tensor emb = mul(o("aten::view.dtype", rowsU8, ScalarType.Float8e4m3fn).to(ScalarType.BFloat16), tableScale);
         emb = reshape(emb, t, args.pleDim());
         Tensor key = linear(emb, keyProj);                                                         // [T, hc*dim]
         Tensor value = linear(emb, valueProj);                                                     // [T, dim]
@@ -166,7 +179,7 @@ final class Qwen4Ple {
             acc = acc == null ? tap : add(acc, tap);
         }
         Tensor conv = silu(bf16(acc));
-        st.conv = keep(contiguous(narrow(cat, 0, cat.size(0) - stateLen, stateLen)));
+        smile.torch.Native.copy_(st.conv, narrow(cat, 0, cat.size(0) - stateLen, stateLen));      // in place: a fixed address for CUDA graphs
         return add(x, bf16(add(f32(gated), f32(conv))));
     }
 }

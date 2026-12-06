@@ -50,6 +50,8 @@ public final class Qwen4Model implements AutoCloseable {
         private final Object[] layers;
         private final Qwen4Ple.State ple;
         private int position;
+        private Decode decode;
+        private int decodeSteps;
 
         private Session(Object[] layers, Qwen4Ple.State ple) {
             this.layers = layers;
@@ -76,6 +78,40 @@ public final class Qwen4Model implements AutoCloseable {
             }
             if (ple != null) {
                 ple.close();
+            }
+            if (decode != null) {
+                decode.close();
+            }
+        }
+    }
+
+    /** The fixed-address inputs of the decode step and, once captured, its CUDA graph. */
+    private static final class Decode {
+        final Tensor ids;
+        final Tensor posF;
+        final Tensor posL;
+        final Tensor rows;
+        Tensor logits;
+        java.lang.foreign.MemorySegment graph;
+
+        Decode(int pleRows, int rowWidth) {
+            this.ids = keep(Tensor.zeros(new Tensor.Options().dtype(ScalarType.Int64).device(device()), 1));
+            this.posF = keep(Tensor.zeros(new Tensor.Options().dtype(ScalarType.Float).device(device()), 1));
+            this.posL = keep(Tensor.zeros(new Tensor.Options().dtype(ScalarType.Int64).device(device()), 1));
+            this.rows = keep(Tensor.zeros(new Tensor.Options().dtype(ScalarType.UInt8).device(device()), pleRows, rowWidth));
+        }
+
+        void close() {
+            if (graph != null) {
+                smile.torch.Native.cudaGraphDestroy(graph);
+                graph = null;
+            }
+            ids.close();
+            posF.close();
+            posL.close();
+            rows.close();
+            if (logits != null) {
+                logits.close();
             }
         }
     }
@@ -174,6 +210,9 @@ public final class Qwen4Model implements AutoCloseable {
      * @return the logits, float32.
      */
     public Tensor forward(Session s, int[] ids, boolean all) {
+        if (!all && ids.length == 1 && s.position > 0 && tap == null && DECODE_FIXED) {
+            return decode(s, ids[0]);
+        }
         long[] idl = new long[ids.length];
         for (int i = 0; i < ids.length; i++) {
             idl[i] = ids[i];
@@ -223,6 +262,88 @@ public final class Qwen4Model implements AutoCloseable {
         } finally {
             Tensor.pop();
         }
+    }
+
+    /** {@code SMILE_QWEN4_GRAPH=0} keeps the decode step eager (it still uses the fixed-shape operators). */
+    /** Whether decode steps from the second token on replay a CUDA graph. */
+    public static volatile boolean graphs = !"0".equals(System.getenv("SMILE_QWEN4_GRAPH"));
+    private static final boolean DECODE_FIXED = !"0".equals(System.getenv("SMILE_QWEN4_FIXED_DECODE"));
+
+    private static void set(Tensor dst, Tensor src) {
+        smile.torch.Native.copy_(dst, src);
+    }
+
+    /** One decode token (fixed shapes; a CUDA graph from the second token on). */
+    private Tensor decode(Session s, int token) {
+        if (s.decode == null) {
+            s.decode = new Decode(args.headsPerNgram() * (args.ngramSize() - 1), 128);
+        }
+        Decode d = s.decode;
+        int pos = s.position;
+        if (ple != null) {
+            Tensor rows = ple.rows(new int[]{token}, s.ple);
+            set(d.rows, rows);
+            rows.close();
+        }
+        set(d.ids, Tensor.of(new long[]{token}).to(device()));
+        set(d.posF, Tensor.of(new float[]{pos}).to(device()));
+        set(d.posL, Tensor.of(new long[]{pos}).to(device()));
+        Tensor result;
+        if (graphs && s.decodeSteps >= 1) {
+            if (d.graph == null) {
+                capture(s, d);
+            }
+            smile.torch.Native.cudaGraphReplay(d.graph);
+            result = o("aten::clone", d.logits);
+        } else {
+            AutoScope scope = new AutoScope();
+            Tensor.push(scope);
+            try (var guard = Tensor.noGradGuard()) {
+                result = decodeBody(s, d);
+                result.promoteToParent();
+            } finally {
+                Tensor.pop();
+            }
+        }
+        s.decodeSteps++;
+        s.position++;
+        return result;
+    }
+
+    private void capture(Session s, Decode d) {
+        d.graph = smile.torch.Native.cudaGraphCreate();
+        smile.torch.Native.cudaGraphCaptureBegin(d.graph, device().index());
+        Tensor out;
+        AutoScope scope = new AutoScope();
+        Tensor.push(scope);
+        try (var guard = Tensor.noGradGuard()) {
+            out = decodeBody(s, d);
+            out.promoteToParent();
+        } finally {
+            smile.torch.Native.cudaGraphCaptureEnd(d.graph);
+            Tensor.pop();
+        }
+        d.logits = keep(out);
+    }
+
+    /** The decode token as device operators on the fixed input buffers. */
+    private Tensor decodeBody(Session s, Decode d) {
+        Tensor emb = o("aten::embedding", embed, d.ids);
+        Tensor x = cat(1, emb, emb, emb, emb);
+        for (int l = 0; l < args.numLayers(); l++) {
+            if (l == args.pleLayer() && ple != null) {
+                x = ple.apply(x, d.rows, 1, s.ple);
+            }
+            Qwen4Hc.Mixed m = attnHc[l].mix(x);
+            Tensor a = args.fullAttention()[l]
+                    ? attention[l].decode(m.block(), (Qwen4Attention.State) s.layers[l], d.posF, d.posL)
+                    : gdn[l].forward(m.block(), (Qwen4Gdn.State) s.layers[l]);
+            x = attnHc[l].combine(x, a, m.normed());
+            Qwen4Hc.Mixed m2 = mlpHc[l].mix(x);
+            x = mlpHc[l].combine(x, moe[l].forward(m2.block()), m2.normed());
+        }
+        Tensor fin = mixer.mix(x).block();
+        return reshape(f32(linear(fin, lmHead)), (long) args.vocabSize());
     }
 
     @Override
