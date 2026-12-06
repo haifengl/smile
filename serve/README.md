@@ -700,7 +700,7 @@ Measured on one A100-80GB (luna3), through HTTP unless noted:
 | Decode, one request | 17 ms per token (about 58 tok/s) from the second token on: the decode step is a CUDA graph per request (fused hyper-connection, MoE-align and shared-expert kernels) |
 | Prefill | 3,334 tokens 1.0 s, 16,000 tokens 3.5 s (about 4.5k tok/s: rows below position 2,051 attend densely, the others through a fused sparse-attention kernel; the DeltaNet recurrence is sequential) |
 | Concurrent decode | aggregate 58 / 76 / 105 tok/s for 1 / 2 / 4 long requests: the decode graphs of the requests are launched without waiting and overlap on the GPU (`SMILE_QWEN4_OVERLAP=0` runs them one after the other: 58 / 58 / 52) |
-| 20,596-token prompt | the needle is retrieved |
+| Long prompts | a needle in the middle is retrieved at 26,787, 93,773 and 187,437 prompt tokens (prefill 8.4 s, 25 s, 51 s: about 3.7k tok/s; the GPU holds 67 GB at the end) |
 | Quality | the same greedy text as vLLM on the checks (first 90-190 characters; later bf16 near-ties differ), activations within bf16 noise layer by layer |
 
 The request caches start small and grow on demand (`smile.chat.max-seq-len`, default model maximum 1,048,576); full attention costs about 24 KB per token over its
