@@ -102,7 +102,7 @@ final class GlmMla {
     private final Tensor wIdxW;
     private final Tensor idxApe;
     private final Tensor idxGateW;
-    /** The latent cache holds fp8 records (the default on CUDA; {@code SMILE_GLM_KV_FP8=0} / {@code -Dsmile.glm.kv.fp8=false} turn it off). */
+    /** The latent cache holds fp8 records (see {@link #kvFp8Enabled()}: automatic above 262144 tokens of context, {@code SMILE_GLM_KV_FP8} / {@code -Dsmile.glm.kv.fp8} override). */
     private final boolean kvFp8 = kvFp8Enabled();
     private Tensor wProj1;     // [2336, dim]: q_a | kv_a | indexer k | compress gate | indexer weights, one GEMM
     private Tensor wProj2;     // [heads * 256 + 4096, q_lora]: q_b | indexer q, one GEMM
@@ -151,15 +151,43 @@ final class GlmMla {
         return weightType() == ScalarType.Float ? ScalarType.Float : ScalarType.BFloat16;
     }
 
+    private static volatile boolean fp8Auto = false;
+
     /**
-     * Whether the latent caches of new requests are fp8: the default on CUDA; {@code SMILE_GLM_KV_FP8=0} or
-     * {@code -Dsmile.glm.kv.fp8=false} keeps them bf16.
+     * Context lengths above which the latent cache is fp8 unless set explicitly. The A100 has no fp8 hardware, so every read
+     * of an fp8 row costs a few instructions: measured on 8 x A100-80GB (28k / 98k-token prompts, one request), fp8 prefills
+     * 17 % slower than bf16 (8.2 / 18.6 s against 7.0 / 15.7 s) and decodes 6 % slower (17 against 16 ms per token), in exchange
+     * for 46 % less cache memory, which only matters for very long contexts.
+     */
+    static final int FP8_AUTO_MIN_CONTEXT = 262144;
+
+    /**
+     * Lets the model tell the cache whether the configured maximum context is long enough to want fp8 by default.
+     *
+     * @param maxSeqLen the configured maximum sequence length.
+     */
+    static void configureKvFp8Default(int maxSeqLen) {
+        fp8Auto = maxSeqLen > FP8_AUTO_MIN_CONTEXT;
+    }
+
+    /**
+     * Whether the latent caches of new requests are fp8: {@code SMILE_GLM_KV_FP8=1} / {@code -Dsmile.glm.kv.fp8=true} turn it on,
+     * {@code =0} / {@code false} off; unset, it is on when the maximum context is longer than {@link #FP8_AUTO_MIN_CONTEXT}.
+     * CUDA only.
      */
     static boolean kvFp8Enabled() {
+        if (!device().isCUDA() || !smile.torch.Native.glmLatentFp8Available()) {
+            return false;
+        }
         String env = System.getenv("SMILE_GLM_KV_FP8");
         String prop = System.getProperty("smile.glm.kv.fp8");
-        return device().isCUDA() && smile.torch.Native.glmLatentFp8Available()
-                && !"0".equals(env) && !"false".equalsIgnoreCase(env) && !"false".equalsIgnoreCase(prop);
+        if ("0".equals(env) || "false".equalsIgnoreCase(env) || "false".equalsIgnoreCase(prop)) {
+            return false;
+        }
+        if ("1".equals(env) || "true".equalsIgnoreCase(env) || "true".equalsIgnoreCase(prop)) {
+            return true;
+        }
+        return fp8Auto;
     }
 
     private static final java.util.concurrent.atomic.AtomicBoolean FP8_LOGGED = new java.util.concurrent.atomic.AtomicBoolean();

@@ -328,7 +328,7 @@ CUDA-graph window and keeps the longest matching prefix.
 
 **Prefill and long context.** A 2048-token chunk at 32k context takes 321 ms (about 6.4k prompt tok/s); a 115k-token prompt 10.8 s through HTTP; needle-in-a-haystack
 12/12 up to 115k tokens; a 524k-token prompt completes. Fidelity against an fp32 Hugging Face run is 98-99.8 % on short prompts and 99.5-99.7 % on long ones.
-The latent KV cache is fp8 by default (`SMILE_GLM_KV_FP8=0` keeps bf16); an 862k-token prompt completes in 322 s. `serve/README.md` section 2.2 has the tables and switches (`SMILE_GLM_GRAPH`, `SMILE_GLM_MTP`, `SMILE_GLM_KV_FP8`, `GLM_ATTEND_TC`, `GLM_X3_GEMM`, `-Dsmile.glm.prefix.cache.mb`).
+The latent KV cache is bf16, and fp8 above 262144 tokens of context (`SMILE_GLM_KV_FP8` forces either; fp8 costs 17 % prefill and 6 % decode speed on the A100); an 862k-token prompt completes in 322 s. `serve/README.md` section 2.2 has the tables and switches (`SMILE_GLM_GRAPH`, `SMILE_GLM_MTP`, `SMILE_GLM_KV_FP8`, `GLM_ATTEND_TC`, `GLM_X3_GEMM`, `-Dsmile.glm.prefix.cache.mb`).
 
 ## MiniMax-M3.1-Flash (`smile.llm.model.minimax`)
 

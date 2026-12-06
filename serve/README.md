@@ -448,12 +448,15 @@ distribution is unchanged (greedy output can differ from plain decoding at bf16 
 loaded unless `smile.chat.speculative=false` (or `SMILE_GLM_MTP=0`, `-Dsmile.glm.speculative=false`), which also frees its memory
 (`smile.chat.speculative-tokens` sets the drafts, default 3). Up to 32 requests speculate at once; the graphs are captured at start-up.
 
-The latent KV cache is **fp8 by default** (528 bytes per token and layer instead of 1024, 46 % less; the logged line
-"GLM latent KV cache: fp8" confirms it). `SMILE_GLM_KV_FP8=0` or `-Dsmile.glm.kv.fp8=false` keeps it bf16. Checked on luna2 against
-the bf16 cache (both with MTP): the HTTP suite passes (14/14), needle-in-a-haystack 12/12 up to 99k tokens, the answers to the nine
-test prompts (English, Chinese, code, summaries, retrieval) are equally correct but not token-identical (greedy output flips at
-bf16 near-ties, as between two bf16 runs). With both defaults, 8 slots and 131,072 tokens: 101 / 302 / 470 tok/s for 1 / 4 / 8 concurrent
-requests.
+The latent KV cache is bf16 up to `smile.chat.max-seq-len=262144` and **fp8 above it** (528 bytes per token and layer instead of 1024,
+46 % less; the logged line "GLM latent KV cache: fp8" confirms it). `SMILE_GLM_KV_FP8=1` / `-Dsmile.glm.kv.fp8=true` force it on,
+`=0` / `false` off. The A100 has no fp8 hardware, so every read of an fp8 row costs a few extra instructions: with the cheap conversion in
+the kernels, fp8 prefills 17 % slower than bf16 (8.2 / 18.6 s against 7.0 / 15.7 s for 28k / 98k-token prompts) and decodes 6 % slower
+(17 against 16 ms per token) on 8 x A100-80GB, for 46 % less cache memory, which only matters for very long contexts (it was 24 ms and
+10.0 / 23.8 s with the library's software conversion). Quality was checked with fp8 against bf16 (both with MTP): the HTTP suite passes (14/14),
+needle-in-a-haystack 12/12 up to 99k tokens, and the answers to the nine test prompts (English, Chinese, code, summaries, retrieval) are
+equally correct but not token-identical (greedy output flips at bf16 near-ties, as between two bf16 runs). With MTP, 8 slots, 131,072 tokens
+and the fp8 cache: 101 / 302 / 470 tok/s for 1 / 4 / 8 concurrent requests.
 
 Prefill and long context (same machine):
 

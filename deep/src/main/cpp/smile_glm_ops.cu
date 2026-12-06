@@ -629,9 +629,17 @@ constexpr int kPoolDim = 128;       // indexer key width
 // ---- fp8 latent cache: a row is 512 e4m3 values followed by four float32 scales (one per 128 dimensions)
 constexpr int kLatRow8 = 528;
 
+/**
+ * An e4m3 byte as a float. The A100 has no hardware fp8 conversion, so the library's __nv_cvt_fp8_to_halfraw is emulated in
+ * software (about 20 instructions per value, and the cache is read at every decode step and prefill chunk): the sign and the
+ * 7 magnitude bits of the byte are moved to the fp16 positions (sign 15, exponent 14..10 with the top bit 0, mantissa 9..7),
+ * which reads as the e4m3 value times 2^-8 for normal and subnormal numbers alike, then multiplied by 2^8 (exact). The cache
+ * holds finite values only (the quantizer saturates).
+ */
 __device__ __forceinline__ float fp8_to_f(unsigned char b) {
-    const __half_raw h = __nv_cvt_fp8_to_halfraw(b, __NV_E4M3);
-    return __half2float(__half(h));
+    const unsigned int u = b;
+    const unsigned short hb = (unsigned short) (((u & 0x80u) << 8) | ((u & 0x7Fu) << 7));
+    return __half2float(__ushort_as_half(hb)) * 256.f;
 }
 
 /** Quantizes one 512-value row with a block of 128 threads (thread d owns dimension d of every tile); red: [4][4] floats. */

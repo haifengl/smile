@@ -188,6 +188,7 @@ public final class Glm implements LanguageModel, ModelExecutor, AutoCloseable {
         int ranks = devices == null ? 1 : devices.length;
         AuxDevicePlacement resolved = placement != null ? placement : AuxDevicePlacement.resolve(devices);
         GlmModel.allowMtp(resolved.loadDraft());
+        GlmMla.configureKvFp8Default(args.maxSeqLen());
         AuxDevicePlacement.Target visionTarget = resolved.vision();
         AuxDevicePlacement.Target dsparkTarget = resolved.dspark();
         if (dsparkTarget.explicit() && (ranks > 1 || dsparkTarget.isExternal())) {
