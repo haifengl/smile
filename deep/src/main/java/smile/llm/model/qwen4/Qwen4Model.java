@@ -50,6 +50,7 @@ public final class Qwen4Model implements AutoCloseable {
         private final Object[] layers;
         private final Qwen4Ple.State ple;
         private int position;
+        private int capacity;
         private Decode decode;
         private int decodeSteps;
 
@@ -176,11 +177,34 @@ public final class Qwen4Model implements AutoCloseable {
      * @return the session.
      */
     public Session newSession(int capacity) {
+        capacity = Math.max(1024, capacity);
         Object[] layers = new Object[args.numLayers()];
         for (int i = 0; i < layers.length; i++) {
             layers[i] = args.fullAttention()[i] ? attention[i].newState(capacity) : gdn[i].newState();
         }
-        return new Session(layers, ple == null ? null : ple.newState());
+        Session s = new Session(layers, ple == null ? null : ple.newState());
+        s.capacity = capacity;
+        return s;
+    }
+
+    /** Grows the attention caches of a request when {@code needed} positions do not fit (a CUDA graph is captured again). */
+    private void ensureCapacity(Session s, int needed) {
+        int capacity = s.capacity;
+        if (needed <= capacity) {
+            return;
+        }
+        int bigger = (int) Math.min(args.maxSeqLen() + 8L, Math.max((long) needed + 1024, capacity * 2L));
+        bigger = (bigger + 1023) / 1024 * 1024;
+        for (int i = 0; i < s.layers.length; i++) {
+            if (s.layers[i] instanceof Qwen4Attention.State a) {
+                attention[i].grow(a, bigger);
+            }
+        }
+        s.capacity = bigger;
+        if (s.decode != null && s.decode.graph != null) {
+            smile.torch.Native.cudaGraphDestroy(s.decode.graph);
+            s.decode.graph = null;
+        }
     }
 
     private void tap(String name, Tensor t) {
@@ -213,6 +237,7 @@ public final class Qwen4Model implements AutoCloseable {
         if (!all && ids.length == 1 && s.position > 0 && tap == null && DECODE_FIXED) {
             return decode(s, ids[0]);
         }
+        ensureCapacity(s, s.position + ids.length);
         long[] idl = new long[ids.length];
         for (int i = 0; i < ids.length; i++) {
             idl[i] = ids[i];
@@ -277,6 +302,12 @@ public final class Qwen4Model implements AutoCloseable {
     private Tensor decode(Session s, int token) {
         if (s.decode == null) {
             s.decode = new Decode(args.headsPerNgram() * (args.ngramSize() - 1), 128);
+        }
+        ensureCapacity(s, s.position + 1);
+        for (int i = 0; i < s.layers.length; i++) {
+            if (s.layers[i] instanceof Qwen4Attention.State a) {
+                attention[i].ensureConstants(a);
+            }
         }
         Decode d = s.decode;
         int pos = s.position;

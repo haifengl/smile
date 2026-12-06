@@ -43,11 +43,12 @@ final class Qwen4Attention {
 
     /** The caches of one request. */
     static final class State {
-        final Tensor k;                   // [cap, kvHeads, hd]
-        final Tensor v;
-        final Tensor raw;                 // [cap, indexHeadDim] raw indexer keys
-        final Tensor compressed;          // [cap / ratio + 1, indexHeadDim]; the last row is scratch
-        final int capBlocks;
+        Tensor k;                         // [cap, kvHeads, hd]
+        Tensor v;
+        Tensor raw;                       // [cap, indexHeadDim] raw indexer keys
+        Tensor compressed;                // [cap / ratio + 1, indexHeadDim]; the last row is scratch
+        int capBlocks;
+        int capacity;
         // constants of the fixed-shape decode step (created once: no host transfers inside a CUDA graph)
         Tensor blockIds;                  // int64 [capBlocks]
         Tensor tokenOffsets;              // int64 [ratio]
@@ -55,12 +56,13 @@ final class Qwen4Attention {
         Tensor lastFour;                  // int64 [ratio] = -(ratio-1) .. 0
         Tensor scratchSlot;               // int64 [1]
 
-        State(Tensor k, Tensor v, Tensor raw, Tensor compressed, int capBlocks) {
+        State(Tensor k, Tensor v, Tensor raw, Tensor compressed, int capBlocks, int capacity) {
             this.k = k;
             this.v = v;
             this.raw = raw;
             this.compressed = compressed;
             this.capBlocks = capBlocks;
+            this.capacity = capacity;
         }
 
         void close() {
@@ -92,7 +94,28 @@ final class Qwen4Attention {
                 keep(Tensor.zeros(bf, capacity, args.numKvHeads(), args.headDim())),
                 keep(Tensor.zeros(bf, capacity, args.indexHeadDim())),
                 keep(Tensor.zeros(bf, capacity / args.indexRatio() + 1, args.indexHeadDim())),
-                capacity / args.indexRatio());
+                capacity / args.indexRatio(), capacity);
+    }
+
+    /** Grows the caches of a request to hold {@code capacity} positions (the addresses change). */
+    void grow(State st, int capacity) {
+        State bigger = newState(capacity);
+        put(bigger.k, 0, st.k);
+        put(bigger.v, 0, st.v);
+        put(bigger.raw, 0, st.raw);
+        put(bigger.compressed, 0, narrow(st.compressed, 0, 0, st.capBlocks));
+        st.close();
+        st.k = bigger.k;
+        st.v = bigger.v;
+        st.raw = bigger.raw;
+        st.compressed = bigger.compressed;
+        st.capBlocks = bigger.capBlocks;
+        st.capacity = capacity;
+        st.blockIds = null;
+        st.tokenOffsets = null;
+        st.tailOffsets = null;
+        st.lastFour = null;
+        st.scratchSlot = null;
     }
 
     /** {@code [n, half]} cos and sin (float32) of the positions. */
@@ -243,7 +266,8 @@ final class Qwen4Attention {
         return linear(outAll, oProj);
     }
 
-    private void ensureConstants(State st) {
+    /** Creates the constants of the decode step (outside a CUDA graph capture, they come from the host). */
+    void ensureConstants(State st) {
         if (st.blockIds != null) {
             return;
         }

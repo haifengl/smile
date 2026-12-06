@@ -232,7 +232,7 @@ public final class Qwen4 implements LanguageModel, ModelExecutor {
             throw new IllegalArgumentException("capacity " + totalCapacity + " exceeds max_seq_len " + maxSeqLen);
         }
         int id = nextId.getAndIncrement();
-        sessions.put(id, model.newSession(totalCapacity + 8));
+        sessions.put(id, model.newSession(Math.min(totalCapacity + 8, (prompt == null ? 0 : prompt.length) + 2048)));   // grows on demand
         return id;
     }
 

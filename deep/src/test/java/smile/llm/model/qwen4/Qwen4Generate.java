@@ -39,7 +39,7 @@ public class Qwen4Generate {
         int steps = Integer.parseInt(args[5]);
         Qwen4Tokenizer tokenizer = Qwen4Tokenizer.of(dir);
         try (Qwen4Model model = Qwen4Model.load(dir, Integer.parseInt(args[3]), Byte.parseByte(args[4]))) {
-            Qwen4Model.Session s = model.newSession(ids.length + steps + 8);
+            Qwen4Model.Session s = model.newSession(args.length > 6 ? Integer.parseInt(args[6]) : ids.length + steps + 8);
             long t0 = System.nanoTime();
             var logits = model.forward(s, ids);
             double prefill = (System.nanoTime() - t0) / 1e9;
