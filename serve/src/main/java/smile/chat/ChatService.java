@@ -409,6 +409,15 @@ public class ChatService implements OpenAiModelContributor {
                         ? Math.min(config.speculativeTokens(), tp.draftBlock()) : tp.draftBlock();
                 logger.infof("DSpark speculative decoding enabled for sharded Inkling (drafts=%d)", this.speculativeTokens);
             }
+        } else if (model instanceof smile.llm.model.qwen4.Qwen4 qwen4) {
+            // The checkpoint's multi-token predictor: requests are only flagged speculative when it is loaded, because a flagged
+            // request leaves the batched decode graph. One speculating request is faster than the batch (x1.35 for one request),
+            // two or more are not, so only one request holds the speculation slot (see defaultSpeculators below).
+            this.speculative = config.speculative() && qwen4.hasPredictor();
+            if (this.speculative) {
+                this.speculativeTokens = config.speculativeTokens() > 0 ? Math.min(config.speculativeTokens(), 4) : 2;
+                logger.infof("MTP speculative decoding enabled for Qwen4 (drafts=%d)", this.speculativeTokens);
+            }
         } else if (model instanceof smile.llm.model.glm.Glm glm) {
             // The MTP layer is loaded unless smile.chat.speculative=false (or SMILE_GLM_MTP=0 / -Dsmile.glm.speculative=false).
             this.speculative = config.speculative() && glm.hasMtp();
@@ -443,6 +452,7 @@ public class ChatService implements OpenAiModelContributor {
                     : model instanceof smile.llm.model.deepseek.DeepSeek ? Math.min(32, Math.max(1, config.maxBatchSize()))
                     : model instanceof smile.llm.model.inkling.Inkling ? Math.min(4, Math.max(1, config.maxBatchSize()))   // one A100: x1.5 (chat, code) / x1.14 (prose) for one request, x1.2 / x0.93 at 4; a cap below the batch size leaves a mixed cohort that is slower than either mode (141 vs 218 tok/s at 4 prose requests)
                     : model instanceof smile.llm.model.inkling.InklingTp ? Math.min(8, Math.max(1, config.maxBatchSize()))   // verify + draft graphs are captured for up to 8 requests per round
+                    : model instanceof smile.llm.model.qwen4.Qwen4 ? 1   // one speculating request (x1.35); the batched decode graph is faster for two or more
                     : model instanceof smile.llm.model.glm.Glm ? Math.min(32, Math.max(1, config.maxBatchSize()))   // batched verify windows pay up to 32 (+1.25x at 8, 1.2x at 16, 1.07x at 32 aggregate)
                     : Math.max(1, config.maxBatchSize());
             engine.setMaxSpeculativeConcurrency(config.speculativeMaxConcurrency() > 0

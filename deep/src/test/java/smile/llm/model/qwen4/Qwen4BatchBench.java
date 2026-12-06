@@ -35,6 +35,8 @@ public class Qwen4BatchBench {
         Qwen4 m = Qwen4.build(args[0], 0, 8192, Byte.parseByte(args[1]));
         int maxGen = Integer.parseInt(args[2]);
         InferenceEngine engine = new InferenceEngine(m, 8, 8, 2048, 120_000, 0);
+        boolean spec = args.length > 3 && args[3].equals("spec");
+        engine.setMaxSpeculativeConcurrency(1);
         String[] topics = {"the history of computing", "how volcanoes form", "the rules of chess", "why the sea is salty", "the life of bees", "how bridges are built", "the origin of jazz", "how vaccines work"};
         for (int round = 0; round < 2; round++) {
             for (int n : new int[]{1, 2, 4, 6, 8}) {
@@ -42,7 +44,7 @@ public class Qwen4BatchBench {
                 long t0 = System.nanoTime();
                 for (int i = 0; i < n; i++) {
                     int[] p = m.encodeChat(new Message(Role.user, "Write a long, detailed essay about " + topics[i] + "."));
-                    futures.add(engine.submit(GenerationRequest.ofTokens(p, maxGen, 0.0, 1.0, false, 0, null, null, false, 7)).future());
+                    futures.add(engine.submit(GenerationRequest.ofTokens(p, maxGen, 0.0, 1.0, false, 0, null, null, spec, 2)).future());
                 }
                 long tokens = 0;
                 for (var f : futures) {

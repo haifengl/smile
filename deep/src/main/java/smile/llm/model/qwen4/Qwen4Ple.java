@@ -85,6 +85,18 @@ final class Qwen4Ple {
         this.convWeight = keep(reshape(ck.get(p + "conv1d.weight").to(device()), (long) args.hcCount() * args.dim(), args.pleConvKernel()));
     }
 
+    /** The convolution state after the first {@code rows} rows of a window saved by {@link #apply(Tensor, Tensor, long, State, Tensor)}. */
+    void restore(State st, Tensor window, int rows) {
+        long state = (long) (args.pleConvKernel() - 1) * args.ngramSize();
+        smile.torch.Native.copy_(st.conv, narrow(window, 0, rows, state));
+    }
+
+    /** The rows of the window buffer: {@code stateLen + window}. */
+    Tensor newWindow(int rows) {
+        long state = (long) (args.pleConvKernel() - 1) * args.ngramSize();
+        return keep(Tensor.zeros(new Tensor.Options().dtype(ScalarType.BFloat16).device(device()), state + rows, (long) args.hcCount() * args.dim()));
+    }
+
     State newState() {
         long state = (long) (args.pleConvKernel() - 1) * args.ngramSize();
         return new State(args.ngramSize(), args.eosTokenId(),
@@ -153,6 +165,14 @@ final class Qwen4Ple {
 
     /** The layer from the table rows (all device operators, fixed shapes for one token). */
     Tensor apply(Tensor x, Tensor rowsU8, long t, State st) {
+        return apply(x, rowsU8, t, st, null);
+    }
+
+    /**
+     * The layer from the table rows; {@code window} (when not {@code null}, {@code [stateLen + T, hc*dim]}) receives the
+     * inputs of the convolution so that the state after any prefix of the chunk can be restored.
+     */
+    Tensor apply(Tensor x, Tensor rowsU8, long t, State st, Tensor window) {
         int hc = args.hcCount();
         int dim = args.dim();
         Tensor emb = mul(o("aten::view.dtype", rowsU8, ScalarType.Float8e4m3fn).to(ScalarType.BFloat16), tableScale);
@@ -179,6 +199,9 @@ final class Qwen4Ple {
             acc = acc == null ? tap : add(acc, tap);
         }
         Tensor conv = silu(bf16(acc));
+        if (window != null) {
+            smile.torch.Native.copy_(window, cat);
+        }
         smile.torch.Native.copy_(st.conv, narrow(cat, 0, cat.size(0) - stateLen, stateLen));      // in place: a fixed address for CUDA graphs
         return add(x, bf16(add(f32(gated), f32(conv))));
     }

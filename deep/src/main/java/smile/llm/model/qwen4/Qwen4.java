@@ -481,6 +481,60 @@ public final class Qwen4 implements LanguageModel, ModelExecutor {
         return smile.torch.Aten.one("aten::narrow", all, 0L, (long) start, (long) n);
     }
 
+    /**
+     * Whether the checkpoint's multi-token predictor is loaded ({@code SMILE_QWEN4_MTP=0} leaves it out).
+     *
+     * @return {@code true} when requests can be flagged speculative.
+     */
+    public boolean hasPredictor() {
+        return model.hasPredictor();
+    }
+
+    /**
+     * A request moves between speculative rounds and plain (batched) steps at any tick: a plain step ends its use of the
+     * predictor, and a request that cannot speculate any more takes one plain token per round.
+     */
+    @Override
+    public boolean speculationSwitchable() {
+        return true;
+    }
+
+    @Override
+    public int[][] speculateStep(int[] requestIds, int[] lastTokens, int[] positions, int numDrafts, double temperature, double topp) {
+        if (!model.hasPredictor()) {
+            throw new UnsupportedOperationException("this Qwen4 build has no multi-token predictor");
+        }
+        int k = Math.max(1, Math.min(numDrafts, 4));
+        int[][] out = new int[requestIds.length][];
+        try (var guard = Tensor.noGradGuard()) {
+            for (int i = 0; i < out.length; i++) {
+                Qwen4Model.Session s = session(requestIds[i]);
+                if (s.position() != positions[i]) {
+                    throw new IllegalStateException("request " + requestIds[i] + " is at position " + s.position() + ", not " + positions[i]);
+                }
+                if (model.canSpeculate(s)) {
+                    out[i] = model.speculate(s, lastTokens[i], k, temperature, topp);
+                } else {
+                    // the predictor has not seen the whole request (a prefix hit, an image, a plain step): one plain token
+                    try (Tensor flat = model.forward(s, new int[]{lastTokens[i]});
+                         Tensor logits = flat.reshape(1, flat.size(0))) {
+                        int token;
+                        if (temperature <= 0) {
+                            token = smile.llm.engine.Sampling.sampleGreedyTokenId(logits);
+                        } else {
+                            try (Tensor next = smile.llm.engine.Sampling.sampleNext(logits, temperature, topp);
+                                 Tensor cpu = next.to(smile.deep.tensor.Device.CPU())) {
+                                token = (int) cpu.longArray()[0];
+                            }
+                        }
+                        out[i] = new int[]{token};
+                    }
+                }
+            }
+        }
+        return out;
+    }
+
     @Override
     public Tensor decodeStep(int[] requestIds, int[] lastTokens, int[] positions) {
         try (var guard = Tensor.noGradGuard()) {

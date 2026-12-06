@@ -42,6 +42,7 @@ public final class Qwen4Model implements AutoCloseable {
     private final Qwen4Attention[] attention;
     private final Qwen4Moe[] moe;
     private final Qwen4Ple ple;
+    private Qwen4Mtp mtp;
     private final Qwen4Vision vision;
     /** Receives named intermediate activations (tests); may be {@code null}. */
     public volatile BiConsumer<String, Tensor> tap;
@@ -57,6 +58,14 @@ public final class Qwen4Model implements AutoCloseable {
         private Decode decode;
         private int decodeSteps;
         private int epoch;                 // grows with every growth of the caches (their addresses change)
+        private Verify verify;
+        // multi-token predictor
+        private Qwen4Attention.State mtpState;
+        private Tensor pending;           // [1, hc * dim]: the stream of the last processed token, waiting for the next token
+        private boolean mtpReady;
+        private Rows draftRows;
+        private Rows absorbRows;
+        private Tensor draftBuf;
 
         private Session(Object[] layers, Qwen4Ple.State ple) {
             this.layers = layers;
@@ -86,6 +95,24 @@ public final class Qwen4Model implements AutoCloseable {
             }
             if (decode != null) {
                 decode.close();
+            }
+            if (verify != null) {
+                verify.close();
+            }
+            if (mtpState != null) {
+                mtpState.close();
+            }
+            if (pending != null) {
+                pending.close();
+            }
+            if (draftRows != null) {
+                draftRows.close();
+            }
+            if (absorbRows != null) {
+                absorbRows.close();
+            }
+            if (draftBuf != null) {
+                draftBuf.close();
             }
         }
     }
@@ -147,6 +174,9 @@ public final class Qwen4Model implements AutoCloseable {
             moe[i] = new Qwen4Moe(ck, p + "mlp.", args);
         }
         this.mixer = new Qwen4Hc(ck, "model.language_model.hyper_connection_mixer.", args, false);
+        if (!"0".equals(System.getenv("SMILE_QWEN4_MTP")) && Qwen4Mtp.available(ck)) {
+            this.mtp = new Qwen4Mtp(ck, args, embed, lmHead);
+        }
         this.ple = args.pleLayer() < n ? new Qwen4Ple(ck, args) : null;
         Qwen4Vision v = null;
         if (!"0".equals(System.getenv("SMILE_QWEN4_VISION")) && dir != null) {
@@ -204,6 +234,10 @@ public final class Qwen4Model implements AutoCloseable {
         }
         Session s = new Session(layers, ple == null ? null : ple.newState());
         s.capacity = capacity;
+        if (mtp != null) {
+            s.mtpState = mtp.newState(capacity);
+            s.mtpReady = true;
+        }
         return s;
     }
 
@@ -213,13 +247,15 @@ public final class Qwen4Model implements AutoCloseable {
         private final Object[] layers;        // per layer: Tensor[] copies
         private final long[] previous;
         private final Tensor pleConv;
+        private final Tensor[] mtp;           // k, v, raw, compressed of the predictor and the pending stream, or null
         private final long bytes;
 
-        private Snapshot(int position, Object[] layers, long[] previous, Tensor pleConv, long bytes) {
+        private Snapshot(int position, Object[] layers, long[] previous, Tensor pleConv, Tensor[] mtp, long bytes) {
             this.position = position;
             this.layers = layers;
             this.previous = previous;
             this.pleConv = pleConv;
+            this.mtp = mtp;
             this.bytes = bytes;
         }
 
@@ -241,6 +277,11 @@ public final class Qwen4Model implements AutoCloseable {
                 }
             }
             pleConv.close();
+            if (mtp != null) {
+                for (Tensor t : mtp) {
+                    t.close();
+                }
+            }
         }
     }
 
@@ -284,7 +325,16 @@ public final class Qwen4Model implements AutoCloseable {
         }
         Tensor conv = copyOf(s.ple.conv);
         bytes += bytesOf(conv);
-        return new Snapshot(pos, layers, s.ple.previous.clone(), conv, bytes);
+        Tensor[] mt = null;
+        if (s.mtpState != null && s.mtpReady && s.pending != null) {
+            Qwen4Attention.State a = s.mtpState;
+            mt = new Tensor[]{copyOf(narrow(a.k, 1, 0, pos)), copyOf(narrow(a.v, 1, 0, pos)),
+                    copyOf(narrow(a.raw, 0, 0, pos)), copyOf(narrow(a.compressed, 0, 0, blocks)), copyOf(s.pending)};
+            for (Tensor x : mt) {
+                bytes += bytesOf(x);
+            }
+        }
+        return new Snapshot(pos, layers, s.ple.previous.clone(), conv, mt, bytes);
     }
 
     /**
@@ -315,6 +365,25 @@ public final class Qwen4Model implements AutoCloseable {
         }
         smile.torch.Native.copy_(s.ple.conv, snap.pleConv);
         System.arraycopy(snap.previous, 0, s.ple.previous, 0, snap.previous.length);
+        if (s.mtpState != null) {
+            if (snap.mtp != null) {
+                Tensor[] t = snap.mtp;
+                Qwen4Attention.State a = s.mtpState;
+                smile.torch.Native.copy_(narrow(a.k, 1, 0, t[0].size(1)), t[0]);
+                smile.torch.Native.copy_(narrow(a.v, 1, 0, t[1].size(1)), t[1]);
+                smile.torch.Native.copy_(narrow(a.raw, 0, 0, t[2].size(0)), t[2]);
+                if (t[3].size(0) > 0) {
+                    smile.torch.Native.copy_(narrow(a.compressed, 0, 0, t[3].size(0)), t[3]);
+                }
+                if (s.pending == null) {
+                    s.pending = keep(Tensor.zeros(new Tensor.Options().dtype(ScalarType.BFloat16).device(device()), 1, (long) args.hcCount() * args.dim()));
+                }
+                smile.torch.Native.copy_(s.pending, t[4]);
+                s.mtpReady = true;
+            } else {
+                s.mtpReady = false;
+            }
+        }
         s.position = snap.position;
     }
 
@@ -331,8 +400,21 @@ public final class Qwen4Model implements AutoCloseable {
                 attention[i].grow(a, bigger);
             }
         }
+        if (s.mtpState != null) {
+            mtp.grow(s.mtpState, bigger);
+            for (Rows g : new Rows[]{s.draftRows, s.absorbRows}) {
+                if (g != null && g.graph != null) {
+                    smile.torch.Native.cudaGraphDestroy(g.graph);
+                    g.graph = null;
+                }
+            }
+        }
         s.capacity = bigger;
         s.epoch++;
+        if (s.verify != null && s.verify.graph != null) {
+            smile.torch.Native.cudaGraphDestroy(s.verify.graph);
+            s.verify.graph = null;
+        }
         if (s.decode != null && s.decode.graph != null) {
             smile.torch.Native.cudaGraphDestroy(s.decode.graph);
             s.decode.graph = null;
@@ -473,6 +555,14 @@ public final class Qwen4Model implements AutoCloseable {
                     Tensor.pop();
                 }
             }
+            tap("stream", x);
+            if (s.mtpState != null) {
+                if (padRows != null || s.rope != null || !s.mtpReady) {
+                    s.mtpReady = false;
+                } else {
+                    mtpAbsorb(s, ids, x);
+                }
+            }
             Tensor fin = mixer.mix(x).block();
             tap("final", fin);
             Tensor last = all ? fin : narrow(fin, 0, fin.size(0) - 1, 1);
@@ -486,6 +576,26 @@ public final class Qwen4Model implements AutoCloseable {
         } finally {
             Tensor.pop();
         }
+    }
+
+    /** The token embedding table {@code [vocab, dim]} (MTP). */
+    Tensor embedTable() {
+        return embed;
+    }
+
+    /** The output head {@code [vocab, dim]} (MTP). */
+    Tensor head() {
+        return lmHead;
+    }
+
+    /** The checkpoint (MTP weights). */
+    DeepSeekCheckpoint checkpoint() {
+        return ck;
+    }
+
+    /** The model arguments. */
+    Qwen4ModelArgs modelArgs() {
+        return args;
     }
 
     /** The sparse attention layer {@code l} (tests). */
@@ -563,11 +673,455 @@ public final class Qwen4Model implements AutoCloseable {
 
     /** One decode token (fixed shapes; a CUDA graph from the second token on). */
     private Tensor decode(Session s, int token) {
+        s.mtpReady = false;                       // a plain step leaves no stream for the predictor
         return runDecode(s, prepareDecode(s, token));
     }
 
     /** {@code SMILE_QWEN4_OVERLAP=0} runs the decode steps of several requests one after the other. */
     private static final boolean OVERLAP = !"0".equals(System.getenv("SMILE_QWEN4_OVERLAP"));
+
+    /** Rows of the predictor on fixed buffers, with the CUDA graph. */
+    private static final class Rows {
+        final int rows;
+        final boolean logits;
+        final Tensor ids;
+        final Tensor stream;
+        final Tensor posF;
+        final Tensor posL;
+        final Tensor ropeF;
+        final Tensor outTok;
+        final Tensor outStream;
+        java.lang.foreign.MemorySegment graph;
+        boolean warm;
+
+        Rows(int rows, int width, boolean logits) {
+            this.rows = rows;
+            this.logits = logits;
+            var i64 = new Tensor.Options().dtype(ScalarType.Int64).device(device());
+            var f32 = new Tensor.Options().dtype(ScalarType.Float).device(device());
+            var bf = new Tensor.Options().dtype(ScalarType.BFloat16).device(device());
+            this.ids = keep(Tensor.zeros(i64, rows));
+            this.stream = keep(Tensor.zeros(bf, rows, width));
+            this.posF = keep(Tensor.zeros(f32, rows));
+            this.posL = keep(Tensor.zeros(i64, rows));
+            this.ropeF = keep(Tensor.zeros(f32, rows));
+            this.outTok = keep(Tensor.zeros(i64, rows));
+            this.outStream = keep(Tensor.zeros(bf, rows, width));
+        }
+
+        void close() {
+            if (graph != null) {
+                smile.torch.Native.cudaGraphDestroy(graph);
+                graph = null;
+            }
+            ids.close();
+            stream.close();
+            posF.close();
+            posL.close();
+            ropeF.close();
+            outTok.close();
+            outStream.close();
+        }
+    }
+
+    /** Positions of the rows {@code first, first + 1, ...} on the buffers of {@code g}. */
+    private void setPositions(Session s, Rows g, int first) {
+        float[] pf = new float[g.rows];
+        long[] pl = new long[g.rows];
+        float[] rf = new float[g.rows];
+        for (int i = 0; i < g.rows; i++) {
+            pf[i] = first + i;
+            pl[i] = first + i;
+            rf[i] = first + i + s.ropeDelta;
+        }
+        set(g.posF, Tensor.of(pf).to(device()));
+        set(g.posL, Tensor.of(pl).to(device()));
+        set(g.ropeF, Tensor.of(rf).to(device()));
+    }
+
+    private void rowsBody(Session s, Rows g) {
+        Tensor[] out = mtp.rows(g.ids, g.stream, s.mtpState, g.posF, g.posL, g.ropeF, g.logits);
+        if (out[0] != null) {
+            set(g.outTok, out[0]);
+        }
+        set(g.outStream, out[1]);
+    }
+
+    /** Runs the predictor rows: eagerly the first time, then through a CUDA graph. */
+    private void runRows(Session s, Rows g) {
+        if (!g.warm) {
+            AutoScope scope = new AutoScope();
+            Tensor.push(scope);
+            try (var guard = Tensor.noGradGuard()) {
+                rowsBody(s, g);
+            } finally {
+                Tensor.pop();
+            }
+            g.warm = true;
+            return;
+        }
+        if (g.graph == null) {
+            g.graph = smile.torch.Native.cudaGraphCreate();
+            smile.torch.Native.cudaGraphCaptureBegin(g.graph, device().index());
+            AutoScope scope = new AutoScope();
+            Tensor.push(scope);
+            try (var guard = Tensor.noGradGuard()) {
+                rowsBody(s, g);
+            } finally {
+                smile.torch.Native.cudaGraphCaptureEnd(g.graph);
+                Tensor.pop();
+            }
+        }
+        smile.torch.Native.cudaGraphReplay(g.graph);
+    }
+
+    /** Feeds a prefilled chunk to the predictor: the pairs (stream of token i, token i + 1); the last stream waits. */
+    private void mtpAbsorb(Session s, int[] ids, Tensor x) {
+        int t = ids.length;
+        long width = (long) args.hcCount() * args.dim();
+        Tensor streams = null;
+        int[] tokens = null;
+        int start = 0;
+        if (s.pending != null) {
+            streams = t > 1 ? cat(0, s.pending, narrow(x, 0, 0, t - 1)) : s.pending;
+            tokens = ids;
+            start = s.position - 1;
+        } else if (t > 1) {
+            streams = narrow(x, 0, 0, t - 1);
+            tokens = java.util.Arrays.copyOfRange(ids, 1, t);
+            start = s.position;
+        }
+        if (streams != null) {
+            mtp.forward(tokens, streams, s.mtpState, start, false);
+        }
+        if (s.pending == null) {
+            s.pending = keep(Tensor.zeros(new Tensor.Options().dtype(ScalarType.BFloat16).device(device()), 1, width));
+        }
+        smile.torch.Native.copy_(s.pending, narrow(x, 0, t - 1, 1));
+    }
+
+    /**
+     * Whether the request can speculate: the predictor is loaded and it has seen every token so far.
+     *
+     * @param s the request.
+     * @return {@code true} when {@link #speculate} may be called.
+     */
+    public boolean canSpeculate(Session s) {
+        return mtp != null && s.mtpReady && s.pending != null && s.position > 0;
+    }
+
+    /** Whether the checkpoint has a predictor that is enabled. */
+    public boolean hasPredictor() {
+        return mtp != null;
+    }
+
+    /**
+     * One speculative round: the predictor drafts {@code k} tokens after {@code last} (the committed token that has no cache
+     * entry yet), the main model verifies {@code [last, drafts]} in one window, the longest accepted prefix and one more token
+     * are returned and the states of the rejected rows are rolled back.
+     *
+     * @param s           the request, at the position of {@code last}.
+     * @param last        the last committed token.
+     * @param k           the number of drafts.
+     * @param temperature the sampling temperature (0: greedy).
+     * @param topp        the nucleus probability.
+     * @return the tokens the round produced (at least one); the last one is the next token to process.
+     */
+    public int[] speculate(Session s, int last, int k, double temperature, double topp) {
+        int p0 = s.position;
+        ensureCapacity(s, p0 + k + 2);
+        mtp.prepare(s.mtpState);
+        int width = args.hcCount() * args.dim();
+        if (s.draftRows == null) {
+            s.draftRows = new Rows(1, width, true);
+        }
+        if (s.draftBuf == null || s.draftBuf.size(0) != k) {
+            if (s.draftBuf != null) {
+                s.draftBuf.close();
+            }
+            s.draftBuf = keep(Tensor.zeros(new Tensor.Options().dtype(ScalarType.Int64).device(device()), k));
+        }
+        Rows g = s.draftRows;
+        for (int j = 0; j < k; j++) {
+            setPositions(s, g, p0 - 1 + j);
+            if (j == 0) {
+                set(g.ids, Tensor.of(new long[]{last}).to(device()));
+                set(g.stream, s.pending);
+            } else {
+                set(g.ids, g.outTok);
+                set(g.stream, g.outStream);
+            }
+            runRows(s, g);
+            set(narrow(s.draftBuf, 0, j, 1), g.outTok);
+        }
+        long[] dl = s.draftBuf.to(smile.deep.tensor.Device.CPU()).longArray();
+        int[] window = new int[k + 1];
+        window[0] = last;
+        for (int j = 0; j < k; j++) {
+            window[j + 1] = (int) dl[j];
+        }
+        Tensor logits = verify(s, window);
+        int m = 0;
+        int next;
+        if (temperature <= 0) {
+            long[] am = s.verify.argmax.to(smile.deep.tensor.Device.CPU()).longArray();
+            while (m < k && am[m] == dl[m]) {
+                m++;
+            }
+            next = (int) am[m];
+        } else {
+            next = -1;
+            for (int r = 0; r <= k; r++) {
+                Tensor row = o("aten::select.int", logits, 0L, (long) r);
+                int tok;
+                try (Tensor sampled = smile.llm.engine.Sampling.sampleNext(row, temperature, topp);
+                     Tensor cpu = sampled.to(smile.deep.tensor.Device.CPU())) {
+                    tok = (int) cpu.longArray()[0];
+                }
+                if (r < k && tok == dl[r]) {
+                    m++;
+                } else {
+                    next = tok;
+                    break;
+                }
+            }
+        }
+        logits.close();
+        commit(s, m);
+        if (m > 0) {
+            if (s.absorbRows == null || s.absorbRows.rows != k) {
+                if (s.absorbRows != null) {
+                    s.absorbRows.close();
+                }
+                s.absorbRows = new Rows(k, width, false);
+            }
+            Rows a = s.absorbRows;
+            set(a.ids, s.draftBuf);
+            set(a.stream, narrow(s.verify.stream, 0, 0, k));
+            setPositions(s, a, p0);
+            runRows(s, a);
+        }
+        set(s.pending, narrow(s.verify.stream, 0, m, 1));
+        int[] out = new int[m + 1];
+        for (int j = 0; j < m; j++) {
+            out[j] = (int) dl[j];
+        }
+        out[m] = next;
+        return out;
+    }
+
+    /** The verify window of one request: {@code rows} tokens as one CUDA graph, with the states saved after every row. */
+    private static final class Verify {
+        final int rows;
+        final Tensor ids;
+        final Tensor posF;
+        final Tensor posL;
+        final Tensor ropeF;
+        final Tensor pleRows;
+        final Tensor pleWindow;
+        final Tensor stream;               // [rows, hc * dim] the streams after the last layer (input of the predictor)
+        final Tensor argmax;               // int64 [rows]
+        Tensor logits;
+        java.lang.foreign.MemorySegment graph;
+        boolean warm;
+        long[] savedPrevious;
+        int[] tokens;
+
+        Verify(int rows, int pleRowCount, Tensor pleWindow, int streamWidth) {
+            this.rows = rows;
+            this.pleWindow = pleWindow;
+            this.ids = keep(Tensor.zeros(new Tensor.Options().dtype(ScalarType.Int64).device(device()), rows));
+            this.posF = keep(Tensor.zeros(new Tensor.Options().dtype(ScalarType.Float).device(device()), rows));
+            this.posL = keep(Tensor.zeros(new Tensor.Options().dtype(ScalarType.Int64).device(device()), rows));
+            this.ropeF = keep(Tensor.zeros(new Tensor.Options().dtype(ScalarType.Float).device(device()), rows));
+            this.pleRows = keep(Tensor.zeros(new Tensor.Options().dtype(ScalarType.UInt8).device(device()), (long) rows * pleRowCount, 128));
+            this.stream = keep(Tensor.zeros(new Tensor.Options().dtype(ScalarType.BFloat16).device(device()), rows, streamWidth));
+            this.argmax = keep(Tensor.zeros(new Tensor.Options().dtype(ScalarType.Int64).device(device()), rows));
+        }
+
+        void close() {
+            if (graph != null) {
+                smile.torch.Native.cudaGraphDestroy(graph);
+                graph = null;
+            }
+            ids.close();
+            posF.close();
+            posL.close();
+            ropeF.close();
+            pleRows.close();
+            stream.close();
+            argmax.close();
+            if (pleWindow != null) {
+                pleWindow.close();
+            }
+            if (logits != null) {
+                logits.close();
+            }
+        }
+    }
+
+    private Tensor[][][] gdnCheckpoints;      // [layer][conv | recurrent][1]: shared by all requests (a round is verified, accepted and restored at once)
+    private int checkpointRows;
+
+    private void ensureCheckpoints(int rows) {
+        if (gdnCheckpoints != null && checkpointRows == rows) {
+            return;
+        }
+        gdnCheckpoints = new Tensor[args.numLayers()][][];
+        for (int l = 0; l < gdnCheckpoints.length; l++) {
+            if (gdn[l] != null) {
+                gdnCheckpoints[l] = gdn[l].newCheckpoints(rows);
+            }
+        }
+        checkpointRows = rows;
+    }
+
+    /**
+     * Runs a window of tokens of one request: row {@code r} is the token at position {@code position + r}. The caches and the
+     * states advance by all rows; {@link #commit} keeps the accepted prefix. The streams after the last layer are in
+     * {@link #verifyStream}.
+     *
+     * @param s      the request.
+     * @param tokens the tokens: the last committed token and the drafts.
+     * @return the logits of every row {@code [rows, vocab]} float32.
+     */
+    public Tensor verify(Session s, int[] tokens) {
+        int r = tokens.length;
+        ensureCheckpoints(r);
+        ensureCapacity(s, s.position + r);
+        for (int i = 0; i < s.layers.length; i++) {
+            if (s.layers[i] instanceof Qwen4Attention.State a) {
+                attention[i].ensureConstants(a);
+            }
+        }
+        Verify v = s.verify;
+        if (v == null || v.rows != r) {
+            if (v != null) {
+                v.close();
+            }
+            int pleRowCount = args.headsPerNgram() * (args.ngramSize() - 1);
+            v = new Verify(r, pleRowCount, ple != null ? ple.newWindow(r) : null, args.hcCount() * args.dim());
+            s.verify = v;
+        }
+        long[] idl = new long[r];
+        float[] pf = new float[r];
+        long[] pl = new long[r];
+        float[] rf = new float[r];
+        for (int i = 0; i < r; i++) {
+            idl[i] = tokens[i];
+            pf[i] = s.position + i;
+            pl[i] = s.position + i;
+            rf[i] = s.position + i + s.ropeDelta;
+        }
+        v.tokens = tokens.clone();
+        if (ple != null) {
+            v.savedPrevious = s.ple.previous.clone();
+            Tensor rows = ple.rows(tokens, s.ple);
+            set(v.pleRows, rows);
+            rows.close();
+        }
+        set(v.ids, Tensor.of(idl).to(device()));
+        set(v.posF, Tensor.of(pf).to(device()));
+        set(v.posL, Tensor.of(pl).to(device()));
+        set(v.ropeF, Tensor.of(rf).to(device()));
+        if (!v.warm) {
+            AutoScope scope = new AutoScope();
+            Tensor.push(scope);
+            try (var guard = Tensor.noGradGuard()) {
+                Tensor logits = verifyBody(s, v);
+                logits.promoteToParent();
+                v.warm = true;
+                return logits;
+            } finally {
+                Tensor.pop();
+            }
+        }
+        if (v.graph == null) {
+            v.graph = smile.torch.Native.cudaGraphCreate();
+            smile.torch.Native.cudaGraphCaptureBegin(v.graph, device().index());
+            Tensor out;
+            AutoScope scope = new AutoScope();
+            Tensor.push(scope);
+            try (var guard = Tensor.noGradGuard()) {
+                out = verifyBody(s, v);
+                out.promoteToParent();
+            } finally {
+                smile.torch.Native.cudaGraphCaptureEnd(v.graph);
+                Tensor.pop();
+            }
+            if (v.logits != null) {
+                v.logits.close();
+            }
+            v.logits = keep(out);
+        }
+        smile.torch.Native.cudaGraphReplay(v.graph);
+        return o("aten::clone", v.logits);
+    }
+
+    /** The streams after the last layer of the last {@link #verify} of the request {@code [rows, hc * dim]}. */
+    public Tensor verifyStream(Session s) {
+        return s.verify.stream;
+    }
+
+    /**
+     * Keeps the first {@code accepted + 1} rows of the last {@link #verify}: the position advances and the states of the
+     * rows after them are rolled back.
+     *
+     * @param s        the request.
+     * @param accepted the number of drafts accepted (0 to rows - 1).
+     */
+    public void commit(Session s, int accepted) {
+        Verify v = s.verify;
+        if (accepted < v.rows - 1) {
+            for (int l = 0; l < s.layers.length; l++) {
+                if (s.layers[l] instanceof Qwen4Gdn.State g) {
+                    gdn[l].restore(g, gdnCheckpoints[l], accepted);
+                }
+            }
+            if (ple != null) {
+                ple.restore(s.ple, v.pleWindow, accepted + 1);
+                System.arraycopy(v.savedPrevious, 0, s.ple.previous, 0, v.savedPrevious.length);
+                ple.rows(java.util.Arrays.copyOf(v.tokens, accepted + 1), s.ple).close();
+            }
+        }
+        s.position += accepted + 1;
+        s.decodeSteps = Math.max(s.decodeSteps, 1);
+    }
+
+    /** The window of tokens as device operators on the fixed input buffers of the verify graph. */
+    private Tensor verifyBody(Session s, Verify v) {
+        int r = v.rows;
+        Tensor emb = o("aten::embedding", embed, v.ids);                                        // [R, dim]
+        Tensor x = cat(1, emb, emb, emb, emb);
+        for (int l = 0; l < args.numLayers(); l++) {
+            if (l == args.pleLayer() && ple != null) {
+                x = ple.apply(x, v.pleRows, r, s.ple, v.pleWindow);
+            }
+            Qwen4Hc.Mixed m = attnHc[l].mix(x);
+            Tensor a;
+            if (args.fullAttention()[l]) {
+                Tensor[] parts = new Tensor[r];
+                for (int i = 0; i < r; i++) {
+                    parts[i] = attention[l].decode(narrow(m.block(), 0, i, 1), (Qwen4Attention.State) s.layers[l],
+                            narrow(v.posF, 0, i, 1), narrow(v.posL, 0, i, 1), narrow(v.ropeF, 0, i, 1));
+                }
+                a = r == 1 ? parts[0] : cat(0, parts);
+            } else {
+                a = gdn[l].window(m.block(), (Qwen4Gdn.State) s.layers[l], gdnCheckpoints[l]);
+                if (a == null) {
+                    throw new IllegalStateException("the DeltaNet window is not available");
+                }
+            }
+            x = attnHc[l].combine(x, a, m.normed());
+            Qwen4Hc.Mixed m2 = mlpHc[l].mix(x);
+            x = mlpHc[l].combine(x, moe[l].forward(m2.block()), m2.normed());
+        }
+        smile.torch.Native.copy_(v.stream, x);
+        Tensor fin = mixer.mix(x).block();
+        Tensor logits = o("aten::contiguous", f32(linear(fin, lmHead)));                       // [R, vocab]
+        set(v.argmax, o("aten::argmax", logits, -1L, false));
+        return logits;
+    }
 
     /** {@code SMILE_QWEN4_BATCH=0} never batches the decode steps of several requests into one graph. */
     private static final boolean BATCHING = !"0".equals(System.getenv("SMILE_QWEN4_BATCH"));
@@ -633,6 +1187,9 @@ public final class Qwen4Model implements AutoCloseable {
 
     private Tensor[] decodeGroup(Session[] ss, int[] tokens) {
         int b = ss.length;
+        for (Session s : ss) {
+            s.mtpReady = false;
+        }
         for (Session s : ss) {
             ensureCapacity(s, s.position + 1);
             for (int i = 0; i < s.layers.length; i++) {
@@ -780,6 +1337,7 @@ public final class Qwen4Model implements AutoCloseable {
                 out[i] = forward(s, new int[]{tokens[i]});
                 continue;
             }
+            s.mtpReady = false;
             Decode d = prepareDecode(s, tokens[i]);
             if (s.decodeSteps >= 1 && d.graph != null) {
                 smile.torch.Native.cudaGraphReplayAsync(d.graph);
