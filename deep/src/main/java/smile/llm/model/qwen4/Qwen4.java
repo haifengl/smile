@@ -405,6 +405,11 @@ public final class Qwen4 implements LanguageModel, ModelExecutor {
     }
 
     @Override
+    public boolean supportsMultimodalPrefixReuse() {
+        return prefixCache != null;
+    }
+
+    @Override
     public Tensor prefillMultimodal(int requestId, smile.llm.engine.MultimodalPrompt prompt, int from, int to) {
         if (!(prompt instanceof Qwen4Multimodal mm)) {
             throw new IllegalArgumentException("not a Qwen4 prompt");
@@ -414,32 +419,56 @@ public final class Qwen4 implements LanguageModel, ModelExecutor {
             throw new IllegalStateException("request " + requestId + " is at position " + s.position() + ", not " + from);
         }
         int[] ids = mm.inputIds();
+        int[] key = mm.cacheKey();
         try (var guard = Tensor.noGradGuard()) {
-            if (from == 0) {
-                model.setRope(s, mm.rope, mm.ropeDelta);
-                List<Tensor> parts = new ArrayList<>();
-                for (Qwen4Vision.Image image : mm.images) {
-                    Tensor f = model.vision().encode(image);
-                    f.detachFromScopes();
-                    parts.add(f);
-                }
-                Tensor all = parts.size() == 1 ? parts.get(0) : smile.torch.Aten.one("aten::cat", parts.toArray(new Tensor[0]), 0L);
-                all.detachFromScopes();
-                features.put(requestId, all);
-            }
+            model.setRope(s, mm.rope, mm.ropeDelta);
             Tensor all = features.get(requestId);
+            if (all == null) {
+                boolean needed = false;                      // a resumed request may have no image left to encode
+                for (int i = from; i < ids.length && !needed; i++) {
+                    needed = ids[i] == mm.imagePad;
+                }
+                if (needed) {
+                    List<Tensor> parts = new ArrayList<>();
+                    for (Qwen4Vision.Image image : mm.images) {
+                        Tensor f = model.vision().encode(image);
+                        f.detachFromScopes();
+                        parts.add(f);
+                    }
+                    all = parts.size() == 1 ? parts.get(0) : smile.torch.Aten.one("aten::cat", parts.toArray(new Tensor[0]), 0L);
+                    all.detachFromScopes();
+                    features.put(requestId, all);
+                }
+            }
+            List<Integer> cuts = snapshotCuts(key, from, to);
+            List<Integer> ends = new ArrayList<>(cuts);
+            if (ends.isEmpty() || ends.get(ends.size() - 1) != to) {
+                ends.add(to);
+            }
             int before = 0;
             for (int i = 0; i < from; i++) {
                 before += ids[i] == mm.imagePad ? 1 : 0;
             }
-            List<Integer> rows = new ArrayList<>();
-            for (int i = from; i < to; i++) {
-                if (ids[i] == mm.imagePad) {
-                    rows.add(i - from);
+            Tensor logits = null;
+            int start = from;
+            for (int end : ends) {
+                if (logits != null) {
+                    logits.close();
+                }
+                List<Integer> rows = new ArrayList<>();
+                for (int i = start; i < end; i++) {
+                    if (ids[i] == mm.imagePad) {
+                        rows.add(i - start);
+                    }
+                }
+                Tensor chunk = rows.isEmpty() ? null : narrowRows(all, before, rows.size());
+                before += rows.size();
+                logits = model.forward(s, Arrays.copyOfRange(ids, start, end), rows.stream().mapToInt(Integer::intValue).toArray(), chunk);
+                start = end;
+                if (cuts.contains(end)) {
+                    prefixCache.put(new Qwen4PrefixCache.Entry(Arrays.copyOf(key, end), model.snapshot(s)));
                 }
             }
-            Tensor chunk = rows.isEmpty() ? null : narrowRows(all, before, rows.size());
-            Tensor logits = model.forward(s, Arrays.copyOfRange(ids, from, to), rows.stream().mapToInt(Integer::intValue).toArray(), chunk);
             if (to < ids.length) {
                 logits.close();
                 return Tensor.zeros(new Tensor.Options().dtype(ScalarType.Float), 1);

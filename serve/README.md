@@ -691,7 +691,7 @@ layer with a 20.5 GB fp8 table) runs on **one A100-80GB**: 38 GB of weights on t
 `config.json` (`model_type` `qwen4_moe`) or a repo id containing `qwen4-`; the chat format is the checkpoint's own (`reasoning_effort` `xhigh` / `high` /
 `low` / `off`, or `thinking: disabled`; OpenAI-style `none`, `minimal`, `medium` and `max` are mapped to the nearest), the model thinks before it answers and the
 reasoning is hidden like for the other reasoning models. Prefix reuse keeps whole-request snapshots of the state (the DeltaNet states cannot be rewound; `-Dsmile.qwen4.prefix.cache.mb`,
-default 4096; `-Dsmile.qwen4.prefix.min.tokens`, default 512): a second question about the same 9,021-token document takes 1.1 s instead of 8.7 s. Images are supported (the checkpoint's 27-layer vision tower with 3-axis rotary positions: 18 of 18 generated image questions correct, colours, counting, OCR, sums, positions, a bar chart; image prompts take no part in prefix reuse); video and MTP speculation are not implemented yet.
+default 4096; `-Dsmile.qwen4.prefix.min.tokens`, default 512): a second question about the same 9,021-token document takes 1.1 s instead of 8.7 s. Images are supported (the checkpoint's 27-layer vision tower with 3-axis rotary positions: 18 of 18 generated image questions correct, colours, counting, OCR, sums, positions, a bar chart; image prompts take part in prefix reuse, keyed by the image source: a repeated image prompt resumes from a snapshot, a different image never hits); video and MTP speculation are not implemented yet.
 
 Measured on one A100-80GB (luna3), through HTTP unless noted:
 

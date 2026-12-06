@@ -91,11 +91,11 @@ final class Qwen4Vision implements AutoCloseable {
     }
 
     /** One preprocessed image. */
-    record Image(Tensor pixels, int[] grid, int tokens) { }
+    record Image(Tensor pixels, int[] grid, int tokens, String key) { }
 
     Image preprocess(String url) throws IOException {
         QwenVlProcessor.ImagePatches p = processor.image(url);
-        return new Image(p.pixelValues(), p.gridThw(), args.mergedTokens(p.gridThw()[0], p.gridThw()[1], p.gridThw()[2]));
+        return new Image(p.pixelValues(), p.gridThw(), args.mergedTokens(p.gridThw()[0], p.gridThw()[1], p.gridThw()[2]), url);
     }
 
     /**

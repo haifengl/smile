@@ -45,6 +45,34 @@ public final class Qwen4Multimodal implements MultimodalPrompt {
         return inputIds;
     }
 
+    /**
+     * The prefix cache key: the ids with every image placeholder replaced by an id (above the vocabulary) that identifies the
+     * image and the position inside it.
+     */
+    @Override
+    public int[] cacheKey() {
+        int[] key = inputIds.clone();
+        int image = -1;
+        int offset = 0;
+        boolean inRun = false;
+        for (int i = 0; i < key.length; i++) {
+            if (key[i] != imagePad) {
+                inRun = false;
+                continue;
+            }
+            if (!inRun) {
+                image++;
+                offset = 0;
+                inRun = true;
+            }
+            int h = images.get(image).key().hashCode();
+            h = h * 0x9E3779B1 + images.get(image).grid()[0] * 31 + images.get(image).grid()[1] * 7 + images.get(image).grid()[2];
+            key[i] = 0x40000000 | ((h * 31 + offset) & 0x3fffffff);
+            offset++;
+        }
+        return key;
+    }
+
     @Override
     public boolean hasVision() {
         return !images.isEmpty();
