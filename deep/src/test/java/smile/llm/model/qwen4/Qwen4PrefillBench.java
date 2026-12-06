@@ -37,7 +37,7 @@ public class Qwen4PrefillBench {
             ids[i] = c.get("ids").get(i % m).asInt();
         }
         try (Qwen4Model model = Qwen4Model.load(args[0], 0, Byte.parseByte(args[4]))) {
-            for (int rep = 0; rep < 1; rep++) {
+            for (int rep = 0; rep < 3; rep++) {
                 Qwen4Model.Session s = model.newSession(n + 16);
                 long t0 = System.nanoTime();
                 float[] lg = model.forward(s, ids).to(Device.CPU()).floatArray();

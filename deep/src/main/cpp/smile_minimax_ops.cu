@@ -1315,14 +1315,30 @@ __global__ void __launch_bounds__(256, 1) q4_sparse_prefill_kernel(
         float vf[8];
         #pragma unroll
         for (int i = 0; i < 8; i++) vf[i] = __bfloat162float(vb[i]);
+        // The running maximum rarely grows after the first tokens, so the rescale of the accumulators (and its exponential) is
+        // skipped for a head whose maximum did not change; the test is warp-uniform for the common case (no head changes).
+        bool grew = false;
         #pragma unroll
         for (int h = 0; h < REP; h++) {
-            const float mn = fmaxf(m[h], s[h]);
-            const float alpha = __expf(m[h] - mn), pe = __expf(s[h] - mn);
-            l[h] = l[h] * alpha + pe;
-            m[h] = mn;
+            grew |= s[h] > m[h];
+        }
+        if (__any_sync(0xffffffffu, grew)) {
             #pragma unroll
-            for (int i = 0; i < 8; i++) acc[h][i] = fmaf(pe, vf[i], acc[h][i] * alpha);
+            for (int h = 0; h < REP; h++) {
+                const float mn = fmaxf(m[h], s[h]);
+                const float alpha = __expf(m[h] - mn);
+                l[h] *= alpha;
+                m[h] = mn;
+                #pragma unroll
+                for (int i = 0; i < 8; i++) acc[h][i] *= alpha;
+            }
+        }
+        #pragma unroll
+        for (int h = 0; h < REP; h++) {
+            const float pe = __expf(s[h] - m[h]);
+            l[h] += pe;
+            #pragma unroll
+            for (int i = 0; i < 8; i++) acc[h][i] = fmaf(pe, vf[i], acc[h][i]);
         }
     }
     #pragma unroll
