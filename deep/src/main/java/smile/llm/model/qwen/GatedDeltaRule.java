@@ -34,7 +34,7 @@ import smile.util.AutoScope;
  *
  * @author Haifeng Li
  */
-final class GatedDeltaRule {
+public final class GatedDeltaRule {
     private static final Logger logger = LoggerFactory.getLogger(GatedDeltaRule.class);
     /** Avoid spamming once per linear layer / forward step. */
     private static final AtomicBoolean javaFallbackWarned = new AtomicBoolean(false);
@@ -98,7 +98,7 @@ final class GatedDeltaRule {
      * Fused {@code beta = sigmoid(b)} and decay gate {@code g}. Returns
      * {@code [g, beta]}, both float when the native path is used.
      */
-    static Tensor[] computeBetaAndDecayGate(Tensor a, Tensor b, Tensor aLogF, Tensor dtBiasF) {
+    public static Tensor[] computeBetaAndDecayGate(Tensor a, Tensor b, Tensor aLogF, Tensor dtBiasF) {
         Tensor[] fused = smile.torch.Native.gatedDeltaComputeGates(a, b, aLogF, dtBiasF);
         if (fused != null) {
             return fused;
@@ -109,7 +109,7 @@ final class GatedDeltaRule {
     }
 
     /** Repeat K/V heads along the head axis ({@code [B,S,H,D] → [B,S,H*rep,D]}). */
-    static Tensor repeatHeads(Tensor x, int rep) {
+    public static Tensor repeatHeads(Tensor x, int rep) {
         if (rep <= 1) {
             return x;
         }
@@ -128,7 +128,7 @@ final class GatedDeltaRule {
     }
 
     /** L2-normalize along the last dimension. */
-    static Tensor l2norm(Tensor x) {
+    public static Tensor l2norm(Tensor x) {
         try (Tensor x2 = x.mul(x);
              Tensor s = x2.sum(-1, true);
              Tensor inv = s.add(1e-6).rsqrt_()) {
@@ -160,7 +160,7 @@ final class GatedDeltaRule {
      * @param weight    {@code [C, K]} depthwise kernel (no bias).
      * @return SiLU-activated conv output {@code [B, C, L]}.
      */
-    static Tensor causalConv1dUpdate(Tensor hidden, Tensor convState, Tensor weight) {
+    public static Tensor causalConv1dUpdate(Tensor hidden, Tensor convState, Tensor weight) {
         long batch = hidden.shape()[0];
         long channels = hidden.shape()[1];
         long seqLen = hidden.shape()[2];
@@ -306,7 +306,7 @@ final class GatedDeltaRule {
     /**
      * Causal depthwise conv for a full prefill (zero left context, then store state).
      */
-    static Tensor causalConv1dPrefill(Tensor hidden, Tensor convState, Tensor weight) {
+    public static Tensor causalConv1dPrefill(Tensor hidden, Tensor convState, Tensor weight) {
         long kernel = weight.shape()[weight.dim() - 1];
         long stateLen = kernel - 1;
         long batch = hidden.shape()[0];
@@ -381,7 +381,7 @@ final class GatedDeltaRule {
      * @param qkL2norm      apply L2 norm to Q/K inside the kernel
      * @return (output {@code [B,S,H,Dv]}, finalState or null)
      */
-    static smile.util.Tuple2<Tensor, Tensor> recurrentGatedDeltaRule(
+    public static smile.util.Tuple2<Tensor, Tensor> recurrentGatedDeltaRule(
             Tensor query, Tensor key, Tensor value, Tensor g, Tensor beta,
             Tensor initialState, boolean outputState, boolean qkL2norm) {
 

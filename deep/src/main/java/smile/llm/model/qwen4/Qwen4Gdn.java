@@ -1,0 +1,113 @@
+/*
+ * Copyright (c) 2010-2026 Haifeng Li. All rights reserved.
+ *
+ * SMILE is free software: you can redistribute it and/or modify
+ * it under the terms of the GNU General Public License as published by
+ * the Free Software Foundation, either version 3 of the License, or
+ * (at your option) any later version.
+ *
+ * SMILE is distributed in the hope that it will be useful, but
+ * WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
+ * GNU General Public License for more details.
+ *
+ * You should have received a copy of the GNU General Public License
+ * along with SMILE. If not, see <https://www.gnu.org/licenses/>.
+ */
+package smile.llm.model.qwen4;
+
+import smile.deep.tensor.ScalarType;
+import smile.deep.tensor.Tensor;
+import smile.llm.model.deepseek.DeepSeekCheckpoint;
+import smile.llm.model.qwen.GatedDeltaRule;
+import static smile.llm.model.qwen4.Qx.*;
+
+/** The Gated DeltaNet layer (the Qwen3.5 linear attention) for one request at a time. */
+final class Qwen4Gdn {
+    private final Qwen4ModelArgs args;
+    private final int keyDim;
+    private final int valueDim;
+    private final int convDim;
+    private final Tensor inProjQkv;
+    private final Tensor inProjZ;
+    private final Tensor inProjA;
+    private final Tensor inProjB;
+    private final Tensor outProj;
+    private final Tensor convWeight;      // [convDim, kernel]
+    private final Tensor aLog;            // float [Hv]
+    private final Tensor dtBias;          // float [Hv]
+    private final Tensor normWeight;      // float [Dv]
+
+    /** The recurrent state of one request. */
+    static final class State {
+        final Tensor conv;                // [1, convDim, kernel-1] bfloat16
+        final Tensor recurrent;           // [1, Hv, Dk, Dv] float32
+
+        State(Tensor conv, Tensor recurrent) {
+            this.conv = conv;
+            this.recurrent = recurrent;
+        }
+    }
+
+    Qwen4Gdn(DeepSeekCheckpoint ck, String prefix, Qwen4ModelArgs args) {
+        this.args = args;
+        this.keyDim = args.linearKeyHeads() * args.linearKeyDim();
+        this.valueDim = args.linearValueHeads() * args.linearValueDim();
+        this.convDim = 2 * keyDim + valueDim;
+        String p = prefix + "linear_attn.";
+        this.inProjQkv = load(ck, p + "in_proj_qkv.weight");
+        this.inProjZ = load(ck, p + "in_proj_z.weight");
+        this.inProjA = load(ck, p + "in_proj_a.weight");
+        this.inProjB = load(ck, p + "in_proj_b.weight");
+        this.outProj = load(ck, p + "out_proj.weight");
+        this.convWeight = keep(reshape(ck.get(p + "conv1d.weight").to(device()), convDim, args.convKernel()));
+        this.aLog = keep(f32(ck.get(p + "A_log").to(device())));
+        this.dtBias = keep(f32(ck.get(p + "dt_bias").to(device())));
+        this.normWeight = keep(f32(ck.get(p + "norm.weight").to(device())));
+    }
+
+    State newState() {
+        var bf = new Tensor.Options().dtype(ScalarType.BFloat16).device(device());
+        var fl = new Tensor.Options().dtype(ScalarType.Float).device(device());
+        return new State(keep(Tensor.zeros(bf, 1, convDim, args.convKernel() - 1)),
+                keep(Tensor.zeros(fl, 1, args.linearValueHeads(), args.linearKeyDim(), args.linearValueDim())));
+    }
+
+    /**
+     * The layer on a chunk of tokens.
+     *
+     * @param x  the block input {@code [T, dim]} (bfloat16).
+     * @param st the request's state (updated).
+     * @return {@code [T, dim]} bfloat16.
+     */
+    Tensor forward(Tensor x, State st) {
+        long t = x.size(0);
+        int hk = args.linearKeyHeads();
+        int hv = args.linearValueHeads();
+        int dk = args.linearKeyDim();
+        int dv = args.linearValueDim();
+        Tensor mixedRaw = linear(x, inProjQkv);                                              // [T, convDim]
+        Tensor z = reshape(linear(x, inProjZ), t * hv, dv);
+        Tensor b = reshape(linear(x, inProjB), 1, t, hv);
+        Tensor a = reshape(linear(x, inProjA), 1, t, hv);
+        Tensor mixed = contiguous(o("aten::transpose.int", reshape(mixedRaw, 1, t, convDim), 1L, 2L));   // [1, convDim, T]
+        Tensor conv = GatedDeltaRule.causalConv1dUpdate(mixed, st.conv, convWeight.to(ScalarType.BFloat16));
+        Tensor mc = contiguous(o("aten::transpose.int", conv, 1L, 2L));                       // [1, T, convDim]
+        Tensor q = reshape(contiguous(narrow(mc, 2, 0, keyDim)), 1, t, hk, dk);
+        Tensor k = reshape(contiguous(narrow(mc, 2, keyDim, keyDim)), 1, t, hk, dk);
+        Tensor v = reshape(contiguous(narrow(mc, 2, 2L * keyDim, valueDim)), 1, t, hv, dv);
+        int rep = hv / hk;
+        if (rep > 1) {
+            q = GatedDeltaRule.repeatHeads(q, rep);
+            k = GatedDeltaRule.repeatHeads(k, rep);
+        }
+        Tensor[] gates = GatedDeltaRule.computeBetaAndDecayGate(a, b, aLog, dtBias);
+        Tensor core = GatedDeltaRule.recurrentGatedDeltaRule(q, k, v, gates[0], gates[1], st.recurrent, true, true)._1();
+        // gated RMS norm; this model gates with sigmoid(z) (config output_gate_type), not silu(z)
+        Tensor c = f32(reshape(core, t * hv, dv));
+        Tensor var = o("aten::mean.dim", mul(c, c), new long[]{-1}, true);
+        Tensor normed = mul(mul(c, o("aten::rsqrt", o("aten::add.Scalar", var, args.normEps()))), normWeight);
+        Tensor gated = bf16(mul(normed, sigmoid(f32(z))));
+        return linear(reshape(gated, t, valueDim), outProj);
+    }
+}

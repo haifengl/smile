@@ -1,0 +1,229 @@
+/*
+ * Copyright (c) 2010-2026 Haifeng Li. All rights reserved.
+ *
+ * SMILE is free software: you can redistribute it and/or modify
+ * it under the terms of the GNU General Public License as published by
+ * the Free Software Foundation, either version 3 of the License, or
+ * (at your option) any later version.
+ *
+ * SMILE is distributed in the hope that it will be useful, but
+ * WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
+ * GNU General Public License for more details.
+ *
+ * You should have received a copy of the GNU General Public License
+ * along with SMILE. If not, see <https://www.gnu.org/licenses/>.
+ */
+package smile.llm.model.qwen4;
+
+import smile.deep.tensor.ScalarType;
+import smile.deep.tensor.Tensor;
+import smile.llm.model.deepseek.DeepSeekCheckpoint;
+import smile.torch.Native;
+import static smile.llm.model.qwen4.Qx.*;
+
+/**
+ * The full attention layer with Qwen Sparse Attention: a gated GQA attention whose keys are chosen per query by an indexer
+ * (4 heads of 128 dims scoring mean-pooled groups of 4 raw keys, top 512 groups), plus the tokens of the open group.
+ */
+final class Qwen4Attention {
+    private static final int ROWS = 64;
+
+    private final Qwen4ModelArgs args;
+    private final Tensor qProj;           // [heads * 2 * hd, dim]
+    private final Tensor kProj;
+    private final Tensor vProj;
+    private final Tensor oProj;
+    private final Tensor qNorm;           // 1 + w, float
+    private final Tensor kNorm;
+    private final Tensor indexProj;       // [(heads + 1) * 128, dim]
+    private final Tensor indexQNorm;
+    private final Tensor indexKNorm;
+    private Tensor invFreq;
+
+    /** The caches of one request. */
+    static final class State {
+        final Tensor k;                   // [cap, kvHeads, hd]
+        final Tensor v;
+        final Tensor raw;                 // [cap, indexHeadDim] raw indexer keys
+        final Tensor compressed;          // [cap / ratio + 1, indexHeadDim]
+
+        State(Tensor k, Tensor v, Tensor raw, Tensor compressed) {
+            this.k = k;
+            this.v = v;
+            this.raw = raw;
+            this.compressed = compressed;
+        }
+    }
+
+    Qwen4Attention(DeepSeekCheckpoint ck, String prefix, Qwen4ModelArgs args) {
+        this.args = args;
+        String p = prefix + "self_attn.";
+        this.qProj = load(ck, p + "q_proj.weight");
+        this.kProj = load(ck, p + "k_proj.weight");
+        this.vProj = load(ck, p + "v_proj.weight");
+        this.oProj = load(ck, p + "o_proj.weight");
+        this.qNorm = gemmaWeight(ck, p + "q_norm.weight");
+        this.kNorm = gemmaWeight(ck, p + "k_norm.weight");
+        this.indexProj = load(ck, p + "indexer.index_qk_proj.weight");
+        this.indexQNorm = gemmaWeight(ck, p + "indexer.q_layernorm.weight");
+        this.indexKNorm = gemmaWeight(ck, p + "indexer.k_layernorm.weight");
+    }
+
+    State newState(int capacity) {
+        var bf = new Tensor.Options().dtype(ScalarType.BFloat16).device(device());
+        return new State(
+                keep(Tensor.zeros(bf, capacity, args.numKvHeads(), args.headDim())),
+                keep(Tensor.zeros(bf, capacity, args.numKvHeads(), args.headDim())),
+                keep(Tensor.zeros(bf, capacity, args.indexHeadDim())),
+                keep(Tensor.zeros(bf, capacity / args.indexRatio() + 1, args.indexHeadDim())));
+    }
+
+    /** {@code [n, half]} cos and sin (float32) of the positions. */
+    private Tensor[] cosSin(Tensor positions) {
+        int half = args.ropeDim() / 2;
+        if (invFreq == null) {
+            float[] f = new float[half];
+            for (int i = 0; i < half; i++) {
+                f[i] = (float) Math.pow(args.ropeTheta(), -2.0 * i / args.ropeDim());
+            }
+            invFreq = keep(Tensor.of(f).to(device()));
+        }
+        Tensor ang = mul(unsqueeze(positions, 1), unsqueeze(invFreq, 0));
+        return new Tensor[]{o("aten::cos", ang), o("aten::sin", ang)};
+    }
+
+    /** Neox-style rotary embedding of the first {@code ropeDim} dimensions of {@code x [n, heads, d]}. */
+    private Tensor rope(Tensor x, Tensor[] cs) {
+        int rd = args.ropeDim();
+        long d = x.size(2);
+        Tensor xf = f32(x);
+        Tensor x1 = narrow(xf, 2, 0, rd / 2);
+        Tensor x2 = narrow(xf, 2, rd / 2, rd / 2);
+        Tensor cos = unsqueeze(cs[0], 1);
+        Tensor sin = unsqueeze(cs[1], 1);
+        Tensor o1 = sub(mul(x1, cos), mul(x2, sin));
+        Tensor o2 = add(mul(x2, cos), mul(x1, sin));
+        Tensor rot = cat(2, o1, o2);
+        Tensor out = rd == d ? rot : cat(2, rot, narrow(xf, 2, rd, d - rd));
+        return out.to(x.dtype());
+    }
+
+    private static void put(Tensor dst, long start, Tensor src) {
+        Native.copy_(narrow(dst, 0, start, src.size(0)), src);
+    }
+
+    /**
+     * The layer on a chunk of tokens.
+     *
+     * @param x  the block input {@code [T, dim]} (bfloat16).
+     * @param st the request's caches (updated).
+     * @param p0 the position of the first token.
+     * @return {@code [T, dim]} bfloat16.
+     */
+    Tensor forward(Tensor x, State st, int p0) {
+        long t = x.size(0);
+        int nh = args.numHeads();
+        int nkv = args.numKvHeads();
+        int hd = args.headDim();
+        int ratio = args.indexRatio();
+        int ih = args.indexHeads();
+        int idim = args.indexHeadDim();
+        double eps = args.normEps();
+        Tensor positions = rangeF(p0, t);
+        Tensor[] cs = cosSin(positions);
+
+        Tensor qg = reshape(linear(x, qProj), t, nh, 2L * hd);
+        Tensor q = rope(gemmaRms(contiguous(narrow(qg, 2, 0, hd)), qNorm, eps, hd), cs);               // [T, nh, hd]
+        Tensor gate = contiguous(narrow(qg, 2, hd, hd));
+        Tensor k = rope(gemmaRms(reshape(linear(x, kProj), t, nkv, hd), kNorm, eps, hd), cs);
+        Tensor v = reshape(linear(x, vProj), t, nkv, hd);
+        put(st.k, p0, k);
+        put(st.v, p0, v);
+
+        // indexer: queries, raw keys, pooled keys of the groups this chunk completes
+        Tensor pq = linear(x, indexProj);                                                              // [T, (ih + 1) * idim]
+        Tensor qi = rope(gemmaRms(reshape(contiguous(narrow(pq, 1, 0, (long) ih * idim)), t, ih, idim), indexQNorm, eps, idim), cs);
+        put(st.raw, p0, contiguous(narrow(pq, 1, (long) ih * idim, idim)));
+        int total = (int) (p0 + t);
+        int g0 = Math.floorDiv(p0, ratio);
+        int g1 = Math.floorDiv(total, ratio);
+        if (g1 > g0) {
+            int ng = g1 - g0;
+            Tensor groups = reshape(narrow(st.raw, 0, (long) g0 * ratio, (long) ng * ratio), ng, ratio, idim);
+            Tensor pooled = o("aten::mean.dim", f32(groups), new long[]{1}, false);                   // [ng, idim] float32
+            Tensor pooledB = pooled.to(ScalarType.BFloat16);
+            Tensor normed = gemmaRms(pooledB, indexKNorm, eps, idim);
+            Tensor gpos = o("aten::mul.Scalar", rangeF(g0, g1 - g0), (double) ratio);
+            Tensor[] gcs = cosSin(gpos);
+            put(st.compressed, g0, reshape(rope(unsqueeze(normed, 1), gcs), (long) ng, idim));
+        }
+
+        // attention, ROWS queries at a time
+        int blocks = g1;
+        int topBlocks = Math.min(args.indexBudget() / ratio, blocks);
+        java.util.List<Tensor> pieces = new java.util.ArrayList<>();
+        for (int r0 = 0; r0 < t; r0 += ROWS) {
+            int rn = (int) Math.min(ROWS, t - r0);
+            smile.util.AutoScope rowScope = new smile.util.AutoScope();
+            Tensor.push(rowScope);
+            try {
+            Tensor rowPos = narrow(positions, 0, r0, rn);                                              // float positions
+            Tensor nb = o("aten::floor", o("aten::div.Scalar", o("aten::add.Scalar", rowPos, 1.0), (double) ratio));   // [rn] visible blocks
+            Tensor qRows = narrow(qi, 0, r0, rn);                                                      // [rn, ih, idim]
+            Tensor result;
+            if (blocks == 0) {
+                // no complete group yet: only the open group's tokens
+                result = null;
+            }
+            Tensor tokens;                                                                             // [rn, W] int64, -1 = none
+            int w = args.indexBudget() + ratio - 1;
+            Tensor tailBase = o("aten::mul.Scalar", nb, (double) ratio);
+            Tensor tailOffsets = rangeF(0, ratio - 1);
+            Tensor tailTok = add(unsqueeze(tailBase, 1), unsqueeze(tailOffsets, 0));                   // [rn, ratio-1]
+            Tensor tailValid = o("aten::le.Tensor", tailTok, unsqueeze(rowPos, 1));
+            Tensor tailIds = o("aten::where.ScalarOther", tailValid, tailTok, -1.0).to(ScalarType.Int64);
+            if (topBlocks > 0) {
+                Tensor comp = narrow(st.compressed, 0, 0, blocks);                                     // [B, idim]
+                Tensor scores = o("aten::matmul", reshape(qRows, (long) rn * ih, idim), o("aten::t", comp));   // [rn*ih, B]
+                scores = o("aten::sum.dim_IntList", o("aten::relu", f32(reshape(scores, rn, ih, blocks))), new long[]{1}, false);   // [rn, B]
+                Tensor blockIdx = rangeF(0, blocks);
+                Tensor invisible = o("aten::ge.Tensor", unsqueeze(blockIdx, 0), unsqueeze(nb, 1));
+                scores = o("aten::masked_fill.Scalar", scores, invisible, Double.NEGATIVE_INFINITY);
+                Tensor[] tk = many("aten::topk", scores, (long) topBlocks, 1L, true, false);
+                Tensor ok = o("aten::isfinite", tk[0]);                                                  // [rn, topBlocks]
+                Tensor offs = rangeL(ratio);
+                Tensor tok = add(unsqueeze(o("aten::mul.Scalar", tk[1], (long) ratio), 2), unsqueeze(unsqueeze(offs, 0), 0));    // [rn, topBlocks, ratio]
+                tok = o("aten::where.ScalarOther", unsqueeze(ok, 2).expand(rn, topBlocks, ratio), tok, -1L);
+                tokens = cat(1, reshape(tok, rn, (long) topBlocks * ratio), tailIds);
+            } else {
+                tokens = tailIds;
+            }
+            Tensor valid = o("aten::ge.Scalar", tokens, 0L);                                           // [rn, W']
+            Tensor safe = o("aten::clamp", tokens, 0L, null);
+            long wn = tokens.size(1);
+            Tensor flat = reshape(safe, (long) rn * wn);
+            Tensor ksel = reshape(o("aten::index_select", st.k, 0L, flat), rn, wn, nkv, hd);
+            Tensor vsel = reshape(o("aten::index_select", st.v, 0L, flat), rn, wn, nkv, hd);
+            // [rn, nkv, W, hd]
+            Tensor kt = reshape(contiguous(o("aten::permute", ksel, new long[]{0, 2, 1, 3})), (long) rn * nkv, wn, hd);
+            Tensor vt = reshape(contiguous(o("aten::permute", vsel, new long[]{0, 2, 1, 3})), (long) rn * nkv, wn, hd);
+            int per = nh / nkv;
+            Tensor qq = reshape(narrow(q, 0, r0, rn), (long) rn * nkv, per, hd);                      // heads of a kv head are contiguous
+            Tensor sc = o("aten::mul.Scalar", o("aten::bmm", f32(qq), o("aten::transpose.int", f32(kt), 1L, 2L)), 1.0 / Math.sqrt(hd));   // [rn*nkv, per, W]
+            Tensor mask = reshape(unsqueeze(valid, 1).expand(rn, nkv, wn), (long) rn * nkv, 1, wn);
+            sc = o("aten::masked_fill.Scalar", sc, o("aten::logical_not", mask), Double.NEGATIVE_INFINITY);
+            Tensor pr = o("aten::softmax.int", sc, 2L, null);
+            Tensor att = o("aten::bmm", pr, f32(vt));                                                  // [rn*nkv, per, hd]
+            Tensor o2 = reshape(att, rn, (long) nh * hd).to(ScalarType.BFloat16);
+            Tensor gated = mul(o2, sigmoid(reshape(narrow(gate, 0, r0, rn), rn, (long) nh * hd)));
+            gated.promoteToParent();
+            pieces.add(gated);
+            } finally {
+                Tensor.pop();
+            }
+        }
+        Tensor outAll = pieces.size() == 1 ? pieces.get(0) : cat(0, pieces.toArray(new Tensor[0]));
+        return linear(outAll, oProj);
+    }
+}
