@@ -65,6 +65,7 @@ public class Qwen4Generate {
                 common++;
             }
             System.out.printf("prefill %.2f s, %d decode steps %.2f s (%.1f ms/token)%n", prefill, steps, decode, 1000 * decode / steps);
+            System.out.println("profile (prefill + decode eager steps): " + Qwen4Model.profile());
             System.out.println("mine  : " + mine.replace("\n", "\\n"));
             System.out.println("oracle: " + theirs.replace("\n", "\\n"));
             System.out.println("common prefix of " + common + " characters");

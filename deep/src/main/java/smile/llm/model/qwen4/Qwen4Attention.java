@@ -27,7 +27,7 @@ import static smile.llm.model.qwen4.Qx.*;
  * (4 heads of 128 dims scoring mean-pooled groups of 4 raw keys, top 512 groups), plus the tokens of the open group.
  */
 final class Qwen4Attention {
-    private static final int ROWS = 64;
+    private static final int ROWS = Integer.getInteger("smile.qwen4.attention.rows", 256);
 
     private final Qwen4ModelArgs args;
     private final Tensor qProj;           // [heads * 2 * hd, dim]
@@ -43,7 +43,7 @@ final class Qwen4Attention {
 
     /** The caches of one request. */
     static final class State {
-        Tensor k;                         // [cap, kvHeads, hd]
+        Tensor k;                         // [kvHeads, cap, hd] (a gather over positions needs no transpose)
         Tensor v;
         Tensor raw;                       // [cap, indexHeadDim] raw indexer keys
         Tensor compressed;                // [cap / ratio + 1, indexHeadDim]; the last row is scratch
@@ -90,8 +90,8 @@ final class Qwen4Attention {
     State newState(int capacity) {
         var bf = new Tensor.Options().dtype(ScalarType.BFloat16).device(device());
         return new State(
-                keep(Tensor.zeros(bf, capacity, args.numKvHeads(), args.headDim())),
-                keep(Tensor.zeros(bf, capacity, args.numKvHeads(), args.headDim())),
+                keep(Tensor.zeros(bf, args.numKvHeads(), capacity, args.headDim())),
+                keep(Tensor.zeros(bf, args.numKvHeads(), capacity, args.headDim())),
                 keep(Tensor.zeros(bf, capacity, args.indexHeadDim())),
                 keep(Tensor.zeros(bf, capacity / args.indexRatio() + 1, args.indexHeadDim())),
                 capacity / args.indexRatio(), capacity);
@@ -100,8 +100,8 @@ final class Qwen4Attention {
     /** Grows the caches of a request to hold {@code capacity} positions (the addresses change). */
     void grow(State st, int capacity) {
         State bigger = newState(capacity);
-        put(bigger.k, 0, st.k);
-        put(bigger.v, 0, st.v);
+        Native.copy_(narrow(bigger.k, 1, 0, st.capacity), st.k);
+        Native.copy_(narrow(bigger.v, 1, 0, st.capacity), st.v);
         put(bigger.raw, 0, st.raw);
         put(bigger.compressed, 0, narrow(st.compressed, 0, 0, st.capBlocks));
         st.close();
@@ -177,8 +177,8 @@ final class Qwen4Attention {
         Tensor gate = contiguous(narrow(qg, 2, hd, hd));
         Tensor k = rope(gemmaRms(reshape(linear(x, kProj), t, nkv, hd), kNorm, eps, hd), cs);
         Tensor v = reshape(linear(x, vProj), t, nkv, hd);
-        put(st.k, p0, k);
-        put(st.v, p0, v);
+        Native.copy_(narrow(st.k, 1, p0, t), o("aten::transpose.int", k, 0L, 1L));
+        Native.copy_(narrow(st.v, 1, p0, t), o("aten::transpose.int", v, 0L, 1L));
 
         // indexer: queries, raw keys, pooled keys of the groups this chunk completes
         Tensor pq = linear(x, indexProj);                                                              // [T, (ih + 1) * idim]
@@ -224,8 +224,8 @@ final class Qwen4Attention {
             Tensor tailIds = o("aten::where.ScalarOther", tailValid, tailTok, -1.0).to(ScalarType.Int64);
             if (topBlocks > 0) {
                 Tensor comp = narrow(st.compressed, 0, 0, blocks);                                     // [B, idim]
-                Tensor scores = o("aten::matmul", reshape(qRows, (long) rn * ih, idim), o("aten::t", comp));   // [rn*ih, B]
-                scores = o("aten::sum.dim_IntList", o("aten::relu", f32(reshape(scores, rn, ih, blocks))), new long[]{1}, false);   // [rn, B]
+                Tensor scores = o("aten::mm.dtype", reshape(qRows, (long) rn * ih, idim), o("aten::t", comp), ScalarType.Float);   // [rn*ih, B] float32
+                scores = o("aten::sum.dim_IntList", o("aten::relu", reshape(scores, rn, ih, blocks)), new long[]{1}, false);   // [rn, B]
                 Tensor blockIdx = rangeF(0, blocks);
                 Tensor invisible = o("aten::ge.Tensor", unsqueeze(blockIdx, 0), unsqueeze(nb, 1));
                 scores = o("aten::masked_fill.Scalar", scores, invisible, Double.NEGATIVE_INFINITY);
@@ -242,19 +242,16 @@ final class Qwen4Attention {
             Tensor safe = o("aten::clamp", tokens, 0L, null);
             long wn = tokens.size(1);
             Tensor flat = reshape(safe, (long) rn * wn);
-            Tensor ksel = reshape(o("aten::index_select", st.k, 0L, flat), rn, wn, nkv, hd);
-            Tensor vsel = reshape(o("aten::index_select", st.v, 0L, flat), rn, wn, nkv, hd);
-            // [rn, nkv, W, hd]
-            Tensor kt = reshape(contiguous(o("aten::permute", ksel, new long[]{0, 2, 1, 3})), (long) rn * nkv, wn, hd);
-            Tensor vt = reshape(contiguous(o("aten::permute", vsel, new long[]{0, 2, 1, 3})), (long) rn * nkv, wn, hd);
+            Tensor kt = reshape(o("aten::index_select", st.k, 1L, flat), (long) nkv * rn, wn, hd);       // [nkv * rn, W, hd]
+            Tensor vt = reshape(o("aten::index_select", st.v, 1L, flat), (long) nkv * rn, wn, hd);
             int per = nh / nkv;
-            Tensor qq = reshape(narrow(q, 0, r0, rn), (long) rn * nkv, per, hd);                      // heads of a kv head are contiguous
-            Tensor sc = o("aten::mul.Scalar", o("aten::bmm", f32(qq), o("aten::transpose.int", f32(kt), 1L, 2L)), 1.0 / Math.sqrt(hd));   // [rn*nkv, per, W]
-            Tensor mask = reshape(unsqueeze(valid, 1).expand(rn, nkv, wn), (long) rn * nkv, 1, wn);
+            Tensor qq = reshape(o("aten::transpose.int", reshape(narrow(q, 0, r0, rn), rn, nkv, per, hd), 0L, 1L), (long) nkv * rn, per, hd);
+            Tensor sc = o("aten::mul.Scalar", o("aten::bmm.dtype", qq, o("aten::transpose.int", kt, 1L, 2L), ScalarType.Float), 1.0 / Math.sqrt(hd));   // [nkv*rn, per, W] float32
+            Tensor mask = reshape(unsqueeze(valid, 0).expand(nkv, rn, wn), (long) nkv * rn, 1, wn);
             sc = o("aten::masked_fill.Scalar", sc, o("aten::logical_not", mask), Double.NEGATIVE_INFINITY);
             Tensor pr = o("aten::softmax.int", sc, 2L, null);
-            Tensor att = o("aten::bmm", pr, f32(vt));                                                  // [rn*nkv, per, hd]
-            Tensor o2 = reshape(att, rn, (long) nh * hd).to(ScalarType.BFloat16);
+            Tensor att = o("aten::bmm.dtype", pr.to(ScalarType.BFloat16), vt, ScalarType.Float);                   // [nkv*rn, per, hd]
+            Tensor o2 = reshape(o("aten::transpose.int", reshape(att, nkv, rn, per, hd), 0L, 1L), rn, (long) nh * hd).to(ScalarType.BFloat16);
             Tensor gated = mul(o2, sigmoid(reshape(narrow(gate, 0, r0, rn), rn, (long) nh * hd)));
             gated.promoteToParent();
             pieces.add(gated);
@@ -312,8 +309,8 @@ final class Qwen4Attention {
         Tensor gate = contiguous(narrow(qg, 2, hd, hd));
         Tensor k = rope(gemmaRms(reshape(linear(x, kProj), 1, nkv, hd), kNorm, eps, hd), cs);
         Tensor v = reshape(linear(x, vProj), 1, nkv, hd);
-        o("aten::index_copy_", st.k, 0L, posL, k);
-        o("aten::index_copy_", st.v, 0L, posL, v);
+        o("aten::index_copy_", st.k, 1L, posL, o("aten::transpose.int", k, 0L, 1L));
+        o("aten::index_copy_", st.v, 1L, posL, o("aten::transpose.int", v, 0L, 1L));
 
         Tensor pq = linear(x, indexProj);
         Tensor qi = rope(gemmaRms(reshape(contiguous(narrow(pq, 1, 0, (long) ih * idim)), 1, ih, idim), indexQNorm, eps, idim), cs);
@@ -353,16 +350,14 @@ final class Qwen4Attention {
         Tensor valid = o("aten::ge.Scalar", tokens, 0L);
         long wn = tokens.size(1);
         Tensor flat = reshape(o("aten::clamp", tokens, 0L, null), wn);
-        Tensor ksel = reshape(o("aten::index_select", st.k, 0L, flat), 1, wn, nkv, hd);
-        Tensor vsel = reshape(o("aten::index_select", st.v, 0L, flat), 1, wn, nkv, hd);
-        Tensor kt = reshape(contiguous(o("aten::permute", ksel, new long[]{0, 2, 1, 3})), nkv, wn, hd);
-        Tensor vt = reshape(contiguous(o("aten::permute", vsel, new long[]{0, 2, 1, 3})), nkv, wn, hd);
+        Tensor kt = o("aten::index_select", st.k, 1L, flat);                                           // [nkv, W, hd]
+        Tensor vt = o("aten::index_select", st.v, 1L, flat);
         int per = nh / nkv;
         Tensor qq = reshape(q, nkv, per, hd);
-        Tensor sc = o("aten::mul.Scalar", o("aten::bmm", f32(qq), o("aten::transpose.int", f32(kt), 1L, 2L)), 1.0 / Math.sqrt(hd));   // [nkv, per, W]
+        Tensor sc = o("aten::mul.Scalar", o("aten::bmm.dtype", qq, o("aten::transpose.int", kt, 1L, 2L), ScalarType.Float), 1.0 / Math.sqrt(hd));   // [nkv, per, W]
         Tensor mask = reshape(unsqueeze(valid, 1).expand(1, nkv, wn), nkv, 1, wn);
         sc = o("aten::masked_fill.Scalar", sc, o("aten::logical_not", mask), Double.NEGATIVE_INFINITY);
-        Tensor att = o("aten::bmm", o("aten::softmax.int", sc, 2L, null), f32(vt));                     // [nkv, per, hd]
+        Tensor att = o("aten::bmm.dtype", o("aten::softmax.int", sc, 2L, null).to(ScalarType.BFloat16), vt, ScalarType.Float);   // [nkv, per, hd]
         Tensor out = mul(reshape(att, 1, (long) nh * hd).to(ScalarType.BFloat16), sigmoid(reshape(gate, 1, (long) nh * hd)));
         return linear(out, oProj);
     }

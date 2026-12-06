@@ -251,7 +251,7 @@ public final class Qwen4Model implements AutoCloseable {
         for (int i = 0; i < layers.length; i++) {
             Tensor[] t;
             if (s.layers[i] instanceof Qwen4Attention.State a) {
-                t = new Tensor[]{copyOf(narrow(a.k, 0, 0, pos)), copyOf(narrow(a.v, 0, 0, pos)),
+                t = new Tensor[]{copyOf(narrow(a.k, 1, 0, pos)), copyOf(narrow(a.v, 1, 0, pos)),
                         copyOf(narrow(a.raw, 0, 0, pos)), copyOf(narrow(a.compressed, 0, 0, blocks))};
             } else {
                 Qwen4Gdn.State g = (Qwen4Gdn.State) s.layers[i];
@@ -281,8 +281,8 @@ public final class Qwen4Model implements AutoCloseable {
         for (int i = 0; i < s.layers.length; i++) {
             Tensor[] t = (Tensor[]) snap.layers[i];
             if (s.layers[i] instanceof Qwen4Attention.State a) {
-                smile.torch.Native.copy_(narrow(a.k, 0, 0, t[0].size(0)), t[0]);
-                smile.torch.Native.copy_(narrow(a.v, 0, 0, t[1].size(0)), t[1]);
+                smile.torch.Native.copy_(narrow(a.k, 1, 0, t[0].size(1)), t[0]);
+                smile.torch.Native.copy_(narrow(a.v, 1, 0, t[1].size(1)), t[1]);
                 smile.torch.Native.copy_(narrow(a.raw, 0, 0, t[2].size(0)), t[2]);
                 if (t[3].size(0) > 0) {
                     smile.torch.Native.copy_(narrow(a.compressed, 0, 0, t[3].size(0)), t[3]);
@@ -316,6 +316,32 @@ public final class Qwen4Model implements AutoCloseable {
             smile.torch.Native.cudaGraphDestroy(s.decode.graph);
             s.decode.graph = null;
         }
+    }
+
+    private static final boolean PROF = System.getenv("SMILE_QWEN4_PROF") != null;
+    private static final java.util.Map<String, Long> TIMES = new java.util.TreeMap<>();
+    private static long mark;
+
+    /** With {@code SMILE_QWEN4_PROF} set: waits for the device and adds the time since the last call to {@code name}. */
+    private static void prof(String name, Tensor t) {
+        if (!PROF) {
+            return;
+        }
+        if (t != null) {
+            o("aten::sum", t.dim() == 0 ? t : reshape(f32(t), -1L)).doubleValue();
+        }
+        long now = System.nanoTime();
+        if (name != null) {
+            TIMES.merge(name, now - mark, Long::sum);
+        }
+        mark = now;
+    }
+
+    /** The times collected with {@code SMILE_QWEN4_PROF}, in milliseconds. */
+    public static String profile() {
+        StringBuilder sb = new StringBuilder();
+        TIMES.forEach((k, v) -> sb.append(String.format("%s %.0f ms  ", k, v / 1e6)));
+        return sb.toString();
     }
 
     private void tap(String name, Tensor t) {
@@ -367,18 +393,23 @@ public final class Qwen4Model implements AutoCloseable {
                         x = ple.forward(x, ids, s.ple);
                         tap("ple" + l, x);
                     }
+                    prof(null, null);
                     Qwen4Hc.Mixed m = attnHc[l].mix(x);
                     tap("attnin" + l, m.block());
+                    prof("hc", m.block());
                     Tensor a = args.fullAttention()[l]
                             ? attention[l].forward(m.block(), (Qwen4Attention.State) s.layers[l], s.position)
                             : gdn[l].forward(m.block(), (Qwen4Gdn.State) s.layers[l]);
                     tap("attn" + l, a);
+                    prof(args.fullAttention()[l] ? "attention" : "gdn", a);
                     x = attnHc[l].combine(x, a, m.normed());
                     tap("layer" + l + ".0", x);
                     Qwen4Hc.Mixed m2 = mlpHc[l].mix(x);
                     tap("mlpin" + l, m2.block());
+                    prof("hc", m2.block());
                     Tensor mo = moe[l].forward(m2.block());
                     tap("mlp" + l, mo);
+                    prof("moe", mo);
                     x = mlpHc[l].combine(x, mo, m2.normed());
                     x.promoteToParent();
                 } finally {
