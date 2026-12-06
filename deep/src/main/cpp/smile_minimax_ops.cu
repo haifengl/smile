@@ -1239,7 +1239,7 @@ extern "C" ST_Tensor smile_sigmoid_gate_mul(ST_Tensor attn, ST_Tensor gate) {
 __global__ void __launch_bounds__(256, 1) q4_sparse_prefill_kernel(
         const __nv_bfloat16* __restrict__ q, const __nv_bfloat16* __restrict__ kc, const __nv_bfloat16* __restrict__ vc,
         const int64_t* __restrict__ tokens, __nv_bfloat16* __restrict__ out, int heads, int kv_heads, int64_t cap,
-        int width, float scale) {
+        int width, float scale, const __nv_bfloat16* __restrict__ gate, int64_t gate_row, int64_t gate_head) {
     constexpr int REP = 8, HD = 256;
     const int row = blockIdx.x, g = blockIdx.y;
     const int warp = threadIdx.x >> 5, lane = threadIdx.x & 31;
@@ -1349,12 +1349,24 @@ __global__ void __launch_bounds__(256, 1) q4_sparse_prefill_kernel(
     }
     const float inv = den > 0.f ? 1.f / den : 0.f;
     __nv_bfloat16* orow = out + ((int64_t) row * heads + (int64_t) g * REP + h) * HD + d0;
-    #pragma unroll
-    for (int i = 0; i < 8; i++) orow[i] = __float2bfloat16(o[i] * inv);
+    if (gate == nullptr) {
+        #pragma unroll
+        for (int i = 0; i < 8; i++) orow[i] = __float2bfloat16(o[i] * inv);
+    } else {
+        // out = bf16(bf16(attention) * bf16(sigmoid(gate)))
+        const __nv_bfloat16* grow = gate + (int64_t) row * gate_row + (int64_t) (g * REP + h) * gate_head + d0;
+        #pragma unroll
+        for (int i = 0; i < 8; i++) {
+            const float a = __bfloat162float(__float2bfloat16(o[i] * inv));
+            const float sg = __bfloat162float(__float2bfloat16(1.f / (1.f + __expf(-__bfloat162float(grow[i])))));
+            orow[i] = __float2bfloat16(a * sg);
+        }
+    }
 }
 
 /** out [rows, heads, 256] bf16; tokens int64 [rows, width] with -1 for none. */
-extern "C" ST_Tensor smile_qwen4_sparse_prefill(ST_Tensor q, ST_Tensor k, ST_Tensor v, ST_Tensor tokens, double scale) {
+extern "C" ST_Tensor smile_qwen4_sparse_prefill(ST_Tensor q, ST_Tensor k, ST_Tensor v, ST_Tensor tokens, double scale,
+                                                ST_Tensor gate, int64_t gate_offset, int64_t gate_row, int64_t gate_head) {
     try {
         smile_torch_clear_error();
         at::Tensor qt = require_cuda(q, "smile_qwen4_sparse_prefill: q").contiguous();
@@ -1379,9 +1391,312 @@ extern "C" ST_Tensor smile_qwen4_sparse_prefill(ST_Tensor q, ST_Tensor k, ST_Ten
             q4_sparse_prefill_kernel<<<dim3((unsigned) rows, (unsigned) kv), 256, smem, stream_of(qt)>>>(
                     (const __nv_bfloat16*) qt.data_ptr(), (const __nv_bfloat16*) kt.data_ptr(),
                     (const __nv_bfloat16*) vt.data_ptr(), tk.data_ptr<int64_t>(), (__nv_bfloat16*) out.data_ptr(),
-                    (int) qt.size(1), (int) kv, kt.size(1), (int) tk.size(1), (float) scale);
+                    (int) qt.size(1), (int) kv, kt.size(1), (int) tk.size(1), (float) scale,
+                    gate ? (const __nv_bfloat16*) gate->t.data_ptr() + gate_offset : nullptr, gate_row, gate_head);
             check_launch("smile_qwen4_sparse_prefill");
         }
+        return new ST_Tensor_{ out };
+    } catch (const std::exception& e) {
+        set_err(e.what());
+        return nullptr;
+    }
+}
+
+// ------------------------------------------------------------------------------------------------ Qwen4 decode step
+
+__device__ __forceinline__ float q4_rnd(float v) { return __bfloat162float(__float2bfloat16(v)); }
+
+__device__ __forceinline__ float blk_sum(float v, float* red) {
+    const int lane = threadIdx.x & 31, warp = threadIdx.x >> 5;
+    for (int o = 16; o > 0; o >>= 1) v += __shfl_xor_sync(0xffffffffu, v, o);
+    __syncthreads();
+    if (lane == 0) red[warp] = v;
+    __syncthreads();
+    float t = 0.f;
+    for (int i = 0; i < (blockDim.x >> 5); i++) t += red[i];
+    return t;
+}
+
+/** Gemma norm of buf[0..D) (float of bf16 inputs), rounded to bf16 values, in place. */
+__device__ __forceinline__ void q4_norm(float* buf, const float* w, int D, float eps, float* red) {
+    float ss = 0.f;
+    for (int i = threadIdx.x; i < D; i += blockDim.x) ss += buf[i] * buf[i];
+    ss = blk_sum(ss, red);
+    const float r = rsqrtf(__fadd_rn(ss / D, eps));
+    for (int i = threadIdx.x; i < D; i += blockDim.x) buf[i] = q4_rnd(__fmul_rn(__fmul_rn(buf[i], r), w[i]));
+    __syncthreads();
+}
+
+/** Neox rotary embedding of the first rd entries of buf (values already bf16-rounded), writes bf16 to dst. */
+__device__ __forceinline__ void q4_rope_store(const float* buf, __nv_bfloat16* dst, int D, int rd, const float* invf, float pos) {
+    const int half = rd / 2;
+    for (int i = threadIdx.x; i < D; i += blockDim.x) {
+        float v = buf[i];
+        if (i < half) {
+            const float ang = __fmul_rn(pos, invf[i]);
+            const float c = cosf(ang), s = sinf(ang);
+            v = __fsub_rn(__fmul_rn(buf[i], c), __fmul_rn(buf[i + half], s));
+        } else if (i < rd) {
+            const float ang = __fmul_rn(pos, invf[i - half]);
+            const float c = cosf(ang), s = sinf(ang);
+            v = __fadd_rn(__fmul_rn(buf[i], c), __fmul_rn(buf[i - half], s));
+        }
+        dst[i] = __float2bfloat16(v);
+    }
+}
+
+/**
+ * Prepares one decode token of a sparse attention layer: q (norm + rope), k (norm + rope, written to the cache), v (written),
+ * the indexer queries (norm + rope) and the raw indexer key (written). One block per vector.
+ */
+__global__ void q4_decode_prep_kernel(
+        const __nv_bfloat16* __restrict__ qg, const __nv_bfloat16* __restrict__ kp, const __nv_bfloat16* __restrict__ vp,
+        const __nv_bfloat16* __restrict__ pq, const float* __restrict__ qn, const float* __restrict__ kn,
+        const float* __restrict__ iqn, const float* __restrict__ invf, const float* __restrict__ ropef,
+        const int64_t* __restrict__ posl, __nv_bfloat16* kc, __nv_bfloat16* vc, __nv_bfloat16* raw, int64_t cap,
+        __nv_bfloat16* __restrict__ q_out, __nv_bfloat16* __restrict__ qi_out, int nh, int nkv, int ih, int hd, int idim,
+        int rd, float eps) {
+    __shared__ float buf[256];
+    __shared__ float red[32];
+    const int b = blockIdx.x;
+    const int64_t pos = posl[0];
+    const float rpos = ropef[0];
+    const __nv_bfloat16* src = nullptr;
+    const float* w = nullptr;
+    __nv_bfloat16* dst = nullptr;
+    int D = hd;
+    int kind = 0;   // 0: normed + roped, 1: copy
+    if (b < nh) {
+        src = qg + (int64_t) b * 2 * hd; w = qn; dst = q_out + (int64_t) b * hd;
+    } else if (b < nh + nkv) {
+        const int g = b - nh;
+        src = kp + (int64_t) g * hd; w = kn; dst = kc + ((int64_t) g * cap + pos) * hd;
+    } else if (b < nh + 2 * nkv) {
+        const int g = b - nh - nkv;
+        src = vp + (int64_t) g * hd; dst = vc + ((int64_t) g * cap + pos) * hd; kind = 1;
+    } else if (b < nh + 2 * nkv + ih) {
+        const int h = b - nh - 2 * nkv;
+        src = pq + (int64_t) h * idim; w = iqn; dst = qi_out + (int64_t) h * idim; D = idim;
+    } else {
+        src = pq + (int64_t) ih * idim; dst = raw + pos * idim; D = idim; kind = 1;
+    }
+    if (kind == 1) {
+        for (int i = threadIdx.x; i < D; i += blockDim.x) dst[i] = src[i];
+        return;
+    }
+    for (int i = threadIdx.x; i < D; i += blockDim.x) buf[i] = __bfloat162float(src[i]);
+    __syncthreads();
+    q4_norm(buf, w, D, eps, red);
+    q4_rope_store(buf, dst, D, rd, invf, rpos);
+}
+
+/** The group that ends at this token (a boundary only when (pos + 1) % ratio == 0): mean, norm, rope, store. */
+__global__ void q4_index_pool_kernel(
+        const __nv_bfloat16* __restrict__ raw, __nv_bfloat16* __restrict__ comp, const int64_t* __restrict__ posl,
+        const float* __restrict__ ropef, const float* __restrict__ ikn, const float* __restrict__ invf, int idim, int ratio,
+        int rd, float eps) {
+    const int64_t pos = posl[0];
+    if ((pos + 1) % ratio != 0) return;
+    __shared__ float buf[256];
+    __shared__ float red[32];
+    const int64_t nb = (pos + 1) / ratio;
+    for (int i = threadIdx.x; i < idim; i += blockDim.x) {
+        float acc = 0.f;
+        for (int j = 0; j < ratio; j++) {
+            int64_t r = pos - (ratio - 1) + j;
+            if (r < 0) r = 0;
+            acc += __bfloat162float(raw[r * idim + i]);
+        }
+        buf[i] = q4_rnd(acc / ratio);
+    }
+    __syncthreads();
+    q4_norm(buf, ikn, idim, eps, red);
+    const float gpos = fmaxf(__fsub_rn(ropef[0], (float) (ratio - 1)), 0.f);
+    q4_rope_store(buf, comp + (nb - 1) * idim, idim, rd, invf, gpos);
+}
+
+/** scores[b] = sum over heads of relu(bf16(q_h . k_b)) for the visible blocks, -inf beyond. One warp per block. */
+__global__ void q4_index_scores_kernel(
+        const __nv_bfloat16* __restrict__ qi, const __nv_bfloat16* __restrict__ comp, const int64_t* __restrict__ posl,
+        float* __restrict__ scores, int blocks, int ih, int idim, int ratio) {
+    extern __shared__ float qs[];     // [ih][idim]
+    for (int i = threadIdx.x; i < ih * idim; i += blockDim.x) qs[i] = __bfloat162float(qi[i]);
+    __syncthreads();
+    const int warp = threadIdx.x >> 5, lane = threadIdx.x & 31;
+    const int blk = blockIdx.x * (blockDim.x >> 5) + warp;
+    if (blk >= blocks) return;
+    const int64_t nb = (posl[0] + 1) / ratio;
+    if (blk >= nb) {
+        if (lane == 0) scores[blk] = -INFINITY;
+        return;
+    }
+    float k[4];
+    const __nv_bfloat16* kr = comp + (int64_t) blk * idim;
+    #pragma unroll
+    for (int j = 0; j < 4; j++) k[j] = __bfloat162float(kr[lane + 32 * j]);     // idim == 128
+    float total = 0.f;
+    for (int h = 0; h < ih; h++) {
+        float d = 0.f;
+        #pragma unroll
+        for (int j = 0; j < 4; j++) d = fmaf(qs[h * idim + lane + 32 * j], k[j], d);
+        for (int o = 16; o > 0; o >>= 1) d += __shfl_xor_sync(0xffffffffu, d, o);
+        total += fmaxf(q4_rnd(d), 0.f);
+    }
+    if (lane == 0) scores[blk] = total;
+}
+
+/** The attended positions of the token: the top blocks' tokens (-1 for a masked block) and the open group's tail. */
+__global__ void q4_decode_tokens_kernel(
+        const float* __restrict__ vals, const int64_t* __restrict__ idx, const int64_t* __restrict__ posl,
+        int64_t* __restrict__ tokens, int top, int ratio) {
+    const int width = top * ratio + (ratio - 1);
+    const int64_t pos = posl[0];
+    const int64_t nb = (pos + 1) / ratio;
+    for (int j = blockIdx.x * blockDim.x + threadIdx.x; j < width; j += gridDim.x * blockDim.x) {
+        int64_t t;
+        if (j < top * ratio) {
+            const int i = j / ratio, o = j % ratio;
+            t = isfinite(vals[i]) ? idx[i] * ratio + o : -1;
+        } else {
+            const int64_t c = nb * ratio + (j - top * ratio);
+            t = c <= pos ? c : -1;
+        }
+        tokens[j] = t;
+    }
+}
+
+/** DeltaNet output: bf16(rmsnorm(core) * w * sigmoid(z)) per row of {@code dv} values. */
+__global__ void q4_gdn_gated_norm_kernel(
+        const __nv_bfloat16* __restrict__ core, const __nv_bfloat16* __restrict__ z, const float* __restrict__ w,
+        __nv_bfloat16* __restrict__ out, int dv, float eps) {
+    __shared__ float red[32];
+    const int64_t base = (int64_t) blockIdx.x * dv;
+    float ss = 0.f;
+    for (int i = threadIdx.x; i < dv; i += blockDim.x) {
+        const float c = __bfloat162float(core[base + i]);
+        ss += c * c;
+    }
+    ss = blk_sum(ss, red);
+    const float r = rsqrtf(__fadd_rn(ss / dv, eps));
+    for (int i = threadIdx.x; i < dv; i += blockDim.x) {
+        const float n = __fmul_rn(__fmul_rn(__bfloat162float(core[base + i]), r), w[i]);
+        const float sg = 1.f / (1.f + __expf(-__bfloat162float(z[base + i])));
+        out[base + i] = __float2bfloat16(__fmul_rn(n, sg));
+    }
+}
+
+extern "C" ST_Tensor smile_q4_decode_prep(ST_Tensor qg, ST_Tensor kp, ST_Tensor vp, ST_Tensor pq, ST_Tensor qn, ST_Tensor kn,
+                                          ST_Tensor iqn, ST_Tensor invf, ST_Tensor ropef, ST_Tensor posl, ST_Tensor kc,
+                                          ST_Tensor vc, ST_Tensor raw, int rd, double eps, ST_Tensor *out_qi) {
+    try {
+        smile_torch_clear_error();
+        *out_qi = nullptr;
+        const at::Tensor& G = require_cuda(qg, "smile_q4_decode_prep: qg");
+        const at::Tensor& K = require_cuda(kc, "smile_q4_decode_prep: kc");
+        const at::Tensor& R = require_cuda(raw, "smile_q4_decode_prep: raw");
+        const int64_t nkv = K.size(0), cap = K.size(1), hd = K.size(2), idim = R.size(1);
+        const int64_t nh = G.numel() / (2 * hd);
+        const int64_t ih = require_cuda(pq, "smile_q4_decode_prep: pq").numel() / idim - 1;
+        if (hd > 256 || idim > 256 || !K.is_contiguous() || !R.is_contiguous() || !vc->t.is_contiguous()) {
+            throw std::runtime_error("smile_q4_decode_prep: unsupported shapes");
+        }
+        c10::cuda::CUDAGuard guard(G.get_device());
+        at::Tensor qo = at::empty({nh, hd}, G.options());
+        at::Tensor qio = at::empty({ih, idim}, G.options());
+        const unsigned blocks = (unsigned) (nh + 2 * nkv + ih + 1);
+        q4_decode_prep_kernel<<<blocks, 256, 0, stream_of(G)>>>(
+                (const __nv_bfloat16*) G.data_ptr(), (const __nv_bfloat16*) kp->t.data_ptr(),
+                (const __nv_bfloat16*) vp->t.data_ptr(), (const __nv_bfloat16*) pq->t.data_ptr(), qn->t.data_ptr<float>(),
+                kn->t.data_ptr<float>(), iqn->t.data_ptr<float>(), invf->t.data_ptr<float>(), ropef->t.data_ptr<float>(),
+                posl->t.data_ptr<int64_t>(), (__nv_bfloat16*) K.data_ptr(), (__nv_bfloat16*) vc->t.data_ptr(),
+                (__nv_bfloat16*) R.data_ptr(), cap, (__nv_bfloat16*) qo.data_ptr(), (__nv_bfloat16*) qio.data_ptr(),
+                (int) nh, (int) nkv, (int) ih, (int) hd, (int) idim, rd, (float) eps);
+        check_launch("smile_q4_decode_prep");
+        *out_qi = new ST_Tensor_{ qio };
+        return new ST_Tensor_{ qo };
+    } catch (const std::exception& e) {
+        set_err(e.what());
+        return nullptr;
+    }
+}
+
+extern "C" int smile_q4_index_pool(ST_Tensor raw, ST_Tensor comp, ST_Tensor posl, ST_Tensor ropef, ST_Tensor ikn, ST_Tensor invf,
+                                   int ratio, int rd, double eps) {
+    try {
+        smile_torch_clear_error();
+        const at::Tensor& R = require_cuda(raw, "smile_q4_index_pool: raw");
+        const at::Tensor& C = require_cuda(comp, "smile_q4_index_pool: comp");
+        const int idim = (int) R.size(1);
+        if (idim > 256 || !R.is_contiguous() || !C.is_contiguous()) throw std::runtime_error("smile_q4_index_pool: unsupported shapes");
+        c10::cuda::CUDAGuard guard(R.get_device());
+        q4_index_pool_kernel<<<1, 128, 0, stream_of(R)>>>(
+                (const __nv_bfloat16*) R.data_ptr(), (__nv_bfloat16*) C.data_ptr(), posl->t.data_ptr<int64_t>(),
+                ropef->t.data_ptr<float>(), ikn->t.data_ptr<float>(), invf->t.data_ptr<float>(), idim, ratio, rd, (float) eps);
+        check_launch("smile_q4_index_pool");
+        return 0;
+    } catch (const std::exception& e) {
+        set_err(e.what());
+        return -1;
+    }
+}
+
+extern "C" ST_Tensor smile_q4_index_scores(ST_Tensor qi, ST_Tensor comp, ST_Tensor posl, int blocks, int ratio) {
+    try {
+        smile_torch_clear_error();
+        const at::Tensor& Q = require_cuda(qi, "smile_q4_index_scores: qi");
+        const at::Tensor& C = require_cuda(comp, "smile_q4_index_scores: comp");
+        const int ih = (int) Q.size(0), idim = (int) Q.size(1);
+        if (idim != 128 || !C.is_contiguous() || C.size(0) < blocks) throw std::runtime_error("smile_q4_index_scores: needs idim 128");
+        c10::cuda::CUDAGuard guard(Q.get_device());
+        at::Tensor out = at::empty({1, blocks}, Q.options().dtype(at::kFloat));
+        const int threads = 256;
+        q4_index_scores_kernel<<<(blocks + 7) / 8, threads, (size_t) ih * idim * sizeof(float), stream_of(Q)>>>(
+                (const __nv_bfloat16*) Q.data_ptr(), (const __nv_bfloat16*) C.data_ptr(), posl->t.data_ptr<int64_t>(),
+                out.data_ptr<float>(), blocks, ih, idim, ratio);
+        check_launch("smile_q4_index_scores");
+        return new ST_Tensor_{ out };
+    } catch (const std::exception& e) {
+        set_err(e.what());
+        return nullptr;
+    }
+}
+
+extern "C" ST_Tensor smile_q4_decode_tokens(ST_Tensor vals, ST_Tensor idx, ST_Tensor posl, int top, int ratio) {
+    try {
+        smile_torch_clear_error();
+        const at::Tensor& V = require_cuda(vals, "smile_q4_decode_tokens: vals");
+        if (V.scalar_type() != at::kFloat || idx->t.scalar_type() != at::kLong || !V.is_contiguous() || !idx->t.is_contiguous()) {
+            throw std::runtime_error("smile_q4_decode_tokens: float values and int64 indices required");
+        }
+        c10::cuda::CUDAGuard guard(V.get_device());
+        const int width = top * ratio + (ratio - 1);
+        at::Tensor out = at::empty({1, width}, V.options().dtype(at::kLong));
+        q4_decode_tokens_kernel<<<(width + 255) / 256, 256, 0, stream_of(V)>>>(
+                V.data_ptr<float>(), idx->t.data_ptr<int64_t>(), posl->t.data_ptr<int64_t>(), out.data_ptr<int64_t>(), top, ratio);
+        check_launch("smile_q4_decode_tokens");
+        return new ST_Tensor_{ out };
+    } catch (const std::exception& e) {
+        set_err(e.what());
+        return nullptr;
+    }
+}
+
+extern "C" ST_Tensor smile_q4_gdn_gated_norm(ST_Tensor core, ST_Tensor z, ST_Tensor w, double eps) {
+    try {
+        smile_torch_clear_error();
+        at::Tensor C = require_cuda(core, "smile_q4_gdn_gated_norm: core").contiguous();
+        at::Tensor Z = require_cuda(z, "smile_q4_gdn_gated_norm: z").contiguous();
+        if (C.scalar_type() != at::kBFloat16 || Z.scalar_type() != at::kBFloat16 || C.sizes() != Z.sizes() || C.dim() != 2
+                || w->t.scalar_type() != at::kFloat || w->t.numel() != C.size(1)) {
+            throw std::runtime_error("smile_q4_gdn_gated_norm: bf16 [R, dv] core and z and a float [dv] weight required");
+        }
+        c10::cuda::CUDAGuard guard(C.get_device());
+        at::Tensor out = at::empty_like(C);
+        const int dv = (int) C.size(1);
+        q4_gdn_gated_norm_kernel<<<(unsigned) C.size(0), dv >= 128 ? 128 : 64, 0, stream_of(C)>>>(
+                (const __nv_bfloat16*) C.data_ptr(), (const __nv_bfloat16*) Z.data_ptr(), w->t.data_ptr<float>(),
+                (__nv_bfloat16*) out.data_ptr(), dv, (float) eps);
+        check_launch("smile_q4_gdn_gated_norm");
         return new ST_Tensor_{ out };
     } catch (const std::exception& e) {
         set_err(e.what());

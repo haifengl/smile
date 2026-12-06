@@ -486,6 +486,21 @@ public final class Qwen4Model implements AutoCloseable {
         }
     }
 
+    /** The sparse attention layer {@code l} (tests). */
+    Qwen4Attention attentionLayer(int l) {
+        return attention[l];
+    }
+
+    /** The DeltaNet layer {@code l} (tests). */
+    Qwen4Gdn gdnLayer(int l) {
+        return gdn[l];
+    }
+
+    /** The state of layer {@code l} of a request (tests). */
+    Object layerState(Session s, int l) {
+        return s.layers[l];
+    }
+
     /** {@code SMILE_QWEN4_GRAPH=0} keeps the decode step eager (it still uses the fixed-shape operators). */
     /** Whether decode steps from the second token on replay a CUDA graph. */
     public static volatile boolean graphs = !"0".equals(System.getenv("SMILE_QWEN4_GRAPH"));

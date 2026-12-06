@@ -353,6 +353,46 @@ final class Qwen4Attention {
     private static final boolean FUSED_SPARSE = System.getenv("SMILE_QWEN4_FUSED_SPARSE_OFF") == null;
     private static final boolean DENSE_PREFILL = System.getenv("SMILE_QWEN4_DENSE_PREFILL_OFF") == null;
 
+    /** {@code SMILE_QWEN4_ATTN_UNFUSED=1} runs the decode token through the generic operators. */
+    static volatile boolean fusedDecode = System.getenv("SMILE_QWEN4_ATTN_UNFUSED") == null;
+
+    /** The decode token with the fused kernels (about 12 launches instead of 150); {@code null} when unsupported. */
+    private Tensor decodeFused(Tensor x, State st, Tensor posL, Tensor ropeF, int blocks, int topBlocks) {
+        int nh = args.numHeads();
+        int hd = args.headDim();
+        int ratio = args.indexRatio();
+        if (invFreq == null) {
+            cosSin(rangeF(0, 1));                                                                // creates invFreq
+        }
+        Tensor qg = linear(x, qProj);                                                              // [1, nh * 2 * hd]
+        Tensor kp = linear(x, kProj);
+        Tensor vp = linear(x, vProj);
+        Tensor pq = linear(x, indexProj);
+        Tensor[] prep = Native.q4DecodePrep(qg, kp, vp, pq, qNorm, kNorm, indexQNorm, invFreq, ropeF, posL, st.k, st.v, st.raw,
+                args.ropeDim(), args.normEps());
+        if (prep == null) {
+            return null;
+        }
+        if (!Native.q4IndexPool(st.raw, st.compressed, posL, ropeF, indexKNorm, invFreq, ratio, args.ropeDim(), args.normEps())) {
+            return null;
+        }
+        Tensor scores = Native.q4IndexScores(prep[1], st.compressed, posL, blocks, ratio);
+        if (scores == null) {
+            return null;
+        }
+        Tensor[] tk = many("aten::topk", scores, (long) topBlocks, 1L, true, false);
+        Tensor tokens = Native.q4DecodeTokens(tk[0], tk[1], posL, topBlocks, ratio);
+        if (tokens == null) {
+            return null;
+        }
+        Tensor att = Native.qwen4SparsePrefill(reshape(prep[0], 1, nh, hd), st.k, st.v, tokens, 1.0 / Math.sqrt(hd),
+                qg, hd, (long) nh * 2 * hd, 2L * hd);
+        if (att == null) {
+            return null;
+        }
+        return linear(reshape(att, 1, (long) nh * hd), oProj);
+    }
+
     /** Creates the constants of the decode step (outside a CUDA graph capture, they come from the host). */
     void ensureConstants(State st) {
         if (st.blockIds != null) {
@@ -393,6 +433,12 @@ final class Qwen4Attention {
         double eps = args.normEps();
         int blocks = st.capBlocks;
         int topBlocks = Math.min(args.indexBudget() / ratio, blocks);
+        if (fusedDecode && topBlocks > 0 && nh == 8 * nkv && hd == 256 && idim == 128 && smile.torch.Native.q4DecodeAvailable()) {
+            Tensor fast = decodeFused(x, st, posL, ropeF, blocks, topBlocks);
+            if (fast != null) {
+                return fast;
+            }
+        }
         Tensor[] cs = cosSin(ropeF);
 
         Tensor qg = reshape(linear(x, qProj), 1, nh, 2L * hd);

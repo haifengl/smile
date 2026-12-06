@@ -71,6 +71,39 @@ final class Qwen4Gdn {
         this.normWeight = keep(f32(ck.get(p + "norm.weight").to(device())));
     }
 
+    /** {@code SMILE_QWEN4_GDN_UNFUSED=1} runs the decode token through the generic operators. */
+    static volatile boolean fusedDecode = System.getenv("SMILE_QWEN4_GDN_UNFUSED") == null;
+    private Tensor convWeightF;
+
+    /** One token: the fused conv + gates + recurrent kernel, the fused gated norm; {@code null} when unsupported. */
+    private Tensor decodeFused(Tensor x, State st) {
+        if (!smile.torch.Native.hasGatedDeltaDecodeFused()) {
+            return null;
+        }
+        if (convWeightF == null) {
+            convWeightF = keep(f32(convWeight));
+        }
+        int hk = args.linearKeyHeads();
+        int hv = args.linearValueHeads();
+        int dk = args.linearKeyDim();
+        int dv = args.linearValueDim();
+        Tensor mixedRaw = linear(x, inProjQkv);                                              // [1, convDim]
+        Tensor z = linear(x, inProjZ);                                                       // [1, valueDim]
+        Tensor[] ab = smile.torch.Native.gemv2(x, inProjA, inProjB);
+        Tensor a = ab != null ? ab[0] : linear(x, inProjA);
+        Tensor b = ab != null ? ab[1] : linear(x, inProjB);
+        Tensor core = smile.torch.Native.gatedDeltaDecodeFused(contiguous(mixedRaw), st.conv, convWeightF,
+                contiguous(a), contiguous(b), aLog, dtBias, st.recurrent, hk, hv, dk, dv);
+        if (core == null) {
+            return null;
+        }
+        Tensor gated = smile.torch.Native.q4GdnGatedNorm(core, reshape(z, (long) hv, dv), normWeight, args.normEps());
+        if (gated == null) {
+            return null;
+        }
+        return linear(reshape(gated, 1, valueDim), outProj);
+    }
+
     State newState() {
         var bf = new Tensor.Options().dtype(ScalarType.BFloat16).device(device());
         var fl = new Tensor.Options().dtype(ScalarType.Float).device(device());
@@ -87,6 +120,12 @@ final class Qwen4Gdn {
      */
     Tensor forward(Tensor x, State st) {
         long t = x.size(0);
+        if (t == 1 && fusedDecode && x.dtype() == ScalarType.BFloat16) {
+            Tensor fast = decodeFused(x, st);
+            if (fast != null) {
+                return fast;
+            }
+        }
         int hk = args.linearKeyHeads();
         int hv = args.linearValueHeads();
         int dk = args.linearKeyDim();

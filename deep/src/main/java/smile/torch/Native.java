@@ -226,7 +226,40 @@ public final class Native {
                 .find("smile_qwen4_sparse_prefill")
                 .map(s -> LINKER.downcallHandle(s, FunctionDescriptor.of(ValueLayout.ADDRESS,
                         ValueLayout.ADDRESS, ValueLayout.ADDRESS, ValueLayout.ADDRESS, ValueLayout.ADDRESS,
+                        ValueLayout.JAVA_DOUBLE, ValueLayout.ADDRESS, ValueLayout.JAVA_LONG, ValueLayout.JAVA_LONG,
+                        ValueLayout.JAVA_LONG)))
+                .orElse(null);
+        static final MethodHandle Q4_DECODE_PREP = smile_torch_h.SYMBOL_LOOKUP
+                .find("smile_q4_decode_prep")
+                .map(s -> LINKER.downcallHandle(s, FunctionDescriptor.of(ValueLayout.ADDRESS,
+                        ValueLayout.ADDRESS, ValueLayout.ADDRESS, ValueLayout.ADDRESS, ValueLayout.ADDRESS,
+                        ValueLayout.ADDRESS, ValueLayout.ADDRESS, ValueLayout.ADDRESS, ValueLayout.ADDRESS,
+                        ValueLayout.ADDRESS, ValueLayout.ADDRESS, ValueLayout.ADDRESS, ValueLayout.ADDRESS,
+                        ValueLayout.ADDRESS, ValueLayout.JAVA_INT, ValueLayout.JAVA_DOUBLE, ValueLayout.ADDRESS)))
+                .orElse(null);
+        static final MethodHandle Q4_INDEX_POOL = smile_torch_h.SYMBOL_LOOKUP
+                .find("smile_q4_index_pool")
+                .map(s -> LINKER.downcallHandle(s, FunctionDescriptor.of(ValueLayout.JAVA_INT,
+                        ValueLayout.ADDRESS, ValueLayout.ADDRESS, ValueLayout.ADDRESS, ValueLayout.ADDRESS,
+                        ValueLayout.ADDRESS, ValueLayout.ADDRESS, ValueLayout.JAVA_INT, ValueLayout.JAVA_INT,
                         ValueLayout.JAVA_DOUBLE)))
+                .orElse(null);
+        static final MethodHandle Q4_INDEX_SCORES = smile_torch_h.SYMBOL_LOOKUP
+                .find("smile_q4_index_scores")
+                .map(s -> LINKER.downcallHandle(s, FunctionDescriptor.of(ValueLayout.ADDRESS,
+                        ValueLayout.ADDRESS, ValueLayout.ADDRESS, ValueLayout.ADDRESS, ValueLayout.JAVA_INT,
+                        ValueLayout.JAVA_INT)))
+                .orElse(null);
+        static final MethodHandle Q4_DECODE_TOKENS = smile_torch_h.SYMBOL_LOOKUP
+                .find("smile_q4_decode_tokens")
+                .map(s -> LINKER.downcallHandle(s, FunctionDescriptor.of(ValueLayout.ADDRESS,
+                        ValueLayout.ADDRESS, ValueLayout.ADDRESS, ValueLayout.ADDRESS, ValueLayout.JAVA_INT,
+                        ValueLayout.JAVA_INT)))
+                .orElse(null);
+        static final MethodHandle Q4_GDN_GATED_NORM = smile_torch_h.SYMBOL_LOOKUP
+                .find("smile_q4_gdn_gated_norm")
+                .map(s -> LINKER.downcallHandle(s, FunctionDescriptor.of(ValueLayout.ADDRESS,
+                        ValueLayout.ADDRESS, ValueLayout.ADDRESS, ValueLayout.ADDRESS, ValueLayout.JAVA_DOUBLE)))
                 .orElse(null);
         static final MethodHandle HC_NORM = smile_torch_h.SYMBOL_LOOKUP
                 .find("smile_hc_norm")
@@ -2120,10 +2153,80 @@ public final class Native {
      * unavailable or unsupported.
      */
     public static Tensor qwen4SparsePrefill(Tensor q, Tensor k, Tensor v, Tensor tokens, double scale) {
+        return qwen4SparsePrefill(q, k, v, tokens, scale, null, 0, 0, 0);
+    }
+
+    /**
+     * As {@link #qwen4SparsePrefill(Tensor, Tensor, Tensor, Tensor, double)} with the output gate fused: the result is multiplied
+     * by {@code sigmoid(gate)} read at {@code gateOffset + row * gateRow + head * gateHead + d} (elements of the gate tensor).
+     */
+    public static Tensor qwen4SparsePrefill(Tensor q, Tensor k, Tensor v, Tensor tokens, double scale,
+                                            Tensor gate, long gateOffset, long gateRow, long gateHead) {
         if (!FUSED_OPS_ENABLED || Bindings.QWEN4_SPARSE_PREFILL == null || !q.device().isCUDA()) {
             return null;
         }
-        return fusedResult(Bindings.QWEN4_SPARSE_PREFILL, q.handle(), k.handle(), v.handle(), tokens.handle(), scale);
+        return fusedResult(Bindings.QWEN4_SPARSE_PREFILL, q.handle(), k.handle(), v.handle(), tokens.handle(), scale,
+                gate == null ? MemorySegment.NULL : gate.handle(), gateOffset, gateRow, gateHead);
+    }
+
+    /** Whether the Qwen4 fused decode kernels are in the native library. */
+    public static boolean q4DecodeAvailable() {
+        return FUSED_OPS_ENABLED && Bindings.Q4_DECODE_PREP != null && Bindings.Q4_INDEX_POOL != null
+                && Bindings.Q4_INDEX_SCORES != null && Bindings.Q4_DECODE_TOKENS != null && Bindings.QWEN4_SPARSE_PREFILL != null;
+    }
+
+    /**
+     * Prepares the decode token of a Qwen4 sparse attention layer: query (norm, rope), key (norm, rope; written to the cache at
+     * the position), value (written), the indexer queries and the raw indexer key (written).
+     *
+     * @return {@code {q [heads, hd], indexer q [indexHeads, idim]}}, or {@code null} when unsupported.
+     */
+    public static Tensor[] q4DecodePrep(Tensor qg, Tensor kp, Tensor vp, Tensor pq, Tensor qn, Tensor kn, Tensor iqn,
+                                        Tensor invFreq, Tensor ropeF, Tensor posL, Tensor kc, Tensor vc, Tensor raw,
+                                        int ropeDim, double eps) {
+        try (Arena arena = Arena.ofConfined()) {
+            MemorySegment second = arena.allocate(ValueLayout.ADDRESS);
+            MemorySegment q = (MemorySegment) Bindings.Q4_DECODE_PREP.invokeExact(qg.handle(), kp.handle(), vp.handle(),
+                    pq.handle(), qn.handle(), kn.handle(), iqn.handle(), invFreq.handle(), ropeF.handle(), posL.handle(),
+                    kc.handle(), vc.handle(), raw.handle(), ropeDim, eps, second);
+            MemorySegment qi = second.get(ValueLayout.ADDRESS, 0);
+            if (q == null || q.address() == 0 || qi.address() == 0) {
+                return null;
+            }
+            return new Tensor[]{new Tensor(q), new Tensor(qi)};
+        } catch (Throwable t) {
+            return null;
+        }
+    }
+
+    /** Pools the group that ends at the decode token into the compressed indexer keys (when it ends a group). */
+    public static boolean q4IndexPool(Tensor raw, Tensor comp, Tensor posL, Tensor ropeF, Tensor ikn, Tensor invFreq,
+                                      int ratio, int ropeDim, double eps) {
+        try {
+            int rc = (int) Bindings.Q4_INDEX_POOL.invokeExact(raw.handle(), comp.handle(), posL.handle(), ropeF.handle(),
+                    ikn.handle(), invFreq.handle(), ratio, ropeDim, eps);
+            return rc == 0;
+        } catch (Throwable t) {
+            return false;
+        }
+    }
+
+    /** Indexer scores {@code [1, blocks]} (float32; {@code -inf} for blocks not visible yet). */
+    public static Tensor q4IndexScores(Tensor qi, Tensor comp, Tensor posL, int blocks, int ratio) {
+        return fusedResult(Bindings.Q4_INDEX_SCORES, qi.handle(), comp.handle(), posL.handle(), blocks, ratio);
+    }
+
+    /** The attended cache positions {@code [1, top * ratio + ratio - 1]} (int64, {@code -1} = none) from the top-k blocks. */
+    public static Tensor q4DecodeTokens(Tensor vals, Tensor idx, Tensor posL, int top, int ratio) {
+        return fusedResult(Bindings.Q4_DECODE_TOKENS, vals.handle(), idx.handle(), posL.handle(), top, ratio);
+    }
+
+    /** Qwen4 DeltaNet output {@code bf16(rmsnorm(core) * w * sigmoid(z))}, rows of {@code dv}; {@code null} when unsupported. */
+    public static Tensor q4GdnGatedNorm(Tensor core, Tensor z, Tensor w, double eps) {
+        if (!FUSED_OPS_ENABLED || Bindings.Q4_GDN_GATED_NORM == null || !core.device().isCUDA()) {
+            return null;
+        }
+        return fusedResult(Bindings.Q4_GDN_GATED_NORM, core.handle(), z.handle(), w.handle(), eps);
     }
 
     /** Qwen4 hyper-connection norm of {@code x [T, hc*dim]} (bf16) per branch with the float factor {@code onePlusW}; {@code null} when unavailable. */
