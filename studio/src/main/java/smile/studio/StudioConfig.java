@@ -21,6 +21,9 @@ import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.time.LocalTime;
+import java.time.format.DateTimeFormatter;
+import java.time.format.DateTimeParseException;
 import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -440,6 +443,66 @@ public final class StudioConfig {
         String effectiveToken = fromSecretStore.filter(s -> !s.isBlank())
                 .orElse(!legacyJsonToken.isEmpty() ? legacyJsonToken : DEFAULT_HUB_ADMIN_TOKEN);
         return new AgentHub(autoStart, host, port, effectiveToken, keepAliveOnExit);
+    }
+
+    /** Default local time for the once-a-morning Bot Portal auto-open ({@code 08:00}). */
+    public static final LocalTime DEFAULT_PORTAL_AUTO_OPEN_TIME = LocalTime.of(8, 0);
+
+    private static final DateTimeFormatter FLEX_TIME_FORMATTER = DateTimeFormatter.ofPattern("H:mm");
+
+    /**
+     * Returns the configured local time after which SMILE Studio auto-opens the
+     * consolidated Bot Portal ({@code /v1/pages/portal}) once per day, or
+     * {@link Optional#empty()} when disabled ({@code "off"} / {@code "disabled"} / {@code ""}).
+     *
+     * @return the morning auto-open time, or empty if disabled.
+     */
+    public static Optional<LocalTime> portalAutoOpenTime() {
+        Path path = resolve();
+        if (path == null) {
+            return Optional.of(DEFAULT_PORTAL_AUTO_OPEN_TIME);
+        }
+        try {
+            return parsePortalAutoOpenTime(path);
+        } catch (IOException ex) {
+            logger.debug("Failed to read portalAutoOpenTime from {}: {}", path, ex.getMessage());
+            return Optional.of(DEFAULT_PORTAL_AUTO_OPEN_TIME);
+        }
+    }
+
+    /**
+     * Parses {@code agentHub.portalAutoOpenTime} from the given {@code studio.json} path.
+     *
+     * @param path the configuration file.
+     * @return the configured local time (default {@link #DEFAULT_PORTAL_AUTO_OPEN_TIME}),
+     *         or {@link Optional#empty()} when explicitly disabled.
+     * @throws IOException if the file cannot be read or parsed.
+     */
+    public static Optional<LocalTime> parsePortalAutoOpenTime(Path path) throws IOException {
+        JsonNode root = mapper.readTree(path.toFile());
+        JsonNode node = root.get("agentHub");
+        if (node == null || node.isNull() || !node.has("portalAutoOpenTime") || node.get("portalAutoOpenTime").isNull()) {
+            return Optional.of(DEFAULT_PORTAL_AUTO_OPEN_TIME);
+        }
+        JsonNode timeNode = node.get("portalAutoOpenTime");
+        if (timeNode.isBoolean()) {
+            return timeNode.asBoolean() ? Optional.of(DEFAULT_PORTAL_AUTO_OPEN_TIME) : Optional.empty();
+        }
+        String raw = timeNode.asString("").trim();
+        if (raw.isEmpty()
+                || "off".equalsIgnoreCase(raw)
+                || "false".equalsIgnoreCase(raw)
+                || "disabled".equalsIgnoreCase(raw)
+                || "none".equalsIgnoreCase(raw)) {
+            return Optional.empty();
+        }
+        try {
+            return Optional.of(LocalTime.parse(raw, FLEX_TIME_FORMATTER));
+        } catch (DateTimeParseException ex) {
+            logger.warn("Invalid agentHub.portalAutoOpenTime '{}' in {}; falling back to {}",
+                    raw, path, DEFAULT_PORTAL_AUTO_OPEN_TIME);
+            return Optional.of(DEFAULT_PORTAL_AUTO_OPEN_TIME);
+        }
     }
 
     /**

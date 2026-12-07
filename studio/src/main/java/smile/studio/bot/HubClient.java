@@ -28,17 +28,22 @@ import java.net.http.HttpResponse;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.time.Clock;
 import java.time.Duration;
+import java.time.LocalDate;
+import java.time.LocalTime;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.stream.Stream;
 import javax.swing.JOptionPane;
 import javax.swing.SwingUtilities;
 import ioa.agent.bot.BotsConfig;
 import ioa.agent.bot.ProjectsConfig;
+import smile.studio.StudioConfig;
 import tools.jackson.databind.DeserializationFeature;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
@@ -146,9 +151,16 @@ public final class HubClient {
         }
     }
 
+    private enum PortalClaimOutcome {
+        CLAIMED,
+        SKIP,
+        RETRYABLE_ERROR
+    }
+
     private final HttpClient client;
     private final String baseUrl;
     private final String adminToken;
+    private final AtomicReference<LocalDate> lastMorningPortalCheckDate = new AtomicReference<>();
 
     /**
      * Constructor targeting localhost on the given port.
@@ -715,9 +727,120 @@ public final class HubClient {
     }
 
     /**
+     * Auto-opens the consolidated Bot Portal ({@code /v1/pages/portal}) at most once per
+     * local calendar day once the configured morning time (default {@code 08:00}) is reached,
+     * coordinated across all open Studio windows and skipped when a portal tab is already open.
+     *
+     * @param parent optional parent component for dialogs.
+     * @return {@code true} if this call opened the Bot Portal in the browser.
+     */
+    public boolean maybeAutoOpenMorningPortal(Component parent) {
+        LocalTime openAt = StudioConfig.portalAutoOpenTime().orElse(null);
+        return maybeAutoOpenMorningPortal(Clock.systemDefaultZone(), openAt, () -> openPortalTarget(parent, null));
+    }
+
+    boolean maybeAutoOpenMorningPortal(Clock clock, LocalTime openAt, Runnable opener) {
+        if (clock == null || openAt == null || opener == null) {
+            return false;
+        }
+        LocalDate today = LocalDate.now(clock);
+        LocalTime now = LocalTime.now(clock);
+        if (now.isBefore(openAt)) {
+            return false;
+        }
+        LocalDate previous = lastMorningPortalCheckDate.get();
+        if (today.equals(previous)) {
+            return false;
+        }
+        if (!lastMorningPortalCheckDate.compareAndSet(previous, today)) {
+            return false;
+        }
+        PortalClaimOutcome outcome = claimPortalMorningOpen(today);
+        if (outcome == PortalClaimOutcome.RETRYABLE_ERROR) {
+            lastMorningPortalCheckDate.compareAndSet(today, previous);
+            return false;
+        }
+        if (outcome == PortalClaimOutcome.CLAIMED) {
+            opener.run();
+            return true;
+        }
+        return false;
+    }
+
+    private PortalClaimOutcome claimPortalMorningOpen(LocalDate today) {
+        try {
+            var response = postJson(
+                    "/v1/admin/pages/portal/claim-open?key=" + encode("morning:" + today),
+                    "{}");
+            int status = response.statusCode();
+            if (status == 200) {
+                return PortalClaimOutcome.CLAIMED;
+            }
+            if (status == 204 || status == 404 || status == 405) {
+                return PortalClaimOutcome.SKIP;
+            }
+            return PortalClaimOutcome.RETRYABLE_ERROR;
+        } catch (InterruptedException ex) {
+            Thread.currentThread().interrupt();
+            return PortalClaimOutcome.RETRYABLE_ERROR;
+        } catch (IOException ex) {
+            return PortalClaimOutcome.RETRYABLE_ERROR;
+        }
+    }
+
+    /**
+     * Opens the consolidated Bot Portal ({@code /v1/pages/portal}) in the system's
+     * default web browser.
+     *
+     * @param parent optional parent component for information dialogs.
+     */
+    public void openPortalInBrowser(Component parent) {
+        openPortalInBrowser(parent, null);
+    }
+
+    /**
+     * Opens the consolidated Bot Portal ({@code /v1/pages/portal}) in the system's
+     * default web browser, optionally selecting {@code initialSlug} via URL hash.
+     *
+     * @param parent      optional parent component for information dialogs.
+     * @param initialSlug optional Bot Page slug to activate immediately.
+     */
+    public void openPortalInBrowser(Component parent, String initialSlug) {
+        Thread.ofPlatform().name("bot-portal-open").daemon(true).start(() -> openPortalTarget(parent, initialSlug));
+    }
+
+    private void openPortalTarget(Component parent, String initialSlug) {
+        try {
+            URI targetUri = null;
+            if (isReady()) {
+                String suffix = (initialSlug != null && !initialSlug.isBlank())
+                        ? "#" + encode(initialSlug.trim())
+                        : "";
+                targetUri = URI.create(baseUrl + "/v1/pages/portal" + suffix);
+            } else if (initialSlug != null && !initialSlug.isBlank()) {
+                Path localPath = Path.of(System.getProperty("smile.home", "."), "bot", "pages", initialSlug.trim() + ".html");
+                if (Files.isRegularFile(localPath)) {
+                    targetUri = localPath.toUri();
+                }
+            }
+
+            if (targetUri != null && Desktop.isDesktopSupported()) {
+                Desktop.getDesktop().browse(targetUri);
+            } else {
+                SwingUtilities.invokeLater(() -> JOptionPane.showMessageDialog(
+                        parent,
+                        "Start Agent Hub to view the Bot Portal.",
+                        "Agent Hub",
+                        JOptionPane.INFORMATION_MESSAGE));
+            }
+        } catch (Exception ignored) {
+        }
+    }
+
+    /**
      * Opens the specified Bot Page in the system's default web browser.
-     * Uses {@code /v1/pages/<slug>} when Agent Hub is running, or falls back to
-     * the local HTML file on disk when offline.
+     * Opens inside the live-reloading Bot Portal ({@code /v1/pages/portal#<slug>})
+     * when Agent Hub is running, or falls back to the local HTML file on disk when offline.
      *
      * @param parent optional parent component for information dialogs.
      * @param page   the Bot Page summary to open.
@@ -733,7 +856,7 @@ public final class HubClient {
         try {
             URI targetUri = null;
             if (isReady()) {
-                targetUri = URI.create(baseUrl + "/v1/pages/" + encode(page.slug()));
+                targetUri = URI.create(baseUrl + "/v1/pages/portal#" + encode(page.slug()));
             } else {
                 Path localPath = page.path() != null && !page.path().isBlank()
                         ? Path.of(page.path())

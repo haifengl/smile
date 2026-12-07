@@ -326,18 +326,14 @@ public class SmileStudio extends JFrame implements SearchListener {
             boolean running = client.isReady();
             if (running && !shutdown.isShuttingDown()) {
                 manager.attachIfRunning();
+                client.maybeAutoOpenMorningPortal(SmileStudio.this);
             }
             int pending = running ? client.getOverview().pendingApprovalCount() : 0;
             if (!shutdown.isShuttingDown()) {
                 SwingUtilities.invokeLater(() -> statusBar.updateBotBadge(running, pending));
             }
         });
-        HubManager.getInstance().addEventListener(ev -> {
-            updateHubBadge.run();
-            if (HubClient.shouldAutoOpenPageEvent(ev)) {
-                HubManager.getInstance().client().autoOpenPageInBrowser(SmileStudio.this, ev);
-            }
-        });
+        HubManager.getInstance().addEventListener(ev -> updateHubBadge.run());
         hubBadgeTimer = new javax.swing.Timer(10000, e -> updateHubBadge.run());
         hubBadgeTimer.setInitialDelay(3000);
         hubBadgeTimer.start();
@@ -1259,6 +1255,13 @@ public class SmileStudio extends JFrame implements SearchListener {
 
     private void populateBotPagesMenu(JMenu pagesMenu, java.util.List<HubClient.BotPageSummary> pages) {
         pagesMenu.removeAll();
+        JMenuItem portalItem = new JMenuItem(bundle.getString("OpenBotPortal"));
+        portalItem.addActionListener(e ->
+                HubManager.getInstance().client().openPortalInBrowser(SmileStudio.this));
+        pagesMenu.add(portalItem);
+        if (!pages.isEmpty()) {
+            pagesMenu.addSeparator();
+        }
         for (HubClient.BotPageSummary page : pages) {
             JMenuItem item = new JMenuItem(page.title());
             item.addActionListener(e ->

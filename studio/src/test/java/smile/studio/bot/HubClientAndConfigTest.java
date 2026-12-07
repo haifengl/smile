@@ -1284,4 +1284,101 @@ public class HubClientAndConfigTest {
             server.stop(0);
         }
     }
+
+    @Test
+    public void testMorningPortalAutoOpenRespectsTimeWindowSingleOpenAcrossWindowsAndConfig(@TempDir Path dir) throws Exception {
+        var claimedKeys = java.util.concurrent.ConcurrentHashMap.<String>newKeySet();
+        var claimRequests = new java.util.concurrent.atomic.AtomicInteger();
+        var server = com.sun.net.httpserver.HttpServer.create(new java.net.InetSocketAddress("127.0.0.1", 0), 0);
+        server.createContext("/v1/admin/pages/portal/claim-open", exchange -> {
+            claimRequests.incrementAndGet();
+            String query = exchange.getRequestURI().getQuery();
+            if (claimedKeys.add(query)) {
+                byte[] resp = "{\"claimed\":true}".getBytes(java.nio.charset.StandardCharsets.UTF_8);
+                exchange.getResponseHeaders().add("Content-Type", "application/json");
+                exchange.sendResponseHeaders(200, resp.length);
+                exchange.getResponseBody().write(resp);
+            } else {
+                exchange.sendResponseHeaders(204, -1);
+            }
+            exchange.close();
+        });
+        server.start();
+        int port = server.getAddress().getPort();
+
+        try {
+            HubClient window1 = new HubClient("127.0.0.1", port, "dev-admin-token");
+            HubClient window2 = new HubClient("127.0.0.1", port, "dev-admin-token");
+            var openCount = new java.util.concurrent.atomic.AtomicInteger();
+            java.time.ZoneId zone = java.time.ZoneId.of("America/New_York");
+            java.time.LocalTime openAt = java.time.LocalTime.of(8, 0);
+
+            // 1. Before 08:00 (07:45) -> does not contact Hub and does not open
+            java.time.Clock beforeEight = java.time.Clock.fixed(
+                    java.time.ZonedDateTime.of(2026, 12, 8, 7, 45, 0, 0, zone).toInstant(), zone);
+            assertFalse(window1.maybeAutoOpenMorningPortal(beforeEight, openAt, openCount::incrementAndGet));
+            assertEquals(0, claimRequests.get());
+            assertEquals(0, openCount.get());
+
+            // 2. At 08:05 -> window1 wins claim and opens portal once; window2 gets 204 and does not open
+            java.time.Clock afterEight = java.time.Clock.fixed(
+                    java.time.ZonedDateTime.of(2026, 12, 8, 8, 5, 0, 0, zone).toInstant(), zone);
+            assertTrue(window1.maybeAutoOpenMorningPortal(afterEight, openAt, openCount::incrementAndGet));
+            assertFalse(window2.maybeAutoOpenMorningPortal(afterEight, openAt, openCount::incrementAndGet));
+            assertEquals(1, openCount.get());
+            assertEquals(2, claimRequests.get());
+
+            // 3. Repeated poll later the same day makes zero additional HTTP calls
+            java.time.Clock afternoon = java.time.Clock.fixed(
+                    java.time.ZonedDateTime.of(2026, 12, 8, 15, 0, 0, 0, zone).toInstant(), zone);
+            assertFalse(window1.maybeAutoOpenMorningPortal(afternoon, openAt, openCount::incrementAndGet));
+            assertEquals(2, claimRequests.get());
+            assertEquals(1, openCount.get());
+
+            // 4. Next morning (laptop wakes at 09:15) -> opens once again
+            java.time.Clock nextMorning = java.time.Clock.fixed(
+                    java.time.ZonedDateTime.of(2026, 12, 9, 9, 15, 0, 0, zone).toInstant(), zone);
+            assertTrue(window1.maybeAutoOpenMorningPortal(nextMorning, openAt, openCount::incrementAndGet));
+            assertEquals(2, openCount.get());
+
+            // 5. Disabled (openAt == null) -> never opens
+            java.time.Clock thirdMorning = java.time.Clock.fixed(
+                    java.time.ZonedDateTime.of(2026, 12, 10, 9, 0, 0, 0, zone).toInstant(), zone);
+            assertFalse(window1.maybeAutoOpenMorningPortal(thirdMorning, null, openCount::incrementAndGet));
+            assertEquals(2, openCount.get());
+        } finally {
+            server.stop(0);
+        }
+
+        // 6. Verify StudioConfig.parsePortalAutoOpenTime parsing (default, custom, off, false)
+        Path defaultCfg = dir.resolve("default.json");
+        Files.writeString(defaultCfg, "{\"agentHub\":{\"port\":8890}}");
+        assertEquals(java.util.Optional.of(java.time.LocalTime.of(8, 0)),
+                StudioConfig.parsePortalAutoOpenTime(defaultCfg));
+
+        Path customCfg = dir.resolve("custom.json");
+        Files.writeString(customCfg, "{\"agentHub\":{\"portalAutoOpenTime\":\"7:30\"}}");
+        assertEquals(java.util.Optional.of(java.time.LocalTime.of(7, 30)),
+                StudioConfig.parsePortalAutoOpenTime(customCfg));
+
+        Path offCfg = dir.resolve("off.json");
+        Files.writeString(offCfg, "{\"agentHub\":{\"portalAutoOpenTime\":\"off\"}}");
+        assertTrue(StudioConfig.parsePortalAutoOpenTime(offCfg).isEmpty());
+
+        Path falseCfg = dir.resolve("false.json");
+        Files.writeString(falseCfg, "{\"agentHub\":{\"portalAutoOpenTime\":false}}");
+        assertTrue(StudioConfig.parsePortalAutoOpenTime(falseCfg).isEmpty());
+
+        // 7. Verify OpenBotPortal exists in all five SmileStudio localized resource bundles
+        for (java.util.Locale locale : List.of(
+                java.util.Locale.US,
+                java.util.Locale.SIMPLIFIED_CHINESE,
+                java.util.Locale.JAPAN,
+                java.util.Locale.FRANCE,
+                java.util.Locale.forLanguageTag("es-ES"))) {
+            java.util.ResourceBundle rb = java.util.ResourceBundle.getBundle(
+                    smile.studio.SmileStudio.class.getName(), locale);
+            assertFalse(rb.getString("OpenBotPortal").isBlank(), "Missing OpenBotPortal for " + locale);
+        }
+    }
 }
