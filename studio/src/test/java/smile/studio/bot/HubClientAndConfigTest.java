@@ -1236,4 +1236,52 @@ public class HubClientAndConfigTest {
             server.stop(0);
         }
     }
+
+    @Test
+    public void testClaimPageAutoOpenCoordinatesAcrossClientsAndFallsBackOnLegacyHub() throws Exception {
+        var claimedKeys = java.util.concurrent.ConcurrentHashMap.<String>newKeySet();
+        var server = com.sun.net.httpserver.HttpServer.create(new java.net.InetSocketAddress("127.0.0.1", 0), 0);
+        server.createContext("/v1/admin/pages/", exchange -> {
+            String path = exchange.getRequestURI().getPath();
+            String query = exchange.getRequestURI().getQuery();
+            if (path.contains("legacy-page")) {
+                exchange.sendResponseHeaders(404, -1);
+                exchange.close();
+                return;
+            }
+            String token = path + "?" + query;
+            if (claimedKeys.add(token)) {
+                byte[] resp = "{\"claimed\":true}".getBytes(java.nio.charset.StandardCharsets.UTF_8);
+                exchange.getResponseHeaders().add("Content-Type", "application/json");
+                exchange.sendResponseHeaders(200, resp.length);
+                exchange.getResponseBody().write(resp);
+            } else {
+                exchange.sendResponseHeaders(204, -1);
+            }
+            exchange.close();
+        });
+        server.start();
+        int port = server.getAddress().getPort();
+
+        try {
+            HubClient studioWindow1 = new HubClient("127.0.0.1", port, "dev-admin-token");
+            HubClient studioWindow2 = new HubClient("127.0.0.1", port, "dev-admin-token");
+
+            var ev = new HubClient.BotStreamEvent("page", 77L, "frank", "frank-daily-recap", "executive-brief", "2026-12-07T20:00:00Z");
+            String claimKey = HubClient.pageAutoOpenClaimKey(ev);
+            assertEquals("run:77", claimKey);
+
+            // First Studio window claims the open; second Studio window skips it
+            assertTrue(studioWindow1.claimPageAutoOpen("executive-brief", claimKey));
+            assertFalse(studioWindow2.claimPageAutoOpen("executive-brief", claimKey));
+
+            // Subsequent run key can be claimed again
+            assertTrue(studioWindow2.claimPageAutoOpen("executive-brief", "run:78"));
+
+            // Older Agent Hub returning 404 still allows opening for backward compatibility
+            assertTrue(studioWindow1.claimPageAutoOpen("legacy-page", "run:79"));
+        } finally {
+            server.stop(0);
+        }
+    }
 }

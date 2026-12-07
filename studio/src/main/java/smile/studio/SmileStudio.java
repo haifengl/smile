@@ -335,9 +335,7 @@ public class SmileStudio extends JFrame implements SearchListener {
         HubManager.getInstance().addEventListener(ev -> {
             updateHubBadge.run();
             if (HubClient.shouldAutoOpenPageEvent(ev)) {
-                String slug = ev.pageSlug().trim();
-                var page = new HubClient.BotPageSummary(slug, slug, "", "");
-                HubManager.getInstance().client().openPageInBrowser(SmileStudio.this, page);
+                HubManager.getInstance().client().autoOpenPageInBrowser(SmileStudio.this, ev);
             }
         });
         hubBadgeTimer = new javax.swing.Timer(10000, e -> updateHubBadge.run());

@@ -634,6 +634,87 @@ public final class HubClient {
     }
 
     /**
+     * Builds a deterministic claim key for a {@code "page"} stream event so
+     * multiple open SMILE Studio windows coordinate via Agent Hub and open the
+     * browser at most once per page update.
+     *
+     * @param ev the stream event.
+     * @return non-blank claim key string.
+     */
+    static String pageAutoOpenClaimKey(BotStreamEvent ev) {
+        if (ev == null) {
+            return "unknown";
+        }
+        if (ev.runId() != null) {
+            return "run:" + ev.runId();
+        }
+        if (ev.timestamp() != null && !ev.timestamp().isBlank()) {
+            return "ts:" + ev.timestamp().trim();
+        }
+        if (ev.routineId() != null && !ev.routineId().isBlank()) {
+            return "routine:" + ev.routineId().trim();
+        }
+        return "page:" + (ev.pageSlug() == null ? "" : ev.pageSlug().trim());
+    }
+
+    /**
+     * Claims the right to auto-open a Bot Page on this Studio instance via
+     * {@code POST /v1/admin/pages/{slug}/claim-open?key=...}. Returns {@code true}
+     * only for the first Studio window that claims {@code (slug, claimKey)} (HTTP 200),
+     * or when talking to an older Hub that does not implement the endpoint (HTTP 404/405).
+     *
+     * @param slug     Bot Page slug.
+     * @param claimKey deterministic event claim key.
+     * @return {@code true} if this window should open the page in the browser.
+     */
+    public boolean claimPageAutoOpen(String slug, String claimKey) {
+        if (slug == null || slug.isBlank() || claimKey == null || claimKey.isBlank()) {
+            return false;
+        }
+        try {
+            var response = postJson(
+                    "/v1/admin/pages/" + encode(slug.trim()) + "/claim-open?key=" + encode(claimKey.trim()),
+                    "{}");
+            int status = response.statusCode();
+            if (status == 200) {
+                return true;
+            }
+            if (status == 204) {
+                return false;
+            }
+            // Backward compatibility with older Agent Hub builds lacking claim-open.
+            return status == 404 || status == 405;
+        } catch (InterruptedException ex) {
+            Thread.currentThread().interrupt();
+            return false;
+        } catch (IOException ex) {
+            return false;
+        }
+    }
+
+    /**
+     * Auto-opens the Bot Page referenced by {@code ev} in the system browser after
+     * winning the cross-window claim on Agent Hub so multiple open Studio windows
+     * do not open duplicate tabs for the same routine completion.
+     *
+     * @param parent optional parent component for information dialogs.
+     * @param ev     the {@code "page"} stream event.
+     */
+    public void autoOpenPageInBrowser(Component parent, BotStreamEvent ev) {
+        if (!shouldAutoOpenPageEvent(ev)) {
+            return;
+        }
+        String slug = ev.pageSlug().trim();
+        String claimKey = pageAutoOpenClaimKey(ev);
+        var page = new BotPageSummary(slug, slug, "", "");
+        Thread.ofPlatform().name("bot-page-auto-open").daemon(true).start(() -> {
+            if (claimPageAutoOpen(slug, claimKey)) {
+                openPageTarget(parent, page);
+            }
+        });
+    }
+
+    /**
      * Opens the specified Bot Page in the system's default web browser.
      * Uses {@code /v1/pages/<slug>} when Agent Hub is running, or falls back to
      * the local HTML file on disk when offline.
@@ -645,32 +726,34 @@ public final class HubClient {
         if (page == null) {
             return;
         }
-        Thread.ofPlatform().name("bot-page-open").daemon(true).start(() -> {
-            try {
-                URI targetUri = null;
-                if (isReady()) {
-                    targetUri = URI.create(baseUrl + "/v1/pages/" + encode(page.slug()));
-                } else {
-                    Path localPath = page.path() != null && !page.path().isBlank()
-                            ? Path.of(page.path())
-                            : Path.of(System.getProperty("smile.home", "."), "bot", "pages", page.slug() + ".html");
-                    if (Files.isRegularFile(localPath)) {
-                        targetUri = localPath.toUri();
-                    }
-                }
+        Thread.ofPlatform().name("bot-page-open").daemon(true).start(() -> openPageTarget(parent, page));
+    }
 
-                if (targetUri != null && Desktop.isDesktopSupported()) {
-                    Desktop.getDesktop().browse(targetUri);
-                } else {
-                    SwingUtilities.invokeLater(() -> JOptionPane.showMessageDialog(
-                            parent,
-                            "Start Agent Hub to generate and view '" + page.title() + "'.",
-                            "Agent Hub",
-                            JOptionPane.INFORMATION_MESSAGE));
+    private void openPageTarget(Component parent, BotPageSummary page) {
+        try {
+            URI targetUri = null;
+            if (isReady()) {
+                targetUri = URI.create(baseUrl + "/v1/pages/" + encode(page.slug()));
+            } else {
+                Path localPath = page.path() != null && !page.path().isBlank()
+                        ? Path.of(page.path())
+                        : Path.of(System.getProperty("smile.home", "."), "bot", "pages", page.slug() + ".html");
+                if (Files.isRegularFile(localPath)) {
+                    targetUri = localPath.toUri();
                 }
-            } catch (Exception ignored) {
             }
-        });
+
+            if (targetUri != null && Desktop.isDesktopSupported()) {
+                Desktop.getDesktop().browse(targetUri);
+            } else {
+                SwingUtilities.invokeLater(() -> JOptionPane.showMessageDialog(
+                        parent,
+                        "Start Agent Hub to generate and view '" + page.title() + "'.",
+                        "Agent Hub",
+                        JOptionPane.INFORMATION_MESSAGE));
+            }
+        } catch (Exception ignored) {
+        }
     }
 
     /**
