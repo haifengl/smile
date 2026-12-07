@@ -63,6 +63,10 @@ public final class Qwen4Model implements AutoCloseable {
         private Qwen4Attention.State mtpState;
         private Tensor pending;           // [1, hc * dim]: the stream of the last processed token, waiting for the next token
         private boolean mtpReady;
+        private boolean mtpBroken;        // the predictor can never catch up again (prefix hit without its state, image prompt, too many plain steps)
+        private Tensor missStreams;       // [MISS_CAP, hc * dim]: the streams of the plain steps since the predictor last saw the request
+        private int[] missTokens;         // the tokens of those plain steps
+        private int missCount;
         private Rows draftRows;
         private Rows absorbRows;
         private Tensor draftBuf;
@@ -105,6 +109,9 @@ public final class Qwen4Model implements AutoCloseable {
             if (pending != null) {
                 pending.close();
             }
+            if (missStreams != null) {
+                missStreams.close();
+            }
             if (draftRows != null) {
                 draftRows.close();
             }
@@ -124,10 +131,13 @@ public final class Qwen4Model implements AutoCloseable {
         final Tensor posL;
         final Tensor ropeF;
         final Tensor rows;
+        final Tensor missIdx;              // int64 [1]: where the stream of this step goes in the session's miss buffer
+        int lastToken;
         Tensor logits;
         java.lang.foreign.MemorySegment graph;
 
         Decode(int pleRows, int rowWidth) {
+            this.missIdx = keep(Tensor.zeros(new Tensor.Options().dtype(ScalarType.Int64).device(device()), 1));
             this.ids = keep(Tensor.zeros(new Tensor.Options().dtype(ScalarType.Int64).device(device()), 1));
             this.posF = keep(Tensor.zeros(new Tensor.Options().dtype(ScalarType.Float).device(device()), 1));
             this.posL = keep(Tensor.zeros(new Tensor.Options().dtype(ScalarType.Int64).device(device()), 1));
@@ -145,6 +155,7 @@ public final class Qwen4Model implements AutoCloseable {
             posL.close();
             ropeF.close();
             rows.close();
+            missIdx.close();
             if (logits != null) {
                 logits.close();
             }
@@ -402,6 +413,7 @@ public final class Qwen4Model implements AutoCloseable {
                 s.mtpReady = true;
             } else {
                 s.mtpReady = false;
+                s.mtpBroken = true;
             }
         }
         s.position = snap.position;
@@ -587,6 +599,7 @@ public final class Qwen4Model implements AutoCloseable {
             if (s.mtpState != null) {
                 if (padRows != null || s.rope != null || !s.mtpReady) {
                     s.mtpReady = false;
+                    s.mtpBroken = true;
                 } else {
                     mtpAbsorb(s, ids, x);
                 }
@@ -663,6 +676,9 @@ public final class Qwen4Model implements AutoCloseable {
         }
         Decode d = s.decode;
         int pos = s.position;
+        prepareMiss(s);
+        d.lastToken = token;
+        set(d.missIdx, Tensor.of(new long[]{Math.min(s.missCount, MISS_CAP - 1)}).to(device()));
         if (ple != null) {
             Tensor rows = ple.rows(new int[]{token}, s.ple);
             set(d.rows, rows);
@@ -696,12 +712,37 @@ public final class Qwen4Model implements AutoCloseable {
         }
         s.decodeSteps++;
         s.position++;
+        afterPlainStep(s, d.lastToken);
         return result;
+    }
+
+    /** Streams kept per request for the steps taken without the predictor (a longer gap ends its use). */
+    private static final int MISS_CAP = 2048;
+
+    /** Allocates the buffer of the streams of plain steps before a CUDA graph that writes into it is captured. */
+    private void prepareMiss(Session s) {
+        if (mtp != null && !s.mtpBroken && s.pending != null && s.missStreams == null) {
+            s.missStreams = keep(Tensor.zeros(new Tensor.Options().dtype(ScalarType.BFloat16).device(device()), MISS_CAP,
+                    (long) args.hcCount() * args.dim()));
+            s.missTokens = new int[MISS_CAP];
+        }
+    }
+
+    /** Notes a plain step: its stream is in the miss buffer, its token in the list; the predictor catches up when speculation resumes. */
+    private void afterPlainStep(Session s, int token) {
+        if (mtp == null || s.mtpBroken || s.pending == null) {
+            return;
+        }
+        s.mtpReady = false;
+        if (s.missStreams == null || s.missCount >= MISS_CAP) {
+            s.mtpBroken = true;
+            return;
+        }
+        s.missTokens[s.missCount++] = token;
     }
 
     /** One decode token (fixed shapes; a CUDA graph from the second token on). */
     private Tensor decode(Session s, int token) {
-        s.mtpReady = false;                       // a plain step leaves no stream for the predictor
         AutoScope scope = new AutoScope();        // the host-to-device temporaries are freed here, not by the garbage collector
         Tensor.push(scope);
         try {
@@ -843,12 +884,25 @@ public final class Qwen4Model implements AutoCloseable {
      * @return {@code true} when {@link #speculate} may be called.
      */
     public boolean canSpeculate(Session s) {
-        return mtp != null && s.mtpReady && s.pending != null && s.position > 0;
+        return mtp != null && !s.mtpBroken && s.pending != null && s.position > 0 && (s.mtpReady || s.missCount > 0);
     }
 
     /** Whether the checkpoint has a predictor that is enabled. */
     public boolean hasPredictor() {
         return mtp != null;
+    }
+
+    /**
+     * Feeds the predictor the steps the request took without it: the pairs (stream, next token) of the plain steps, the first
+     * with the pending stream; the stream of the last plain step becomes pending.
+     */
+    private void catchUp(Session s) {
+        int n = s.missCount;
+        Tensor streams = n > 1 ? cat(0, s.pending, narrow(s.missStreams, 0, 0, n - 1)) : s.pending;
+        mtp.forward(java.util.Arrays.copyOf(s.missTokens, n), streams, s.mtpState, s.position - n - 1, false);
+        smile.torch.Native.copy_(s.pending, narrow(s.missStreams, 0, n - 1, 1));
+        s.missCount = 0;
+        s.mtpReady = true;
     }
 
     /**
@@ -877,6 +931,9 @@ public final class Qwen4Model implements AutoCloseable {
         int p0 = s.position;
         ensureCapacity(s, p0 + k + 2);
         mtp.prepare(s.mtpState);
+        if (!s.mtpReady) {
+            catchUp(s);
+        }
         int width = args.hcCount() * args.dim();
         if (s.draftRows == null) {
             s.draftRows = new Rows(1, width, true);
@@ -1192,6 +1249,8 @@ public final class Qwen4Model implements AutoCloseable {
         final Tensor posL;
         final Tensor ropeF;
         final Tensor rows;
+        final Tensor missIdx;               // int64 [B]
+        final boolean[] recording;          // which members write their stream into the miss buffer
         final int pleRows;
         Tensor logits;
         java.lang.foreign.MemorySegment graph;
@@ -1201,9 +1260,12 @@ public final class Qwen4Model implements AutoCloseable {
             this.members = members;
             this.pleRows = pleRows;
             this.epochs = new int[members.length];
+            this.recording = new boolean[members.length];
             for (int i = 0; i < members.length; i++) {
                 epochs[i] = members[i].epoch;
+                recording[i] = members[i].missStreams != null;
             }
+            this.missIdx = keep(Tensor.zeros(new Tensor.Options().dtype(ScalarType.Int64).device(device()), members.length));
             int b = members.length;
             this.ids = keep(Tensor.zeros(new Tensor.Options().dtype(ScalarType.Int64).device(device()), b));
             this.posF = keep(Tensor.zeros(new Tensor.Options().dtype(ScalarType.Float).device(device()), b));
@@ -1217,7 +1279,7 @@ public final class Qwen4Model implements AutoCloseable {
                 return false;
             }
             for (int i = 0; i < ss.length; i++) {
-                if (ss[i] != members[i] || ss[i].epoch != epochs[i]) {
+                if (ss[i] != members[i] || ss[i].epoch != epochs[i] || (ss[i].missStreams != null) != recording[i]) {
                     return false;
                 }
             }
@@ -1234,6 +1296,7 @@ public final class Qwen4Model implements AutoCloseable {
             posL.close();
             ropeF.close();
             rows.close();
+            missIdx.close();
             if (logits != null) {
                 logits.close();
             }
@@ -1245,9 +1308,7 @@ public final class Qwen4Model implements AutoCloseable {
     private Tensor[] decodeGroup(Session[] ss, int[] tokens) {
         int b = ss.length;
         for (Session s : ss) {
-            s.mtpReady = false;
-        }
-        for (Session s : ss) {
+            prepareMiss(s);
             ensureCapacity(s, s.position + 1);
             for (int i = 0; i < s.layers.length; i++) {
                 if (s.layers[i] instanceof Qwen4Attention.State a) {
@@ -1281,6 +1342,11 @@ public final class Qwen4Model implements AutoCloseable {
         set(d.posF, Tensor.of(pf).to(device()));
         set(d.posL, Tensor.of(pl).to(device()));
         set(d.ropeF, Tensor.of(rf).to(device()));
+        long[] mi = new long[b];
+        for (int i = 0; i < b; i++) {
+            mi[i] = Math.min(ss[i].missCount, MISS_CAP - 1);
+        }
+        set(d.missIdx, Tensor.of(mi).to(device()));
         Tensor logits;
         if (!d.warm) {
             AutoScope scope = new AutoScope();
@@ -1316,6 +1382,7 @@ public final class Qwen4Model implements AutoCloseable {
             out[i] = o("aten::clone", o("aten::select.int", logits, 0L, (long) i));
             ss[i].decodeSteps++;
             ss[i].position++;
+            afterPlainStep(ss[i], tokens[i]);
         }
         return out;
     }
@@ -1355,6 +1422,11 @@ public final class Qwen4Model implements AutoCloseable {
             x = attnHc[l].combine(x, a, m.normed());
             Qwen4Hc.Mixed m2 = mlpHc[l].mix(x);
             x = mlpHc[l].combine(x, moe[l].forward(m2.block()), m2.normed());
+        }
+        for (int i = 0; i < b; i++) {
+            if (ss[i].missStreams != null) {
+                o("aten::index_copy_", ss[i].missStreams, 0L, narrow(d.missIdx, 0, i, 1), narrow(x, 0, i, 1));
+            }
         }
         Tensor fin = mixer.mix(x).block();
         return o("aten::contiguous", f32(linear(fin, lmHead)));                                // [B, vocab]
@@ -1407,7 +1479,6 @@ public final class Qwen4Model implements AutoCloseable {
                 out[i] = forward(s, new int[]{tokens[i]});
                 continue;
             }
-            s.mtpReady = false;
             Decode d = prepareDecode(s, tokens[i]);
             if (s.decodeSteps >= 1 && d.graph != null) {
                 smile.torch.Native.cudaGraphReplayAsync(d.graph);
@@ -1435,6 +1506,7 @@ public final class Qwen4Model implements AutoCloseable {
                 out[i] = o("aten::clone", s.decode.logits);
                 s.decodeSteps++;
                 s.position++;
+                afterPlainStep(s, tokens[i]);
             }
         }
         return out;
@@ -1471,6 +1543,9 @@ public final class Qwen4Model implements AutoCloseable {
             x = attnHc[l].combine(x, a, m.normed());
             Qwen4Hc.Mixed m2 = mlpHc[l].mix(x);
             x = mlpHc[l].combine(x, moe[l].forward(m2.block()), m2.normed());
+        }
+        if (s.missStreams != null) {
+            o("aten::index_copy_", s.missStreams, 0L, d.missIdx, x);
         }
         Tensor fin = mixer.mix(x).block();
         return reshape(f32(linear(fin, lmHead)), (long) args.vocabSize());

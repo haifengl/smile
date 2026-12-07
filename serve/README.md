@@ -701,10 +701,15 @@ Measured on one A100-80GB (luna3), through HTTP unless noted:
 | Prefill | 3,334 tokens 1.0 s, 16,000 tokens 3.2 s (about 5k tok/s: rows below position 2,051 attend densely, the others through a fused sparse-attention kernel; the DeltaNet recurrence is sequential) |
 | Concurrent decode | aggregate 77 / 114 / 167 / 220 tok/s for 1 / 2 / 4 / 8 long requests: the requests that decoded before form one batch with one CUDA graph over all their rows (weights are read once; only the sparse attention and the n-gram layer loop over the rows), rebuilt when the set of requests or a cache size changes; `SMILE_QWEN4_BATCH=0` falls back to one graph per request (overlapped on the GPU: 77 / 105 / 138 / 163), `SMILE_QWEN4_OVERLAP=0` runs them one after the other |
 | Long prompts | a needle in the middle is retrieved at 26,787, 93,773 and 187,437 prompt tokens (prefill 8.4 s, 25 s, 51 s: about 3.7k tok/s; the GPU holds 67 GB at the end) |
-| Quality | the same greedy text as vLLM on the checks (first 90-190 characters; later bf16 near-ties differ), activations within bf16 noise layer by layer |
+| Quality | HumanEval 158 / 164 (vLLM 156) and GSM8K 391 / 400 (vLLM 389) with the same greedy prompts, per-layer activations within bf16 noise; a prefill is bit-identical from run to run (the MoE row order is fixed), decoding is too |
+| Memory | allocated device memory is flat across requests (38.3 GB after load; 564 benchmark requests at 8 concurrent left it at 40 GB reserved); the allocator cache is returned to the driver when finished requests leave more than 1.5 GB cached (`-Dsmile.qwen4.trim.mb`) |
 
 The request caches start small and grow on demand (`smile.chat.max-seq-len`, default model maximum 1,048,576); full attention costs about 24 KB per token over its
 10 layers. `SMILE_QWEN4_GRAPH=0` keeps the decode step eager.
+
+**Reasoning in streams.** The prompt leaves the reasoning block open, so the model writes its reasoning first and ends it with `</think>`. A non-streamed reply returns only the answer (`content`). A streamed reply sends the reasoning as `reasoning_content` deltas (the field vLLM and DeepSeek use; clients that ignore it see only the answer) and then the answer as `content`; the closing tag and the whitespace after it are cut, also when the tag is split between chunks. With `reasoning_effort: off` only answer text streams.
+
+**Speculation and plain steps.** A request that took plain steps (another request joined and the batched graph ran) keeps the streams of those steps (up to 2,048) and the predictor catches up on them when speculation resumes, so a request that is alone again after others finished speculates again at full acceptance. A request with a prefix hit that carries no predictor state, an image prompt, or a gap above 2,048 steps decodes plainly to the end.
 
 ### Speculation settings
 

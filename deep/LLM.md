@@ -666,7 +666,7 @@ Request fields (also accepted inside `chat_template_kwargs`): `thinking` / `thin
 `enable_thinking` (boolean) switch thinking off (`<think>\n\n</think>\n\n` is prefilled, the model answers directly),
 `reasoning_effort` (`xhigh` = default, `high` as an alias, `medium` = no instructions, `low`; others are HTTP 400) and
 `preserve_thinking`. The generation prompt opens `<think>\n`, so replies carry only the closing `</think>`; the endpoint
-returns the text after the last `</think>` (streaming chunks still carry the reasoning followed by `</think>`). Qwen3.8's
+returns the text after the last `</think>` (Qwen3.x streaming chunks still carry the reasoning followed by `</think>`; Qwen4 streams the reasoning as `reasoning_content` deltas and the answer as `content`). Qwen3.8's
 default system turn adds ~44 prompt tokens per request (a shared prefix). `reasoning_content` in assistant history messages
 is not read (clients that echo it back are rendered with an empty think block).
 
