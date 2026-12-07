@@ -70,6 +70,11 @@ final class Qwen4Attention {
             v.close();
             raw.close();
             compressed.close();
+            for (Tensor t : new Tensor[]{blockIds, tokenOffsets, tailOffsets, lastFour, scratchSlot}) {
+                if (t != null) {
+                    t.close();
+                }
+            }
         }
     }
 

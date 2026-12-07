@@ -305,6 +305,16 @@ public final class Qwen4Model implements AutoCloseable {
      * @return the snapshot.
      */
     public Snapshot snapshot(Session s) {
+        AutoScope scope = new AutoScope();
+        Tensor.push(scope);
+        try {
+            return snapshotImpl(s);
+        } finally {
+            Tensor.pop();
+        }
+    }
+
+    private Snapshot snapshotImpl(Session s) {
         int pos = s.position;
         int blocks = pos / args.indexRatio();
         Object[] layers = new Object[s.layers.length];
@@ -344,6 +354,16 @@ public final class Qwen4Model implements AutoCloseable {
      * @param s    a request at position 0.
      */
     public void restore(Snapshot snap, Session s) {
+        AutoScope scope = new AutoScope();
+        Tensor.push(scope);
+        try {
+            restoreImpl(snap, s);
+        } finally {
+            Tensor.pop();
+        }
+    }
+
+    private void restoreImpl(Snapshot snap, Session s) {
         if (s.position != 0) {
             throw new IllegalStateException("restore needs a request at position 0");
         }
@@ -395,13 +415,21 @@ public final class Qwen4Model implements AutoCloseable {
         }
         int bigger = (int) Math.min(args.maxSeqLen() + 8L, Math.max((long) needed + 1024, capacity * 2L));
         bigger = (bigger + 1023) / 1024 * 1024;
-        for (int i = 0; i < s.layers.length; i++) {
-            if (s.layers[i] instanceof Qwen4Attention.State a) {
-                attention[i].grow(a, bigger);
+        AutoScope growScope = new AutoScope();       // the views of the old caches must not keep their storage alive
+        Tensor.push(growScope);
+        try {
+            for (int i = 0; i < s.layers.length; i++) {
+                if (s.layers[i] instanceof Qwen4Attention.State a) {
+                    attention[i].grow(a, bigger);
+                }
             }
+            if (s.mtpState != null) {
+                mtp.grow(s.mtpState, bigger);
+            }
+        } finally {
+            Tensor.pop();
         }
         if (s.mtpState != null) {
-            mtp.grow(s.mtpState, bigger);
             for (Rows g : new Rows[]{s.draftRows, s.absorbRows}) {
                 if (g != null && g.graph != null) {
                     smile.torch.Native.cudaGraphDestroy(g.graph);
@@ -674,7 +702,15 @@ public final class Qwen4Model implements AutoCloseable {
     /** One decode token (fixed shapes; a CUDA graph from the second token on). */
     private Tensor decode(Session s, int token) {
         s.mtpReady = false;                       // a plain step leaves no stream for the predictor
-        return runDecode(s, prepareDecode(s, token));
+        AutoScope scope = new AutoScope();        // the host-to-device temporaries are freed here, not by the garbage collector
+        Tensor.push(scope);
+        try {
+            Tensor r = runDecode(s, prepareDecode(s, token));
+            r.promoteToParent();
+            return r;
+        } finally {
+            Tensor.pop();
+        }
     }
 
     /** {@code SMILE_QWEN4_OVERLAP=0} runs the decode steps of several requests one after the other. */
@@ -828,6 +864,16 @@ public final class Qwen4Model implements AutoCloseable {
      * @return the tokens the round produced (at least one); the last one is the next token to process.
      */
     public int[] speculate(Session s, int last, int k, double temperature, double topp) {
+        AutoScope scope = new AutoScope();
+        Tensor.push(scope);
+        try {
+            return speculateImpl(s, last, k, temperature, topp);
+        } finally {
+            Tensor.pop();
+        }
+    }
+
+    private int[] speculateImpl(Session s, int last, int k, double temperature, double topp) {
         int p0 = s.position;
         ensureCapacity(s, p0 + k + 2);
         mtp.prepare(s.mtpState);
@@ -886,7 +932,6 @@ public final class Qwen4Model implements AutoCloseable {
                 }
             }
         }
-        logits.close();
         commit(s, m);
         if (m > 0) {
             if (s.absorbRows == null || s.absorbRows.rows != k) {
@@ -986,6 +1031,18 @@ public final class Qwen4Model implements AutoCloseable {
      * @return the logits of every row {@code [rows, vocab]} float32.
      */
     public Tensor verify(Session s, int[] tokens) {
+        AutoScope scope = new AutoScope();
+        Tensor.push(scope);
+        try {
+            Tensor logits = verifyImpl(s, tokens);
+            logits.promoteToParent();
+            return logits;
+        } finally {
+            Tensor.pop();
+        }
+    }
+
+    private Tensor verifyImpl(Session s, int[] tokens) {
         int r = tokens.length;
         ensureCheckpoints(r);
         ensureCapacity(s, s.position + r);
@@ -1260,7 +1317,6 @@ public final class Qwen4Model implements AutoCloseable {
             ss[i].decodeSteps++;
             ss[i].position++;
         }
-        logits.close();
         return out;
     }
 
@@ -1314,6 +1370,20 @@ public final class Qwen4Model implements AutoCloseable {
      * @return the logits of each request, {@code [vocab]} float32.
      */
     public Tensor[] decodeBatch(Session[] ss, int[] tokens) {
+        AutoScope scope = new AutoScope();
+        Tensor.push(scope);
+        try {
+            Tensor[] out = decodeBatchImpl(ss, tokens);
+            for (Tensor t : out) {
+                t.promoteToParent();
+            }
+            return out;
+        } finally {
+            Tensor.pop();
+        }
+    }
+
+    private Tensor[] decodeBatchImpl(Session[] ss, int[] tokens) {
         Tensor[] out = new Tensor[ss.length];
         boolean[] launched = new boolean[ss.length];
         boolean async = OVERLAP && graphs && ss.length > 1 && smile.torch.Native.cudaGraphAsyncAvailable() && tap == null && DECODE_FIXED;

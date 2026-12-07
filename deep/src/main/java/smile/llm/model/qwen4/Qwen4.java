@@ -329,7 +329,9 @@ public final class Qwen4 implements LanguageModel, ModelExecutor {
                 logits.close();
                 return Tensor.zeros(new Tensor.Options().dtype(ScalarType.Float), 1);
             }
-            return logits.reshape(1, logits.size(0));
+            Tensor row = logits.reshape(1, logits.size(0));
+            logits.close();                       // the view keeps the storage
+            return row;
         }
     }
 
@@ -501,7 +503,9 @@ public final class Qwen4 implements LanguageModel, ModelExecutor {
                 logits.close();
                 return Tensor.zeros(new Tensor.Options().dtype(ScalarType.Float), 1);
             }
-            return logits.reshape(1, logits.size(0));
+            Tensor row = logits.reshape(1, logits.size(0));
+            logits.close();                       // the view keeps the storage
+            return row;
         }
     }
 
@@ -575,7 +579,9 @@ public final class Qwen4 implements LanguageModel, ModelExecutor {
             }
             Tensor[] rows = model.decodeBatch(ss, lastTokens);
             for (int i = 0; i < rows.length; i++) {
-                rows[i] = rows[i].reshape(1, rows[i].size(0));
+                Tensor flat = rows[i];
+                rows[i] = flat.reshape(1, flat.size(0));
+                flat.close();                      // the view keeps the storage
             }
             if (rows.length == 1) {
                 return rows[0];
@@ -606,6 +612,30 @@ public final class Qwen4 implements LanguageModel, ModelExecutor {
         Tensor f = features.remove(requestId);
         if (f != null) {
             f.close();
+        }
+        trimDeviceCache();
+    }
+
+    /** Memory the allocator may hold beyond what is allocated before it is returned to the driver (graph pools of finished requests). */
+    private static final long TRIM_BYTES = Long.getLong("smile.qwen4.trim.mb", 1536L) << 20;
+
+    /**
+     * Returns the allocator's cached blocks to the driver when they exceed {@link #TRIM_BYTES}: the private pools of the CUDA graphs
+     * of finished requests and of replaced batch graphs sit in the cache, and without this the cache grows with every new
+     * combination of requests until the device is full.
+     */
+    private void trimDeviceCache() {
+        try {
+            var device = Qx.device();
+            if (!device.isCUDA()) {
+                return;
+            }
+            long[] st = smile.torch.Native.cudaAllocatorStats(device.index());
+            if (st[1] - st[0] > TRIM_BYTES) {
+                device.emptyCache();
+            }
+        } catch (RuntimeException e) {
+            logger.debug("device cache trim skipped: {}", e.toString());
         }
     }
 

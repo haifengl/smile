@@ -52,6 +52,10 @@ public class Qwen4BatchBench {
                 }
                 double dt = (System.nanoTime() - t0) / 1e9;
                 System.out.printf("round %d: %d concurrent: %d tokens in %.1f s = %.1f tok/s aggregate%n", round, n, tokens, dt, tokens / dt);
+                Thread.sleep(300);
+                long[] st = smile.torch.Native.cudaAllocatorStats(0);
+                System.out.printf("   allocator: allocated %d MiB reserved %d MiB (free on device %d MiB)%n", st[0] >> 20, st[1] >> 20,
+                        smile.torch.Native.cudaMemGetInfo(0)[0] >> 20);
             }
         }
         Runtime.getRuntime().halt(0);
