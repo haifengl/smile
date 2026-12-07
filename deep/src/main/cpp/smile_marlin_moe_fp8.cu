@@ -93,11 +93,13 @@ __global__ void moe_align_kernel(const int32_t* __restrict__ topk_ids, int numel
     }
     __syncthreads();
 
-    for (int i = threadIdx.x; i < numel; i += blockDim.x) {
-        int e = topk_ids[i] - expert_start;
-        if (e >= 0 && e < num_local) {
-            int pos = atomicAdd(&counts[e], 1);
-            sorted_ids[offsets[e] + pos] = i;
+    // The rows of an expert go to its slots in index order: a scatter with atomicAdd would order them by thread timing, and the
+    // order changes the rounding of the products of the rows that share a Marlin block (bit-different prefills of one prompt).
+    for (int e = threadIdx.x; e < num_local; e += blockDim.x) {
+        const int off = offsets[e];
+        int pos = 0;
+        for (int i = 0; i < numel; i++) {
+            if (topk_ids[i] - expert_start == e) sorted_ids[off + pos++] = i;
         }
     }
 }

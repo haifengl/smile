@@ -85,6 +85,42 @@ final class Qwen4Moe {
         Native.copy_(slot, src);
     }
 
+    /** {@code SMILE_QWEN4_HOST_ALIGN=1} lays the experts out on the host, in index order (a determinism experiment). */
+    static final boolean HOST_ALIGN = System.getenv("SMILE_QWEN4_HOST_ALIGN") != null;
+
+    /** The layout {@code smile_moe_align_block_size} makes, with the rows of every expert in index order. */
+    private Tensor hostAlign(Tensor ids, int block) {
+        long[] id = o("aten::contiguous", ids).to(smile.deep.tensor.Device.CPU()).longArray();
+        int experts = args.numExperts();
+        int numel = id.length;
+        int[] count = new int[experts];
+        for (long e : id) {
+            count[(int) e]++;
+        }
+        int padded = (numel + experts * (block - 1) + block - 1) / block * block;
+        int blocks = padded / block;
+        int[] out = new int[padded + blocks + 1];
+        java.util.Arrays.fill(out, 0, padded, numel);
+        java.util.Arrays.fill(out, padded, padded + blocks, -1);
+        int[] start = new int[experts];
+        int off = 0;
+        for (int e = 0; e < experts; e++) {
+            start[e] = off;
+            int pad = (count[e] + block - 1) / block * block;
+            for (int b = 0; b < pad / block; b++) {
+                out[padded + off / block + b] = e;
+            }
+            off += pad;
+        }
+        out[padded + blocks] = off;
+        int[] cursor = new int[experts];
+        for (int i = 0; i < numel; i++) {
+            int e = (int) id[i];
+            out[start[e] + cursor[e]++] = i;
+        }
+        return Tensor.of(out).to(device());
+    }
+
     private int moeBlockSize(long tokens) {
         int block = 8;
         for (int candidate : new int[]{8, 16, 32, 48, 64}) {
@@ -114,7 +150,7 @@ final class Qwen4Moe {
 
         Tensor flat = contiguous(bf16(x));
         int block = moeBlockSize(n);
-        Tensor align = Native.moeAlignBlockSize(ids, 0, args.numExperts(), block);
+        Tensor align = HOST_ALIGN ? hostAlign(ids, block) : Native.moeAlignBlockSize(ids, 0, args.numExperts(), block);
         Tensor gateUp = Native.marlinMoeFp8Gemm(flat, w13q, w13s, align, contiguous(weights), block, topk, false);
         Tensor act = Native.glmSwiglu(gateUp, 0.0);
         if (act == null) {
