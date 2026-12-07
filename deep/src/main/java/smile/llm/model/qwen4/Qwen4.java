@@ -513,6 +513,14 @@ public final class Qwen4 implements LanguageModel, ModelExecutor {
         return smile.torch.Aten.one("aten::narrow", all, 0L, (long) start, (long) n);
     }
 
+    @Override
+    public boolean promptOpensReasoning(smile.llm.ChatOptions options) {
+        smile.llm.ChatOptions opts = options == null ? smile.llm.ChatOptions.NONE : options;
+        Boolean enable = smile.llm.ChatOptions.THINKING_ENABLED.equals(opts.thinkingMode()) ? Boolean.TRUE
+                : smile.llm.ChatOptions.THINKING_DISABLED.equals(opts.thinkingMode()) ? Boolean.FALSE : null;
+        return !"off".equals(smile.llm.template.Qwen4ChatEncoder.effectiveEffort(enable, opts.reasoningEffort()));
+    }
+
     /**
      * Whether the checkpoint's multi-token predictor is loaded ({@code SMILE_QWEN4_MTP=0} leaves it out).
      *

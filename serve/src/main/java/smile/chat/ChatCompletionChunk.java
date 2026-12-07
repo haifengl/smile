@@ -87,15 +87,31 @@ public record ChatCompletionChunk(
      * @param role      {@code "assistant"} on the first chunk, {@code null} thereafter.
      * @param content   the generated text fragment, {@code null} on the final chunk.
      * @param toolCalls incremental tool-call deltas.
+     * @param reasoningContent a fragment of the model's reasoning ({@code reasoning_content}, as vLLM and DeepSeek send it),
+     *                  {@code null} when the chunk carries answer text.
      */
     @JsonInclude(JsonInclude.Include.NON_NULL)
     @JsonNaming(PropertyNamingStrategies.SnakeCaseStrategy.class)
-    public record Delta(String role, String content, List<ToolCallDelta> toolCalls) {
+    public record Delta(String role, String content, List<ToolCallDelta> toolCalls, String reasoningContent) {
+        /**
+         * Delta without reasoning.
+         */
+        public Delta(String role, String content, List<ToolCallDelta> toolCalls) {
+            this(role, content, toolCalls, null);
+        }
+
         /**
          * Text-only delta (no tool calls).
          */
         public Delta(String role, String content) {
-            this(role, content, null);
+            this(role, content, null, null);
+        }
+
+        /**
+         * A fragment of reasoning.
+         */
+        public static Delta reasoning(String role, String text) {
+            return new Delta(role, null, null, text);
         }
     }
 }

@@ -595,6 +595,25 @@ public class ChatService implements OpenAiModelContributor {
     }
 
     /**
+     * Whether the text of a streamed reply starts with reasoning that ends at a {@code </think>} (the prompt left the reasoning
+     * block open), so that the stream must split reasoning from the answer.
+     *
+     * @param request the request.
+     * @return {@code true} when the model generates reasoning first.
+     */
+    boolean streamsReasoningFirst(CompletionRequest request) {
+        LanguageModel m = model;
+        if (m == null) {
+            return false;
+        }
+        try {
+            return m.promptOpensReasoning(request.toChatOptions());
+        } catch (IllegalArgumentException e) {
+            return false;
+        }
+    }
+
+    /**
      * The speculation limit used when {@code smile.chat.speculative-max-concurrency} is 0: the number each model was measured
      * to gain from (more speculating requests than this are slower than batched plain decoding).
      *

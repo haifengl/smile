@@ -212,6 +212,9 @@ public class ChatCompletionResource {
                 toolsRequested = false;
             }
             final boolean suppressContentDeltas = toolsRequested;
+            // a model whose prompt ends inside an open reasoning block streams its reasoning first: split it from the answer
+            final StreamingReasoningSplitter splitter = service.streamsReasoningFirst(request)
+                    ? new StreamingReasoningSplitter(true) : null;
             CompletableFuture<ChatCompletion> resultFuture = new CompletableFuture<>();
             SubmissionPublisher<String> publisher =
                     new SubmissionPublisher<>(Runnable::run, Flow.defaultBufferSize());
@@ -235,6 +238,10 @@ public class ChatCompletionResource {
                         // v1: buffer-and-replay tool_calls at end; skip raw XML text.
                         return;
                     }
+                    if (splitter != null) {
+                        emitPieces(splitter.push(chunk));
+                        return;
+                    }
                     boolean first = isFirst.compareAndSet(true, false);
                     var delta = first
                             ? new ChatCompletionChunk.Delta("assistant", chunk)
@@ -242,6 +249,18 @@ public class ChatCompletionResource {
                     var choice = new ChatCompletionChunk.Choice(0, delta, null, null);
                     var event = new ChatCompletionChunk(id, "chat.completion.chunk", created, modelName, List.of(choice));
                     emitter.emit(toJson(event));
+                }
+
+                /** Reasoning goes out as {@code reasoning_content} deltas, the answer as {@code content}. */
+                private void emitPieces(List<StreamingReasoningSplitter.Piece> pieces) {
+                    for (var piece : pieces) {
+                        String role = isFirst.compareAndSet(true, false) ? "assistant" : null;
+                        var delta = piece.reasoning()
+                                ? ChatCompletionChunk.Delta.reasoning(role, piece.text())
+                                : new ChatCompletionChunk.Delta(role, piece.text());
+                        var choice = new ChatCompletionChunk.Choice(0, delta, null, null);
+                        emitter.emit(toJson(new ChatCompletionChunk(id, "chat.completion.chunk", created, modelName, List.of(choice))));
+                    }
                 }
 
                 @Override
@@ -261,6 +280,9 @@ public class ChatCompletionResource {
                         if (error != null) {
                             emitter.fail(error);
                             return;
+                        }
+                        if (splitter != null && !suppressContentDeltas) {
+                            emitPieces(splitter.finish());
                         }
                         FinishReason reason = completion != null
                                 ? completion.reason()
