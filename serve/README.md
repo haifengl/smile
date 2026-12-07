@@ -706,6 +706,26 @@ Measured on one A100-80GB (luna3), through HTTP unless noted:
 The request caches start small and grow on demand (`smile.chat.max-seq-len`, default model maximum 1,048,576); full attention costs about 24 KB per token over its
 10 layers. `SMILE_QWEN4_GRAPH=0` keeps the decode step eager.
 
+### Speculation settings
+
+Speculation pays for few requests: with many, the verify rows cost more than they save and the batched plain decode is faster.
+Each model therefore has a measured limit, which `smile.chat.speculative-max-concurrency=0` (auto) selects; the requests beyond it
+decode plainly. The start-up log shows the effective value, its source and the mode, for example
+`Speculation: model=m drafts=2 threshold mode: ... up to 1 request(s) (model default)`.
+
+| Model | Auto limit | Why |
+|---|---|---|
+| Qwen4 | 1 | x1.35 for one request; the batched decode graph is faster for two or more |
+| MiniMax-M3.x | 4 | DSpark drafts one request at a time (about 6 ms each) |
+| Inkling-2 | 4 (sharded: 8) | x1.2 at 4 requests; the sharded verify graphs are captured for up to 8 |
+| DeepSeek-V4.1, GLM | 32 | 2.1x for one request, 1.25x at 8, 1.05x at 32 aggregate |
+| Qwen3.5 / 3.8 | `max-batch-size` | faster at every concurrency up to 48; about 0.1 GB of DeltaNet checkpoint memory per speculating request |
+
+Two modes, fixed by the model: in **slot mode** the first N requests that reach decode speculate for their whole life (a plain step
+would lose their draft history) and later arrivals decode plainly; in **threshold mode** (Qwen4, GLM) all requests speculate at
+the steps when at most N are decoding and decode plainly together otherwise (a Qwen4 request that decoded plainly takes one plain
+token per round afterwards). `1` speculates only for a lone request; raise the value only after measuring your workload.
+
 ## 3. Building and Running
 
 All commands use the Gradle wrapper from the project root.
@@ -863,7 +883,9 @@ the corresponding profiles.
 | `smile.chat.model-loader-threads` | `0` (auto) | Concurrent model download and shard loading threads. Peak host RAM ≈ `threads × shard size`. `0` = `min(8, CPUs)`, capped by number of files. Use `1`–`2` on RAM-tight desktops |
 | `smile.chat.devices` | `0` | CUDA device index, or comma-separated TP list (`0,7`). `%dev` default: `0`. **MiniMax-M3.x:** the list is the expert-parallel device set (routed experts are sharded across it) |
 | `smile.chat.tensor-parallel-size` | `1` | TP world size; with a single `devices` entry expands to consecutive GPUs |
-| `smile.chat.speculative` | `true` | Speculative decoding with the checkpoint's draft head (Qwen/GLM MTP, DSpark of DeepSeek, MiniMax and Inkling). `false` turns it off **and the draft head is not loaded**, which frees its memory (DeepSeek-V4.1-Flash: about 9 GB; MiniMax: about 3 GB). GLM's MTP head follows the same switch (`SMILE_GLM_MTP=0` also turns it off) |
+| `smile.chat.speculative` | `true` | Speculative decoding with the checkpoint's own draft head (MTP of Qwen3.5/3.8, Qwen4 and GLM; DSpark of DeepSeek, MiniMax and Inkling). `false` turns it off **and the draft head is not loaded**, which frees its memory (DeepSeek-V4.1-Flash: about 9 GB; MiniMax: about 3 GB). GLM's MTP head follows the same switch (`SMILE_GLM_MTP=0` also turns it off), Qwen4's predictor also `SMILE_QWEN4_MTP=0`. See "Speculation settings" below |
+| `smile.chat.speculative-tokens` | `0` | Drafts per round; `0` = the model's default (3 for Qwen3.5/3.8 and GLM, 2 for Qwen4, the draft block for DSpark). Capped at what the model supports (7 for Qwen3.5/3.8, 4 for Qwen4) |
+| `smile.chat.speculative-max-concurrency` | `0` | Requests that may speculate at once. `0` = auto: the limit measured for the model (table below), at most `max-batch-size`; a positive value overrides it |
 | `smile.chat.dspark.device` | _(auto)_ | CUDA device for the DSpark draft head (env `SMILE_CHAT_DSPARK_DEVICE`): a rank of `devices`, or an external GPU outside them. Unset on a multi-GPU group, the draft stays off rank 0 and apart from the vision tower: rank 1 (with the vision tower on rank 2, or on rank 0 with two GPUs). **DeepSeek** shards the draft's experts over all ranks instead (see 2.1) unless this is set. Pinned, the whole draft lives on that device. Not used by GLM (its MTP layer is sharded over `devices`) |
 | `smile.chat.vision.device` | _(auto)_ | CUDA device for the vision tower (env `SMILE_CHAT_VISION_DEVICE`) of MiniMax, GLM and Inkling; same rules as `smile.chat.dspark.device`. Ignored, with an info log, for checkpoints without a vision encoder (DeepSeek-V4.1) |
 | `smile.chat.temperature` | _(unset)_ | Default temperature for requests that set none (env `SMILE_CHAT_TEMPERATURE`; `0` is greedy). Without it the checkpoint's `generation_config.json` `temperature` applies, else `1.0`. A request's own value always wins. |

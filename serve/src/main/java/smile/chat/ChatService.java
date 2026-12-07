@@ -444,20 +444,22 @@ public class ChatService implements OpenAiModelContributor {
                     prefillBudget,
                     config.admissionTimeoutMs(),
                     Math.max(0L, config.admitCoalesceMs()));
-            // 0 = no limit beyond the batch size, except for MiniMax: DSpark drafts one request at a time (about 6 ms
-            // each), so speculation stops paying off beyond ~4 concurrent requests (measured on Flash, TP8). DeepSeek
-            // verifies a block of rows per request: 2.1x for one request, 1.5x at 4, 1.25x at 8, 1.14x at 16, 1.05x at 32
-            // (measured through the engine on 8 A100); beyond 32 requests the verify rows stop paying, the rest decode plain.
-            int defaultSpeculators = model instanceof MiniMax ? Math.min(4, Math.max(1, config.maxBatchSize()))
-                    : model instanceof smile.llm.model.deepseek.DeepSeek ? Math.min(32, Math.max(1, config.maxBatchSize()))
-                    : model instanceof smile.llm.model.inkling.Inkling ? Math.min(4, Math.max(1, config.maxBatchSize()))   // one A100: x1.5 (chat, code) / x1.14 (prose) for one request, x1.2 / x0.93 at 4; a cap below the batch size leaves a mixed cohort that is slower than either mode (141 vs 218 tok/s at 4 prose requests)
-                    : model instanceof smile.llm.model.inkling.InklingTp ? Math.min(8, Math.max(1, config.maxBatchSize()))   // verify + draft graphs are captured for up to 8 requests per round
-                    : model instanceof smile.llm.model.qwen4.Qwen4 ? 1   // one speculating request (x1.35); the batched decode graph is faster for two or more
-                    : model instanceof smile.llm.model.glm.Glm ? Math.min(32, Math.max(1, config.maxBatchSize()))   // batched verify windows pay up to 32 (+1.25x at 8, 1.2x at 16, 1.07x at 32 aggregate)
-                    : Math.max(1, config.maxBatchSize());
-            engine.setMaxSpeculativeConcurrency(config.speculativeMaxConcurrency() > 0
-                    ? config.speculativeMaxConcurrency()
-                    : defaultSpeculators);
+            // smile.chat.speculative-max-concurrency: 0 = the default measured for this model (see defaultSpeculators); a positive
+            // value overrides it, at most the batch size.
+            int configured = config.speculativeMaxConcurrency();
+            int speculators = configured > 0
+                    ? Math.min(configured, Math.max(1, config.maxBatchSize()))
+                    : defaultSpeculators(model, config.maxBatchSize());
+            engine.setMaxSpeculativeConcurrency(speculators);
+            if (this.speculative) {
+                logger.infof("Speculation: model=%s drafts=%d %s up to %d request(s) (%s)", modelId, this.speculativeTokens,
+                        exec.speculationSwitchable()
+                                ? "threshold mode: speculates while at most that many requests decode, otherwise every request decodes plainly,"
+                                : "slot mode: the first requests hold a slot and speculate for their whole life, later ones decode plainly,",
+                        speculators, configured > 0 ? "smile.chat.speculative-max-concurrency" : "model default");
+            } else {
+                logger.infof("Speculation: off for model=%s (smile.chat.speculative=%s)", modelId, config.speculative());
+            }
             String sysProp = System.getProperty("smile.chat.max-batch-size");
             logger.infof("Chat continuous batching: model=%s family=%s maxSeqLen=%d "
                             + "maxInFlight=%d maxDecodeBatch=%d prefillTokenBudget=%d "
@@ -590,6 +592,32 @@ public class ChatService implements OpenAiModelContributor {
             }
             default -> { }
         }
+    }
+
+    /**
+     * The speculation limit used when {@code smile.chat.speculative-max-concurrency} is 0: the number each model was measured
+     * to gain from (more speculating requests than this are slower than batched plain decoding).
+     *
+     * @param model        the loaded model.
+     * @param maxBatchSize the configured batch size.
+     * @return the number of requests that may speculate at once.
+     */
+    static int defaultSpeculators(Object model, int maxBatchSize) {
+        int batch = Math.max(1, maxBatchSize);
+        if (model instanceof MiniMax) {
+            return Math.min(4, batch);          // DSpark drafts one request at a time (~6 ms each): stops paying beyond ~4 (Flash, TP8)
+        } else if (model instanceof smile.llm.model.deepseek.DeepSeek) {
+            return Math.min(32, batch);         // 2.1x for one request, 1.5x at 4, 1.25x at 8, 1.14x at 16, 1.05x at 32 (8 x A100)
+        } else if (model instanceof smile.llm.model.inkling.Inkling) {
+            return Math.min(4, batch);          // one A100: x1.5 (chat, code) / x1.14 (prose) for one request, x1.2 / x0.93 at 4; a cap below the batch size leaves a mixed cohort that is slower than either mode
+        } else if (model instanceof smile.llm.model.inkling.InklingTp) {
+            return Math.min(8, batch);          // verify + draft graphs are captured for up to 8 requests per round
+        } else if (model instanceof smile.llm.model.qwen4.Qwen4) {
+            return 1;                           // x1.35 for one request; the batched decode graph is faster for two or more
+        } else if (model instanceof smile.llm.model.glm.Glm) {
+            return Math.min(32, batch);         // batched verify windows pay up to 32 (+1.25x at 8, 1.2x at 16, 1.07x at 32 aggregate)
+        }
+        return batch;                           // Qwen3.5 / 3.8: batched MTP measured faster at every concurrency up to 48
     }
 
     /**

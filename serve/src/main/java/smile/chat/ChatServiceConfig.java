@@ -246,13 +246,11 @@ public interface ChatServiceConfig {
     boolean toolCallingEnabled();
 
     /**
-     * Enable speculative decoding: native MTP for Qwen3.5/3.8 when MTP weights are present, DSpark for
-     * MiniMax-M3.1 when the checkpoint ships its {@code dspark/} draft (ignored, with an info message,
-     * for every other model). On by default: it is lossless
-     * up to bf16 near-tie flips, about 2x faster for a lone request, and 1.1-1.4x faster in
-     * aggregate up to 48 concurrent requests. It costs about 0.1 GB of GPU memory per
-     * speculating request; see {@link #speculativeMaxConcurrency()}. Set to {@code false} to
-     * use plain decoding only.
+     * Enable speculative decoding with the checkpoint's own draft head: MTP for Qwen3.5/3.8, Qwen4 and GLM, DSpark for
+     * MiniMax-M3.x, DeepSeek-V4.1 and Inkling-2 (ignored, with an info message, for a model or checkpoint without a draft
+     * head). On by default; it is lossless up to bf16 near-tie flips. {@code false} turns it off and the draft head is not
+     * loaded, which frees its memory. How many requests speculate at once is set by
+     * {@link #speculativeMaxConcurrency()}; the drafts per round by {@link #speculativeTokens()}.
      *
      * <p>Property: {@code smile.chat.speculative}.
      */
@@ -260,8 +258,9 @@ public interface ChatServiceConfig {
     boolean speculative();
 
     /**
-     * Draft depth for MTP speculation. {@code 0} uses the model default
-     * (typically 2–3 from HF config). Capped at 7.
+     * Tokens drafted per speculative round. {@code 0} (the default) uses the model's own default: 3 for Qwen3.5/3.8 and GLM, 2
+     * for Qwen4 (at most 4), the draft block of DSpark models. A positive value is capped at what the model supports (7 for
+     * Qwen3.5/3.8; 4 for Qwen4; the draft block for DSpark).
      *
      * <p>Property: {@code smile.chat.speculative-tokens}.
      */
@@ -269,26 +268,31 @@ public interface ChatServiceConfig {
     int speculativeTokens();
 
     /**
-     * Maximum number of requests that speculate (MTP draft + verify) at the same time.
-     * Speculating requests are drafted and verified together as one batched forward per
-     * round, each keeping its own persistent draft-head context; every other request uses
-     * plain batched decode. A request holds a speculation slot for its whole life (a slot is
-     * handed to the next arrival when its holder finishes), so under load the first
-     * {@code N} requests speculate and later ones simply decode normally (with the limit at
-     * {@code 0}, all of them speculate).
+     * How many requests may speculate at the same time. Speculation pays for few requests; with many, the verify rows cost
+     * more than they save, so each model has a measured limit and the requests beyond it decode plainly in the batched graph.
      *
-     * <p>Batched speculation was measured faster than plain decode at every concurrency
-     * tested (1.1x-1.35x aggregate from 2 to 48 concurrent requests, 2x for one request on
-     * Qwen3.8-27B, TP=4, A100 40 GB). Each speculating request additionally costs roughly
-     * 0.1 GB of DeltaNet checkpoint memory per GPU for a 27B hybrid model, so raising this
-     * toward {@code max-batch-size} on a nearly fully reserved GPU needs a lower
-     * {@code smile.chat.mem-fraction-static} (the engine falls back to plain decode, with a
-     * warning, if the checkpoint buffers do not fit).
+     * <p>{@code 0} (the default) means <b>auto</b>: the measured limit of the loaded model, at most {@link #maxBatchSize()}:
+     * <table>
+     * <caption>Default limits</caption>
+     * <tr><th>Model<th>Limit<th>Measured
+     * <tr><td>Qwen4<td>1<td>x1.35 for one request; the batched decode graph is faster for two or more
+     * <tr><td>MiniMax-M3.x<td>4<td>DSpark drafts one request at a time (about 6 ms each)
+     * <tr><td>Inkling-2<td>4 (sharded: 8)<td>x1.2 at 4 requests; the sharded graphs are captured for up to 8
+     * <tr><td>DeepSeek-V4.1, GLM<td>32<td>2.1x for one request, 1.25x at 8, 1.05x at 32
+     * <tr><td>Qwen3.5 / 3.8<td>{@code max-batch-size}<td>faster at every concurrency up to 48; each speculating request
+     *     costs about 0.1 GB of DeltaNet checkpoint memory per GPU (lower {@code mem-fraction-static} for large batches)
+     * </table>
+     * A positive value overrides the limit (at most {@code max-batch-size}); {@code 1} speculates only for a lone request.
      *
-     * <p>{@code 0} (the default) means no limit beyond {@code max-batch-size}: every request
-     * speculates, which measured best at high concurrency (speculating only part of a large
-     * cohort forfeits the batching efficiency plain decode has there). Set a positive value to
-     * bound the DeltaNet checkpoint memory, or {@code 1} to speculate only for a lone request.
+     * <p>Two behaviours, chosen by the model and logged at start-up:
+     * <ul>
+     * <li><b>slot mode</b>: the first N requests to reach decode hold a speculation slot for their whole life (a plain step
+     *     would lose their draft history); later arrivals decode plainly, and a slot goes to the next request when its holder
+     *     finishes;
+     * <li><b>threshold mode</b> (Qwen4, GLM): at every step the requests speculate if at most N are decoding, otherwise all of
+     *     them decode plainly together; a request that decoded plainly may not be able to speculate again (Qwen4: it takes
+     *     one plain token per round).
+     * </ul>
      *
      * <p>Property: {@code smile.chat.speculative-max-concurrency}.
      */
