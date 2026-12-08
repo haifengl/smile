@@ -3,7 +3,10 @@ plugins {
 }
 
 dependencies {
-    api("org.apache.commons:commons-csv:1.14.1")
+    api("org.apache.commons:commons-csv:1.14.1") {
+        exclude(group = "commons-codec", module = "commons-codec")
+    }
+    api("commons-codec:commons-codec:1.23.0") // mitigate CVE-2026-119078
     api(libs.jackson.databind) // build.sbt: databind only; the yaml dataformat is declared where it is used (studio)
     // Optional libraries, "Provided" as in base/build.sbt: needed to compile smile.data.SQL (DuckDB), smile.io (Arrow,
     // Parquet, Avro, SAS) and smile.util.lsp, but not forced on consumers. An application that uses those features
