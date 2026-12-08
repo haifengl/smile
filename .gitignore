@@ -1,5 +1,5 @@
 # Smile Studio
-/.smile/
+.smile/
 .playwright-cli/
 
 # JDTLS (or Eclipse JDT)

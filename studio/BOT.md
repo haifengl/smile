@@ -192,7 +192,7 @@ Out of the box, `$SMILE_HOME/conf/bots.json` ships with four Bot entries and twe
 |--------|---------|------|------------------|
 | `all-agents-memory` | `*` (All active personas) | Daily Memory Logger | `daily-log` (Daily 19:00) |
 | `frank` | `chief-of-staff` | Primary Bot & Executive Coordinator | `frank-daily-recap` (Daily 20:00), `frank-inbox` (Email), `frank-calendar` (Calendar), `frank-bot-activity-recap` (Daily 22:30), `frank-weekly-briefing` (Mon 07:30) |
-| `julien` | `evangelist` | Developer & Product Evangelist | `julien-community-watch` (Every 4h), `julien-community-post` (Mon/Wed/Fri 10:00), `julien-campaign-driver` (Daily 12:00) |
+| `julien` | `evangelist` | Developer & Product Evangelist | `julien-community-watch` (Daily 12:30), `julien-community-post` (Mon/Wed/Fri 10:00), `julien-campaign-driver` (Daily 14:30) |
 | `mike` | `sales` | Founder-Led B2B Sales | `mike-signal-watch` (Mon–Fri 08:00), `mike-outreach-sweep` (Mon–Fri 08:30), `mike-replies` (Email) |
 
 ### 3.1 `all-agents-memory` — Daily Memory Logger (`*`)
@@ -224,28 +224,28 @@ Out of the box, `$SMILE_HOME/conf/bots.json` ships with four Bot entries and twe
 
 ### 3.3 `julien` — Developer & Product Evangelist
 
-- **`julien-community-watch` (4-Hour Community Watch & LinkedIn Thought Leadership)**
-  - **Trigger:** `timer` (`intervalSeconds: 14400`, `missedFirePolicy: "SKIP"`, `quietStart: "22:00"`, `quietEnd: "08:00"`)
-  - **Workflow:** Scans Hacker News, Reddit (read-only), GitHub Discussions, and Stack Overflow for new relevant threads not yet recorded in `.smile/memory/community-feed.json`, forwards buying signals to `@mike`, and triggers `julien-community-post` if urgent questions need answers. Also scans top front-page Hacker News stories and other top community forums beyond SMILE topics to draft at most one non-promotional, first-person LinkedIn thought-leadership post per run on major news, macro industry trends, or significant technical breakthroughs—explicitly skipping small or narrow technical discussions (capped at 3 posts/day, polished with `/social-writing` + `/humanize`, and staged into the Batch Draft Queue for approval).
+- **`julien-community-watch` (Daily Community Watch & Thought Leadership (12:30))**
+  - **Trigger:** `timer` (`cron: "30 12 * * *"`, `missedFirePolicy: "FIRE_ONCE"`)
+  - **Workflow:** Scans configured developer communities (such as Hacker News, GitHub Discussions, and Stack Overflow) for new threads relevant to your projects not yet recorded in `.smile/memory/community-feed.json`, forwards buying signals to `@mike`, and drafts at most one non-promotional technical thought-leadership post on a major industry news item or engineering breakthrough (polished with `/humanize` and staged into the Batch Draft Queue for approval).
 - **`julien-community-post` (Mon/Wed/Fri Proactive Community Post & Answer Sweep)**
   - **Trigger:** `timer` (`cron: "0 10 * * MON,WED,FRI"`, `missedFirePolicy: "SKIP"`)
-  - **Workflow:** Runs the `/social-writing` skill to draft technical answers for queued threads and one proactive educational post, polishes prose with `/humanize`, stages all drafts into the Batch Draft Queue for review, and refreshes `$SMILE_HOME/bot/pages/community-radar.html`.
-- **`julien-campaign-driver` (Daily Community Campaign & LinkedIn Peer Driver (12:00))**
-  - **Trigger:** `timer` (`cron: "0 12 * * *"`, `missedFirePolicy: "FIRE_ONCE"`)
-  - **Workflow:** Runs `/community-building` (`useContextProjects: true`) with a Drain-Before-Draft workflow focused strictly on 4 developer communities (Hacker News [manual-post only], Reddit [draft-only / manual-post by user until account stabilizes; anonymous logged-out Playwright without `u/pdsminer` or public JSON/RSS allowed for topic discovery on `r/LocalLLaMA`, `r/ChatGPT`, `r/ClaudeAI`, and `r/MachineLearning`], LangChain Forum, and Hugging Face Forum — other forums dropped). Auto-publishes approved forum posts on LangChain Forum and Hugging Face Forum plus LinkedIn thought-leadership posts (capped at 1 engagement reply per forum per daily run and 3 LinkedIn posts per calendar day), drafts at most 1 engagement reply per forum/subreddit per day on today's top posts (with Reddit drafts explicitly marked manual-post by the user to earn per-subreddit karma) and at most 1 weekly original post raising awareness of the SMILE product line (new features or thought leadership), manages approval-gated LinkedIn peer engineer outreach, verifies live visibility, updates `.smile/memory/campaign-state.json` and `$SMILE_HOME/bot/pages/community-radar.html`, and forwards warm commercial leads to `@mike`.
+  - **Workflow:** Runs the `/social-writing` skill to draft technical answers for queued developer support threads and one proactive educational post, polishes prose with `/humanize`, stages all drafts into the Batch Draft Queue for review, and refreshes `$SMILE_HOME/bot/pages/community-radar.html`.
+- **`julien-campaign-driver` (Daily Community Campaign Driver (14:30))**
+  - **Trigger:** `timer` (`cron: "30 14 * * *"`, `missedFirePolicy: "FIRE_ONCE"`)
+  - **Workflow:** Runs `/community-building` (`useContextProjects: true`) with a Drain-Before-Draft workflow tracked in `.smile/memory/campaign-state.json`: checks Agent Hub approvals for human-approved posts or peer notes not yet published/sent, drafts new personalized peer technical notes staged in the Batch Draft Queue for approval, forwards warm commercial inquiries to `@mike`, and refreshes `$SMILE_HOME/bot/pages/community-radar.html`.
 
 ### 3.4 `mike` — Founder-Led B2B Sales
 
 - **`mike-signal-watch` (Weekday Morning Signal Watch)**
   - **Trigger:** `timer` (`cron: "0 8 * * MON-FRI"`, `missedFirePolicy: "FIRE_ONCE"`)
   - **Model override:** `gemini-3.5-flash-lite`
-  - **Workflow:** Runs `/signal-scanning` (`useContextProjects: true`) to scan buying signals from the last 24 hours and Scarf production telemetry across `contextProjects`, qualify prospects against `ICP.md` and `docs/business/sales/scarf-outbound-targets.md`, and update `.smile/memory/pipeline.json` (preserving the full `prospects`, `watch_accounts`, `guardrails`, and `stats` schema).
-- **`mike-outreach-sweep` (Weekday Multi-Channel Outreach Sweep)**
+  - **Workflow:** Runs `/signal-scanning` (`useContextProjects: true`) to scan buying signals from the last 24 hours across `contextProjects`, qualify leads against your project ICP criteria, and update `.smile/memory/pipeline.json` (keeping active open prospects separate from `.smile/memory/archive/pipeline-archive.json`).
+- **`mike-outreach-sweep` (Weekday Commercial Sales Outreach Sweep)**
   - **Trigger:** `timer` (`cron: "30 8 * * MON-FRI"`, `missedFirePolicy: "FIRE_ONCE"`, `awaitRoutineId: "mike-signal-watch"`)
-  - **Workflow:** Runs `/cold-email` (`useContextProjects: true`) for qualified prospects and due follow-ups in `.smile/memory/pipeline.json`, drafts multi-threaded channel-appropriate messages (`email`, `linkedin_connect`, `linkedin_dm`, `messaging`), polishes with `/humanize`, stages the batch in the Draft Queue for approval, syncs status/next_action back to `.smile/memory/pipeline.json` and `docs/business/sales/scarf-outbound-targets.md`, and updates `$SMILE_HOME/bot/pages/sales-pipeline.html`.
+  - **Workflow:** Runs `/cold-email` (`useContextProjects: true`) using a drain-before-draft flow for qualified active prospects and due follow-ups in `.smile/memory/pipeline.json`, drafts channel-appropriate messages only for verified contacts, polishes with `/humanize`, stages drafts in the Batch Draft Queue for approval, syncs status/next_action back to `.smile/memory/pipeline.json`, and updates `$SMILE_HOME/bot/pages/sales-pipeline.html`.
 - **`mike-replies` (Inbound Prospect Reply Handler)**
   - **Trigger:** `email` (`mailbox: "mike"`, `settleSeconds: 30`, `maxTurnsPerHour: 10`)
-  - **Workflow:** Updates prospect stage in `.smile/memory/pipeline.json` (`useContextProjects: true`) and `docs/business/sales/scarf-outbound-targets.md`, coordinates meeting scheduling with `@frank` if requested, stages a reply draft for user approval, and refreshes `$SMILE_HOME/bot/pages/sales-pipeline.html`.
+  - **Workflow:** Updates prospect stage in `.smile/memory/pipeline.json` (`useContextProjects: true`), coordinates meeting scheduling with `@frank` if requested, stages a reply draft in the Batch Draft Queue for user approval, and refreshes `$SMILE_HOME/bot/pages/sales-pipeline.html`.
 
 ---
 
@@ -561,7 +561,7 @@ $SMILE_HOME/
 
 ### 8.2 `conf/bots.json` Schema Reference
 
-`$SMILE_HOME/conf/bots.json` (fallback `~/.smile/bots.json`, override `-Dioa.bots.config=<path>`) is the single source of truth for Bot Personas, Routines, and Auto Review rules:
+`~/.smile/bots.json` (when present, taking precedence over `$SMILE_HOME/conf/bots.json` so personal routine customizations survive rebuilds and upgrades; explicit override via `-Dioa.bots.config=<path>`) is the single source of truth for Bot Personas, Routines, and Auto Review rules:
 
 ```json
 {

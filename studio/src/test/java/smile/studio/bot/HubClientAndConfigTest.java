@@ -92,8 +92,10 @@ public class HubClientAndConfigTest {
     @Test
     public void testHubClientOfflineFallbackReadsAndUpdatesBotsJson(@TempDir Path tempHome) throws Exception {
         String prevHome = System.getProperty("smile.home");
+        String prevBots = System.getProperty("ioa.bots.config");
         try {
             System.setProperty("smile.home", tempHome.toString());
+            System.setProperty("ioa.bots.config", tempHome.resolve("conf").resolve("bots.json").toString());
             // Use an unused port so HubClient operates in offline fallback mode
             HubClient client = new HubClient("127.0.0.1", 59999, "dev-admin-token");
             assertFalse(client.isReady());
@@ -115,6 +117,11 @@ public class HubClientAndConfigTest {
             assertEquals(1, recorded.projects().size());
             assertEquals("my-project", recorded.projects().getFirst().name());
         } finally {
+            if (prevBots == null) {
+                System.clearProperty("ioa.bots.config");
+            } else {
+                System.setProperty("ioa.bots.config", prevBots);
+            }
             if (prevHome == null) {
                 System.clearProperty("smile.home");
             } else {
@@ -820,8 +827,10 @@ public class HubClientAndConfigTest {
     @Test
     public void testContextProjectsAndRulesTableCellTooltips(@TempDir Path tempHome) {
         String prevHome = System.getProperty("smile.home");
+        String prevBots = System.getProperty("ioa.bots.config");
         try {
             System.setProperty("smile.home", tempHome.toString());
+            System.setProperty("ioa.bots.config", tempHome.resolve("conf").resolve("bots.json").toString());
             ProjectsConfig.ProjectEntry project = new ProjectsConfig.ProjectEntry(
                     "smile",
                     "C:/code/smile",
@@ -868,6 +877,11 @@ public class HubClientAndConfigTest {
             );
             assertNotNull(rulesTable.getToolTipText(hoverPattern));
         } finally {
+            if (prevBots == null) {
+                System.clearProperty("ioa.bots.config");
+            } else {
+                System.setProperty("ioa.bots.config", prevBots);
+            }
             if (prevHome == null) {
                 System.clearProperty("smile.home");
             } else {
@@ -879,8 +893,10 @@ public class HubClientAndConfigTest {
     @Test
     public void testBotManagerRefreshesRulesTableWhenAlwaysAllowRuleAddedExternally(@TempDir Path tempHome) throws Exception {
         String prevHome = System.getProperty("smile.home");
+        String prevBots = System.getProperty("ioa.bots.config");
         try {
             System.setProperty("smile.home", tempHome.toString());
+            System.setProperty("ioa.bots.config", tempHome.resolve("conf").resolve("bots.json").toString());
             // Configure HubManager to point to an offline port so it reads/writes ${smile.home}/conf/bots.json
             HubManager.getInstance().refreshClient(new StudioConfig.AgentHub(false, "127.0.0.1", 59998, "dev-admin-token", false));
 
@@ -907,6 +923,11 @@ public class HubClientAndConfigTest {
             assertEquals("External event action", manager.rulesTable().getValueAt(2, 2));
         } finally {
             HubManager.getInstance().refreshClient(StudioConfig.agentHub());
+            if (prevBots == null) {
+                System.clearProperty("ioa.bots.config");
+            } else {
+                System.setProperty("ioa.bots.config", prevBots);
+            }
             if (prevHome == null) {
                 System.clearProperty("smile.home");
             } else {

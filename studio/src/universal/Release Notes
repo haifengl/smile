@@ -1,6 +1,6 @@
-# SMILE 7.3.0 Release Notes
+# SMILE 7.4.0 Release Notes
 
-Welcome to **SMILE 7.3.0**! This release pushes the engine further into frontier model serving and refines the daily agent workflow. **SMILE 7.3.0** adds first-class **DeepSeek-V4.1** inference (MoE with Engram memory, Marlin FP8 experts, MXFP4, per-request sessions and batched decode), the **E-Means** mini-batch EMA clustering algorithm with automatic scaling laws, a vendor-neutral **Inference SPI** and Unix-domain-socket transport for `smile-serve`, multi-architecture `linux/arm64` containers, a rebuilt **Agent Output** surface that separates model prose, tool calls, and status notices with per-segment Markdown preview, local LLM endpoint auto-detection with a hardware-aware model picker, and Studio-to-Hub peer request routing with completion notices. The native stack moves to **LibTorch 2.15.0 (CUDA 13.4)**, **ONNX Runtime 1.31.1**, and **ONNX GenAI 0.19.0**.
+Welcome to **SMILE 7.4.0**! This release expands native GPU serving to three new frontier model families—**Qwen4** (multimodal images & video, batched CUDA graphs, MTP speculative decoding), **GLM-5.3-Flash** (KDA + MLA with 32-way concurrent MTP speculation), and **Inkling-2-Mini / Inkling-2-Small** (looped AttnRes MoE with 8-GPU sharded DSpark speculation)—adds multimodal vision and tensor-core indexer speedups to **DeepSeek-V4.1**, completes the **`/v1` inference API** cutover with server-side **Kirin** agent support and OAuth/OIDC SSO, introduces **SARIMA / ETS / VAR** forecasting, streaming drift sketches, and hardened **`SMLM`** model serialization in the Core Engine, and ships the consolidated **Bot Portal** with live SSE updates and persistent `~/.smile/bots.json` configuration in SMILE Agent Studio.
 
 ---
 
@@ -8,73 +8,74 @@ Welcome to **SMILE 7.3.0**! This release pushes the engine further into frontier
 
 ### 🧠 Frontier LLM Serving (`smile-deep` & `smile-serve`)
 
-- **DeepSeek-V4.1 Inference**:
-  - Full model scaffolding for DeepSeek-V4.1: attention, decoder blocks, MoE router with stacked experts, Engram memory (file-backed token rows), and a byte-level tokenizer.
-  - Weight handling keeps dense FP8 layers packed through weight-only **Marlin FP8** kernels, fuses `wq_a+wkv` and the shared `w1+w3` projections, and supports **MXFP4** expert weights.
-  - Batched decode across several sequences with per-request sessions, a shared engine executor, and `ChatService` wiring, plus a dedicated `DeepSeekChatTemplate`.
-- **Inference Observation SPI (`InferenceListener` / `InferenceEvent`)**:
-  - A vendor-neutral CDI service provider interface so optional plugins can observe classic SMILE and ONNX model lifecycle transitions and single/streaming inference completions, with zero overhead when no listener is registered.
-- **Readiness Reflects Servability**:
-  - `ReadinessCheck` now reports **DOWN** until at least one SMILE/ONNX model is `ACTIVE` or a chat model is loaded, and exposes `active_models` in the probe payload. `allow-empty` mode (used by Studio for dynamic loading) still reports UP so the load endpoint stays reachable.
+- **Qwen4 Multimodal & Speculative Serving**:
+  - Full single-GPU implementation: hyper-connections, n-gram PLE with host table, Gated DeltaNet, sparse attention with pooled-key indexer, FP8 Marlin MoE, and faithful chat encoder/tokenizer.
+  - Native **image and video** inputs (Qwen3-VL vision tower, frame directories, GIFs, and ffmpeg sampling with 3D smart resize and interleaved multi-axis RoPE) participating in whole-request prefix reuse.
+  - Batched decode CUDA graphs with fused DeltaNet, hyper-connection, and sparse-attention kernels, **MTP speculative decoding** with per-row rollback and catch-up, OpenAI `reasoning_effort` mapping, streaming `reasoning_content` deltas (`StreamingReasoningSplitter`), deterministic MoE align, and deterministic device-memory reclamation.
+- **GLM-5.3-Flash**:
+  - Full KDA + MLA/indexer stack with vision tower, multimodal prefix reuse, fused MoE combine, tensor-core single-pass latent prefill attention, fast bitwise FP8 latent KV cache (auto-enabled above 262K context), and **MTP speculative decoding** scaling up to 32 concurrent requests.
+- **Inkling-2-Mini & Inkling-2-Small**:
+  - Looped AttnRes layers with relative-bias attention sinks, Marlin NVFP4/MXFP8 experts, vision tower and multimodal prefix reuse, 8-GPU tensor parallelism, fused prefill, **DSpark speculative decoding** (sharded across TP ranks with fused verify/draft CUDA graphs and sliding-window rings), and fast bitwise FP8 decode attention (188K decode `43 -> 15 ms/tok`).
+- **DeepSeek-V4.1 Multimodal Vision & Long-Context Speedups**:
+  - ViT vision tower with 2D rotary attention and 3×3 aligner, Pillow-exact bicubic preprocessing, chunked prefill, image-aware prefix reuse, sharded DSpark draft experts, and per-expert MXFP4 scale shifts.
+  - Shared-memory and WMMA tensor-core indexer score kernels (`13×` faster indexer at 120K keys, `3–4×` faster long-context decode).
+- **MiniMax-M3.1-Flash**:
+  - Tensor-core block scoring and sparse prefill attention, fused MoE combine, per-row DSpark sliding window, host-staged media embeddings for 8-GPU image requests, and content-keyed image prefix reuse.
 
-### 📈 Machine Learning & Core Engine
+### 🚀 `smile-serve` API, Web UI & Enterprise Readiness
 
-- **E-Means Clustering (`smile.clustering.EMeans`)**:
-  - Mini-batch **EMA** k-Means with automatic batch/step scaling laws, cosine annealing, dead-cluster revival, last-epoch-mean finalization, and a spherical mode (arXiv:2611.09501).
-  - Validation and proximity utilities are now shared across `KMeans` and `CentroidClustering`, and `EMeans` is wired into `Model.fitClustering` plus the Scala, Kotlin, and Clojure shims.
-  - Available from the Studio CLI (`smile train` / `smile predict`) and the Serve engine (`emeans` / `e-means`).
+- **`/v1` Inference API Cutover & Multi-Version Models**:
+  - Completed the `/v1` inference API cutover (UI and auth endpoints remain under `/api/v1`), added multi-version model identity, aliases, and manifest discovery, `smile.chat.served-model-name`, `stream_options.include_usage`, and `generation_config.json` default sampling.
+- **Unified Web UI, Server-Side Kirin Agent & OAuth / OIDC**:
+  - Unified the **Infer** and **Chat** Web UI under the SMILE design system with light/dark theme support.
+  - Added the server-side **Kirin** assistant agent (modularized into `serve/plugins/kirin` with `smile.chat.agent.enabled`), Google & Microsoft OAuth login, an OIDC authentication SPI with per-user workspace isolation, and hardened multimedia attachment storage (encryption, quotas, guest rate limiting, content scanner SPI, image sanitization, and retention sweeper).
+- **OOM Isolation & Placement Controls**:
+  - Out-of-memory conditions across all native LLM engines now fail only the offending request (**HTTP 503**) instead of crashing the server, prompts filling the context window return **HTTP 400**, `speculative-max-concurrency=0` automatically uses each model's calibrated limit, and `AuxDevicePlacement` supports custom GPU placement for vision towers and DSpark drafts.
 
-### 🖥️ Agent Studio: Agent Output, Local Models & Hub Routing (`smile-studio`)
+### 📈 Core ML, Time Series & Model Security (`smile-base` & `smile-core`)
 
-- **Structured Agent Output (`AgentOutputArea`)**:
-  - Agent turns are now split into **LLM**, **TOOL**, and **STATUS** widgets instead of a single coalesced document, so tool-call lines and status notices keep their own formatting.
-  - Per-segment **Raw / Preview** Markdown toggle overlaid with a `JLayeredPane`, live auto-scroll as output streams, and inline Question widgets kept compact when a subagent tab is tall.
-- **Local LLM Auto-Detection & Hardware-Aware Model Picker**:
-  - `LocalLlmDetector` probes local SMILE Serve, Ollama, and LM Studio endpoints in parallel and inspects host OS/GPU capabilities.
-  - A **Detect Local** button and first-open auto-discovery in the **AI Services** tab, plus a runtime filter (`All Runtimes`, `ONNX GenAI`, `NVIDIA CUDA`) and curated model picker with hardware guidance in the **Inference Server** tab, localized across all six locales.
-- **Studio-to-Hub Peer Requests & Named Hub Instances**:
-  - `AgentRequest` now targets `@<name>#hub` or `@<name>#<instance>`; Studio submits the run to Hub (`POST /v1/admin/requests` with `Idempotency-Key`) and enqueues a completion **NOTICE** (with summary and transcript path) in the sending panel when the Hub run reaches COMPLETED, FAILED, or CANCELLED.
-  - Named Hub instances are parsed from `studio.json`'s `instances` map with per-instance admin tokens resolved from the OS credential store.
-- **Unified Bot Approvals**:
-  - Merged **Allow Once** and **Edit & Approve** into a single **Approve** action, unified **Approve** and **Deny** in the Bot Activity Approval Queue, and derived a concrete default Rule Pattern.
-  - `BATCH_DRAFT` approvals now stage asynchronously without blocking routine turns; Bot routines no longer block on general tool calls while draft approvals are pending, use activity-based timeouts, and reconcile completed transcripts.
-  - Auto Review Rules are synced in `BotManager` while preserving externally edited rules on save.
+- **Time Series Forecasting & Anomaly Detection**:
+  - Added **SARIMA**, **ETS** (Exponential Smoothing), and **VAR** (Vector Autoregression), alongside forecast accuracy metrics, rolling/expanding backtesting, and time-series anomaly detection.
+- **Streaming Drift Sketches**:
+  - Added streaming **PSI** (Population Stability Index), categorical drift, and **KS-test** sketch primitives in `smile-base`.
+- **Hardened `.sml` Model Serialization (`SMLM`)**:
+  - Introduced the versioned **SMLM** envelope for `.sml` artifacts with extended payload framing, `ObjectInputFilter` bounds, `Model.readResolve` validation, fail-closed quarantine, and `ModelArtifactVerifier` hooks.
 
-### 🚀 `smile-serve` Transport & Containers
+### 🖥️ SMILE Agent Studio & Autonomous Bot Hub (`smile-studio`)
 
-- **Unix Domain Socket Transport**:
-  - Added `netty-transport-native-epoll` (x86_64 and aarch_64) with `quarkus.vertx.prefer-native-transport=true`, enabling `quarkus.http.domain-socket` on Linux with JDK NIO fallback elsewhere.
-  - `LocalhostGuard` now treats domain-socket connections as local, preventing accidental blocking of local UDS clients.
-- **Multi-Architecture Images (`linux/amd64` + `linux/arm64`)**:
-  - CPU images (`latest`, `latest-native`, `latest-micro`) now build and publish for both architectures. Dockerfiles resolve the per-vendor arch suffix via `ARG TARGETARCH` (ONNX Runtime uses `x64`/`aarch64`; Node.js and ORT GenAI use `x64`/`arm64`), with per-arch `GENAI_SHA256` digests.
-  - Native arm64 images are built on native arm64 runners rather than under QEMU, and a `merge-manifests` job composes the final multi-arch tags with `buildx imagetools`.
+- **Consolidated Bot Portal**:
+  - Replaced per-routine browser pop-ups with a single live-reloading **Bot Portal** (SSE updates) and coordinated once-a-morning auto-open across Studio windows.
+- **Persistent User Bot Config (`~/.smile/bots.json`)**:
+  - User-level `~/.smile/bots.json` now takes precedence over `$SMILE_HOME/conf/bots.json` so customized Bot routines survive rebuilds and upgrades.
+- **Curated Frontier CUDA Models & Shared Serve Attach**:
+  - Added **Inkling-2-Mini**, **Inkling-2-Small**, **GLM-5.3-Flash**, and **DeepSeek-V4.1-Flash** to Studio's curated CUDA model picker, and updated Inference Server integration to attach to an already-running engine instead of spawning duplicate processes.
+- **Multi-Account OAuth & Workspace Polish**:
+  - Support for adding multiple OAuth email and calendar accounts (preserving rotated and secondary tokens), two-phase graceful Studio exit and Hub shutdown, session log rotation under `.smile/logs/`, auto-compaction ahead of queued intents, dotfile visibility in Project Explorer, and managed Maven resolution for Studio's closed-source runtime dependencies (`maven.aihalo.dev/releases`).
+
+---
+
+## 🔒 Security
+
+- Upgraded `commons-codec` to **1.23.0** in `smile-base` to mitigate **CVE-2026-119078**.
+- Restricted built-in OAuth vault credentials in `smile-serve` to loopback origins and hardened multimedia attachment storage with namespace isolation, encryption, and read-integrity checks.
+- Hardened `.sml` model loading with the versioned `SMLM` envelope, `ObjectInputFilter` bounds, and fail-closed verification.
 
 ---
 
 ## 🔧 Improvements
 
-- **Native & Toolchain Upgrades**:
-  - LibTorch **2.15.0** on CUDA **13.4**, ONNX Runtime **1.31.1**, ONNX GenAI **0.19.0**, and FlashInfer jit-cache **0.6.18.post1+cu134** across CI, Dockerfiles, and `requirements.txt`.
-  - Gradle **9.9.0**, and the redundant `hadoop-common` dependency removed from the Spark module.
-- **Serve Web UI**:
-  - Upgraded the bundled web UI packages with `remark-math` v6 markdown math support, and hardened thinking/`shapUtils` rendering with unit coverage.
-- **Notepad & Intent Markdown**:
-  - Single compact `JToggleButton` for Markdown preview in both Intent and Notepad, with **Edit/Preview** labels and bottom/top overlay toggles.
+- **FlashInfer v0.7.5.post1 & Leaner GPU Images**: Re-vendored FlashInfer headers directly and removed the unused jit-cache AOT bundle and runtime download plumbing, trimming GPU container image size.
+- **Native & Dependency Updates**: CUDA **13.4.3** base image, ONNX Runtime installed from PyPI wheels in GPU Dockerfiles, CMake links LibTorch's bundled NCCL when present, and DuckDB JDBC aligned to **2.0.1.0** across Gradle and sbt.
+- **Qwen3.8 MTP Speedup**: Quantized MTP draft head to MXFP8 (`8.3 -> 5.7 ms/round`, `75.6 -> 80.7 tok/s`).
 
 ---
 
 ## 🐛 Bug Fixes & Reliability
 
-- **Agent Transcript Rendering**:
-  - `StreamRouter` now classifies the remainder of an unterminated model line by its own kind, so a tool-status line that follows a sentence without a newline gets its own widget instead of being appended to the model prose (fenced code blocks stay intact).
-  - Dropped the horizontal scrollbar from subagent output tabs, capped a subagent tab's preferred height, and scrolled the question box and Intent output pane into view correctly.
-- **Studio Layout & Navigation**:
-  - Reserved a strip below the Intent output so the mode bar stops covering text, and tightened the workspace layout.
-  - Guarded Bot Page auto-open against cross-bot page events and normalized peer bot IDs; only `frank-bot-activity-recap` auto-opens its page.
-- **Windows Shell Quoting**:
-  - `OS.shell` now preserves quotes on Windows.
-- **Test Stability**:
-  - Replaced fragile per-platform gold counts in `MLPTest` with generalization bounds (`error < 60` / `< 145`) that tolerate float32 ulp noise, and fixed RNG leakage in `GradientTreeBoostTest`.
+- Fixed a use-after-free crash in sharded Inkling prefix-cache snapshots and fixed a KV admission deadlock when a request exceeds pool capacity.
+- Fixed 8-GPU image request hangs in MiniMax by staging media embeddings through the host.
+- Fixed `HubManager.stop()` process cleanup, OAuth avatar referrer loading, H2 `User.authProvider` VARCHAR migration, inference form whitespace/double scrollbars in the SHAP pane, and missing-file modal dialogs on Studio startup restore.
+- Escaped the reserved `object` keyword in Scala `Read`/`Write.object` calls and preserved AI service display names during `llm.json` migration.
 
 ---
 

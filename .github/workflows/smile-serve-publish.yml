@@ -4,10 +4,10 @@ on:
   workflow_dispatch:
     inputs:
       version:
-        description: 'Custom version number (e.g., 7.3.0)'
+        description: 'Custom version number (e.g., 7.4.0)'
         required: true
         type: string
-        default: '7.3.0'
+        default: '7.4.0'
 
 env:
   REGISTRY: ghcr.io

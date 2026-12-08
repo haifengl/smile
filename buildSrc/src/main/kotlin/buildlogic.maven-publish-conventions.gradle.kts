@@ -87,13 +87,19 @@ publishing {
     }
 }
 
+val isReleaseVersion = project.extra["isReleaseVersion"] as Boolean
+val isRemotePublish = gradle.startParameter.taskNames.any { it == "publish" || it.endsWith(":publish") }
+
 signing {
-    // Conditional signing
-    setRequired({
-        (project.extra["isReleaseVersion"] as Boolean) && gradle.taskGraph.hasTask("publish")
-    })
+    // Conditional signing (skip for local publishToMavenLocal bootstraps)
+    isRequired = isReleaseVersion && isRemotePublish
     useGpgCmd()
     sign(configurations.archives.get())
     sign(publishing.publications["mavenJava"])
+}
+
+tasks.withType<Sign>().configureEach {
+    val shouldSign = isReleaseVersion && isRemotePublish
+    onlyIf { shouldSign }
 }
 

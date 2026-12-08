@@ -178,7 +178,7 @@ libraryDependencies ++= {
 libraryDependencies ++= {
   val arrowV = "19.0.0"
   Seq(
-    "org.duckdb"         % "duckdb_jdbc"         % "2.0.0.1",    // smile.data.SQL, used by the agents
+    "org.duckdb"         % "duckdb_jdbc"         % "2.0.1.0",    // smile.data.SQL, used by the agents
     "org.apache.arrow"   % "arrow-dataset"       % arrowV,
     "org.apache.arrow"   % "arrow-memory-unsafe" % arrowV,
    ("org.apache.avro"    % "avro"                % "1.12.2").exclude("org.slf4j", "slf4j-log4j12"),
