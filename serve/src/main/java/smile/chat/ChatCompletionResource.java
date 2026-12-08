@@ -24,8 +24,8 @@ import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.Flow;
 import java.util.concurrent.SubmissionPublisher;
 import java.util.concurrent.atomic.AtomicBoolean;
-import com.fasterxml.jackson.core.JsonProcessingException;
-import com.fasterxml.jackson.databind.ObjectMapper;
+import tools.jackson.core.JacksonException;
+import tools.jackson.databind.ObjectMapper;
 import jakarta.inject.Inject;
 import jakarta.transaction.Transactional;
 import jakarta.ws.rs.BadRequestException;
@@ -615,7 +615,7 @@ public class ChatCompletionResource {
             if (completion.hasToolCalls()) {
                 try {
                     item.content = objectMapper.writeValueAsString(ChatMessageObject.of(completion));
-                } catch (JsonProcessingException e) {
+                } catch (JacksonException e) {
                     item.content = completion.content() != null ? completion.content() : "";
                 }
             } else {
@@ -632,7 +632,7 @@ public class ChatCompletionResource {
     private String toJson(Object value) {
         try {
             return objectMapper.writeValueAsString(value);
-        } catch (JsonProcessingException e) {
+        } catch (JacksonException e) {
             throw new RuntimeException("Failed to serialize SSE chunk", e);
         }
     }

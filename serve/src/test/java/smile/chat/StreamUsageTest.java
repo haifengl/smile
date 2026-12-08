@@ -18,8 +18,8 @@
 package smile.chat;
 
 import java.util.List;
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 import org.junit.jupiter.api.Test;
 import smile.llm.ChatCompletion;
 import smile.llm.FinishReason;
@@ -48,7 +48,7 @@ public class StreamUsageTest {
         ChatCompletion completion = new ChatCompletion("m", "hi", new int[]{1, 2, 3}, new int[]{4, 5}, FinishReason.stop, null, null);
         ChatCompletionChunk chunk = ChatCompletionChunk.usage("id1", 7L, "m", ChatCompletionObject.usageOf(completion));
         JsonNode json = mapper.readTree(mapper.writeValueAsString(chunk));
-        assertEquals("chat.completion.chunk", json.get("object").asText());
+        assertEquals("chat.completion.chunk", json.get("object").asString());
         assertTrue(json.get("choices").isArray());
         assertEquals(0, json.get("choices").size());
         assertEquals(3, json.get("usage").get("prompt_tokens").asInt());

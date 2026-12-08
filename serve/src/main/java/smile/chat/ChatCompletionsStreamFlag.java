@@ -42,7 +42,7 @@ public final class ChatCompletionsStreamFlag {
         }
         String json = new String(body, StandardCharsets.UTF_8);
         try {
-            var node = new com.fasterxml.jackson.databind.ObjectMapper().readTree(json);
+            var node = new tools.jackson.databind.ObjectMapper().readTree(json);
             var stream = node.get("stream");
             if (stream == null || stream.isNull()) {
                 return false;
@@ -50,8 +50,8 @@ public final class ChatCompletionsStreamFlag {
             if (stream.isBoolean()) {
                 return stream.booleanValue();
             }
-            if (stream.isTextual()) {
-                return stream.asText().equalsIgnoreCase("true");
+            if (stream.isString()) {
+                return stream.asString().equalsIgnoreCase("true");
             }
             return false;
         } catch (Exception e) {

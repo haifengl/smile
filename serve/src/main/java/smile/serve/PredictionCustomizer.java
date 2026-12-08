@@ -17,15 +17,14 @@
  */
 package smile.serve;
 
-import java.io.IOException;
-import com.fasterxml.jackson.core.JsonGenerator;
-import com.fasterxml.jackson.databind.JsonSerializer;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.SerializerProvider;
-import com.fasterxml.jackson.databind.module.SimpleModule;
-import io.quarkus.jackson.ObjectMapperCustomizer;
+import io.quarkus.jackson.JsonMapperBuilderCustomizer;
 import jakarta.inject.Singleton;
 import smile.model.Prediction;
+import tools.jackson.core.JsonGenerator;
+import tools.jackson.databind.SerializationContext;
+import tools.jackson.databind.ValueSerializer;
+import tools.jackson.databind.json.JsonMapper;
+import tools.jackson.databind.module.SimpleModule;
 
 /**
  * Configures Jackson in Quarkus to use {@link Prediction#toJson()}
@@ -34,17 +33,17 @@ import smile.model.Prediction;
  * @author Haifeng Li
  */
 @Singleton
-public class PredictionCustomizer implements ObjectMapperCustomizer {
+public class PredictionCustomizer implements JsonMapperBuilderCustomizer {
 
     @Override
-    public void customize(ObjectMapper objectMapper) {
+    public void customize(JsonMapper.Builder builder) {
         SimpleModule module = new SimpleModule();
-        module.addSerializer(Prediction.class, new JsonSerializer<>() {
+        module.addSerializer(Prediction.class, new ValueSerializer<>() {
             @Override
-            public void serialize(Prediction value, JsonGenerator gen, SerializerProvider serializers) throws IOException {
+            public void serialize(Prediction value, JsonGenerator gen, SerializationContext ctxt) {
                 gen.writeRawValue(value.toJson());
             }
         });
-        objectMapper.registerModule(module);
+        builder.addModule(module);
     }
 }

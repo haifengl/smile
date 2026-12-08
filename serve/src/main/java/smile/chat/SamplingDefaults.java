@@ -17,14 +17,13 @@
  */
 package smile.chat;
 
-import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.Optional;
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
 import org.jboss.logging.Logger;
 import smile.util.HuggingFaceHub;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 
 /**
  * Sampling parameters applied to a chat request that does not set them. Hosted APIs are moving
@@ -132,7 +131,7 @@ public record SamplingDefaults(double temperature, double topP, String source) {
         if (!Files.isRegularFile(file)) return null;
         try {
             return MAPPER.readTree(file.toFile());
-        } catch (IOException | RuntimeException e) {
+        } catch (RuntimeException e) {
             logger.warnf("Cannot read %s: %s", file, e.getMessage());
             return null;
         }

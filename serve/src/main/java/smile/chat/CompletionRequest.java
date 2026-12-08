@@ -22,15 +22,15 @@ import java.util.Iterator;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.PropertyNamingStrategies;
-import com.fasterxml.jackson.databind.annotation.JsonDeserialize;
-import com.fasterxml.jackson.databind.annotation.JsonNaming;
 import smile.llm.ChatOptions;
 import smile.llm.FunctionDefinition;
 import smile.llm.Message;
 import smile.llm.ToolChoice;
 import smile.llm.ToolDefinition;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.PropertyNamingStrategies;
+import tools.jackson.databind.annotation.JsonDeserialize;
+import tools.jackson.databind.annotation.JsonNaming;
 
 /**
  * JSON body for a {@code POST /chat/completions} request.
@@ -216,7 +216,7 @@ public class CompletionRequest {
         String effort = reasoningEffort;
         if (effort == null || effort.isBlank()) {
             JsonNode node = templateKwarg("reasoning_effort");
-            effort = node == null ? null : node.asText("");
+            effort = node == null ? null : node.asString("");
         }
         if (effort == null || effort.isBlank()) {
             return null;
@@ -275,11 +275,11 @@ public class CompletionRequest {
         if (node == null || node.isNull()) {
             return null;
         }
-        String mode = node.asText("").trim().toLowerCase(java.util.Locale.ROOT);
+        String mode = node.asString("").trim().toLowerCase(java.util.Locale.ROOT);
         return switch (mode) {
             case "enabled", "disabled", "adaptive" -> mode;
             default -> throw new IllegalArgumentException(
-                    "thinking must be enabled, disabled or adaptive, got '" + node.asText("") + "'");
+                    "thinking must be enabled, disabled or adaptive, got '" + node.asString("") + "'");
         };
     }
 
@@ -289,14 +289,14 @@ public class CompletionRequest {
         }
         List<ToolDefinition> list = new ArrayList<>();
         for (JsonNode tool : toolsNode) {
-            String type = tool.path("type").asText("function");
+            String type = tool.path("type").asString("function");
             JsonNode fn = tool.path("function");
-            String name = fn.path("name").asText(null);
+            String name = fn.path("name").asString(null);
             if (name == null || name.isBlank()) {
                 throw new IllegalArgumentException("tool.function.name required");
             }
             String description = fn.has("description") && !fn.get("description").isNull()
-                    ? fn.get("description").asText() : null;
+                    ? fn.get("description").asString() : null;
             Map<String, Object> parameters = null;
             if (fn.has("parameters") && !fn.get("parameters").isNull()) {
                 parameters = jsonToMap(fn.get("parameters"));
@@ -310,17 +310,17 @@ public class CompletionRequest {
         if (node == null || node.isNull()) {
             return ToolChoice.AUTO;
         }
-        if (node.isTextual()) {
-            return switch (node.asText()) {
+        if (node.isString()) {
+            return switch (node.asString()) {
                 case "none" -> ToolChoice.NONE;
                 case "required" -> ToolChoice.REQUIRED;
                 default -> ToolChoice.AUTO;
             };
         }
         if (node.isObject()) {
-            String type = node.path("type").asText("");
+            String type = node.path("type").asString("");
             if ("function".equals(type)) {
-                String name = node.path("function").path("name").asText(null);
+                String name = node.path("function").path("name").asString(null);
                 if (name == null || name.isBlank()) {
                     throw new IllegalArgumentException("tool_choice.function.name required");
                 }
@@ -348,8 +348,8 @@ public class CompletionRequest {
         if (node == null || node.isNull()) {
             return null;
         }
-        if (node.isTextual()) {
-            return node.asText();
+        if (node.isString()) {
+            return node.asString();
         }
         if (node.isBoolean()) {
             return node.asBoolean();
@@ -370,6 +370,6 @@ public class CompletionRequest {
         if (node.isObject()) {
             return jsonToMap(node);
         }
-        return node.asText();
+        return node.asString();
     }
 }

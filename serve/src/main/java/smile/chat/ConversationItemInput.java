@@ -18,11 +18,11 @@
 package smile.chat;
 
 import com.fasterxml.jackson.annotation.JsonIgnoreProperties;
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.PropertyNamingStrategies;
-import com.fasterxml.jackson.databind.annotation.JsonNaming;
-import com.fasterxml.jackson.databind.node.ObjectNode;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.PropertyNamingStrategies;
+import tools.jackson.databind.annotation.JsonNaming;
+import tools.jackson.databind.node.ObjectNode;
 
 /**
  * A simplified OpenAI conversation input item accepted on create.
@@ -63,8 +63,8 @@ public class ConversationItemInput {
         if (content == null || content.isNull()) {
             return null;
         }
-        if (content.isTextual()) {
-            return content.asText();
+        if (content.isString()) {
+            return content.asString();
         }
         if (content.isArray()) {
             StringBuilder sb = new StringBuilder();
@@ -72,16 +72,16 @@ public class ConversationItemInput {
                 if (part == null || part.isNull()) {
                     continue;
                 }
-                if (part.isTextual()) {
-                    sb.append(part.asText());
+                if (part.isString()) {
+                    sb.append(part.asString());
                 } else if (part.hasNonNull("text")) {
-                    sb.append(part.get("text").asText());
+                    sb.append(part.get("text").asString());
                 }
             }
             return sb.isEmpty() ? null : sb.toString();
         }
         if (content.hasNonNull("text")) {
-            return content.get("text").asText();
+            return content.get("text").asString();
         }
         return null;
     }

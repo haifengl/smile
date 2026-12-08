@@ -18,7 +18,7 @@
 package smile.chat;
 
 import java.util.List;
-import com.fasterxml.jackson.databind.ObjectMapper;
+import tools.jackson.databind.ObjectMapper;
 import org.junit.jupiter.api.Test;
 import smile.llm.ChatCompletion;
 import smile.llm.FinishReason;

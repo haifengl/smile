@@ -45,7 +45,7 @@ dependencies {
     if ("prod" in profiles) {
         implementation("io.quarkus:quarkus-jdbc-postgresql")
     }
-    implementation("io.quarkiverse.quinoa:quarkus-quinoa:2.9.3")
+    implementation("io.quarkiverse.quinoa:quarkus-quinoa:4.0.1")
     // Optional plugins dropped into serve/plugins/ (default: include all; pass -Pserve.plugins=false to skip).
     if (providers.gradleProperty("serve.plugins").getOrElse("true") != "false") {
         implementation(fileTree("plugins") {
@@ -57,7 +57,9 @@ dependencies {
     }
     testImplementation("io.quarkus:quarkus-junit5")
     testImplementation("io.quarkus:quarkus-test-h2")
-    testImplementation("io.rest-assured:rest-assured:6.3.0")
+    testImplementation("io.rest-assured:rest-assured:7.0.0")
+    testImplementation("io.rest-assured:json-path-gpath:7.0.0")
+    testImplementation("io.rest-assured:http-client-apache5:7.0.0")
 
     // JaCoCo aggregated report
     jacocoAggregation(project(":base"))

@@ -18,10 +18,10 @@ import java.util.Optional;
 import java.util.UUID;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
 import org.jboss.logging.Logger;
 import smile.chat.agent.ChatAgentBridge;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 
 /**
  * Microsoft Entra ID / Outlook.com OAuth 2.0 authorization-code + S256 PKCE flow
@@ -201,11 +201,11 @@ public class MicrosoftOAuthService {
                 throw new IllegalStateException("Microsoft token exchange failed");
             }
             JsonNode tokenJson = objectMapper.readTree(tokenRes.body());
-            String accessToken = tokenJson.path("access_token").asText(null);
+            String accessToken = tokenJson.path("access_token").asString(null);
             if (accessToken == null || accessToken.isBlank()) {
                 throw new IllegalStateException("Missing access_token");
             }
-            String refreshToken = tokenJson.path("refresh_token").asText(null);
+            String refreshToken = tokenJson.path("refresh_token").asString(null);
             if (refreshToken == null || refreshToken.isBlank()) {
                 refreshToken = "bearer:" + accessToken;
             }
@@ -221,17 +221,17 @@ public class MicrosoftOAuthService {
                 throw new IllegalStateException("Microsoft userinfo failed");
             }
             JsonNode userJson = objectMapper.readTree(userRes.body());
-            String rawId = userJson.path("id").asText(null);
-            String email = userJson.path("mail").asText(null);
+            String rawId = userJson.path("id").asString(null);
+            String email = userJson.path("mail").asString(null);
             if (email == null || email.isBlank()) {
-                email = userJson.path("userPrincipalName").asText(null);
+                email = userJson.path("userPrincipalName").asString(null);
             }
             if (email == null || email.isBlank()) {
-                email = userJson.path("email").asText(null);
+                email = userJson.path("email").asString(null);
             }
-            String displayName = userJson.path("displayName").asText(null);
+            String displayName = userJson.path("displayName").asString(null);
             if (displayName == null || displayName.isBlank()) {
-                displayName = userJson.path("name").asText(null);
+                displayName = userJson.path("name").asString(null);
             }
             String subject = (rawId != null && !rawId.isBlank())
                     ? "ms:" + rawId.trim()

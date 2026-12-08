@@ -21,10 +21,10 @@ import java.util.Optional;
 import java.util.UUID;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
 import org.jboss.logging.Logger;
 import smile.chat.agent.ChatAgentBridge;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 
 /**
  * Google OAuth 2.0 authorization-code + S256 PKCE flow with unified identity,
@@ -221,11 +221,11 @@ public class GoogleOAuthService {
                 throw new IllegalStateException("Google token exchange failed");
             }
             JsonNode tokenJson = objectMapper.readTree(tokenRes.body());
-            String accessToken = tokenJson.path("access_token").asText(null);
+            String accessToken = tokenJson.path("access_token").asString(null);
             if (accessToken == null || accessToken.isBlank()) {
                 throw new IllegalStateException("Missing access_token");
             }
-            String refreshToken = tokenJson.path("refresh_token").asText(null);
+            String refreshToken = tokenJson.path("refresh_token").asString(null);
             if (refreshToken == null || refreshToken.isBlank()) {
                 refreshToken = "bearer:" + accessToken;
             }
@@ -242,10 +242,10 @@ public class GoogleOAuthService {
             JsonNode userJson = objectMapper.readTree(userRes.body());
             String customClientId = creds.builtIn() ? null : creds.clientId();
             return new GoogleProfile(
-                    userJson.path("sub").asText(),
-                    userJson.path("email").asText(null),
-                    userJson.path("name").asText(null),
-                    userJson.path("picture").asText(null),
+                    userJson.path("sub").asString(),
+                    userJson.path("email").asString(null),
+                    userJson.path("name").asString(null),
+                    userJson.path("picture").asString(null),
                     refreshToken,
                     accessToken,
                     customClientId);

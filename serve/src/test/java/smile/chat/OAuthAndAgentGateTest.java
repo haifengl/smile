@@ -18,6 +18,7 @@ import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 import java.util.function.Consumer;
+import java.util.function.Predicate;
 import io.vertx.core.http.HttpServerRequest;
 import io.vertx.core.net.SocketAddress;
 import io.vertx.ext.web.RoutingContext;
@@ -26,7 +27,7 @@ import jakarta.ws.rs.core.HttpHeaders;
 import jakarta.ws.rs.core.MediaType;
 import jakarta.ws.rs.core.MultivaluedHashMap;
 import jakarta.ws.rs.core.MultivaluedMap;
-import com.fasterxml.jackson.databind.ObjectMapper;
+import tools.jackson.databind.ObjectMapper;
 import org.junit.jupiter.api.Test;
 import smile.auth.AuthConfig;
 import smile.auth.AuthContext;
@@ -406,6 +407,20 @@ public class OAuthAndAgentGateTest {
             @Override
             public String getHeaderString(String name) {
                 return map.getFirst(name);
+            }
+
+            @Override
+            public boolean containsHeaderString(String name, String valueSeparatorRegex, Predicate<String> valuePredicate) {
+                String value = getHeaderString(name);
+                if (value == null) {
+                    return false;
+                }
+                for (String token : value.split(valueSeparatorRegex)) {
+                    if (valuePredicate.test(token.trim())) {
+                        return true;
+                    }
+                }
+                return false;
             }
 
             @Override
