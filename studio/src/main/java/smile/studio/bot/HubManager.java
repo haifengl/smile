@@ -24,7 +24,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CopyOnWriteArrayList;
-import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Consumer;
 import javax.swing.SwingUtilities;
 import ioa.agent.AgentDirectory;
@@ -63,8 +63,7 @@ public final class HubManager {
     private final List<Consumer<ProcessPanel>> stopListeners = new CopyOnWriteArrayList<>();
     private final List<Consumer<HubClient.BotStreamEvent>> eventListeners = new CopyOnWriteArrayList<>();
     private final Map<Long, HubAgentEndpoint.SubmittedRun> pendingPeerRuns = new ConcurrentHashMap<>();
-    private final AtomicBoolean sseRunning = new AtomicBoolean(false);
-    private volatile Thread sseThread;
+    private final AtomicReference<Thread> sseThread = new AtomicReference<>();
 
     // ---- State guarded by `this`. Never perform network or blocking I/O while holding it. ----
     private Process process;
@@ -354,9 +353,9 @@ public final class HubManager {
      * Starts the background SSE subscription loop if it is not already running.
      */
     public void ensureEventStreamRunning() {
-        if (sseRunning.compareAndSet(false, true)) {
-            Thread t = Thread.ofVirtual().name("hub-sse-listener").start(this::runEventStreamLoop);
-            this.sseThread = t;
+        Thread t = Thread.ofVirtual().name("hub-sse-listener").unstarted(this::runEventStreamLoop);
+        if (sseThread.compareAndSet(null, t)) {
+            t.start();
         }
     }
 
@@ -364,35 +363,42 @@ public final class HubManager {
      * Stops the background SSE subscription loop without terminating the Agent Hub process.
      */
     public void stopEventStream() {
-        sseRunning.set(false);
-        Thread t = this.sseThread;
-        this.sseThread = null;
+        Thread t = sseThread.getAndSet(null);
         if (t != null) {
             t.interrupt();
         }
     }
 
     private void runEventStreamLoop() {
-        while (sseRunning.get() && !Thread.currentThread().isInterrupted()) {
-            try {
-                HubClient c = client();
-                if (c != null && c.isReady()) {
-                    c.streamEvents(this::fireEvent);
-                    fireEvent(new HubClient.BotStreamEvent("disconnected", null, "", "", ""));
+        Thread self = Thread.currentThread();
+        try {
+            while (sseThread.get() == self && !self.isInterrupted()) {
+                try {
+                    HubClient c = client();
+                    if (c != null && c.isReady()) {
+                        c.streamEvents(this::fireEvent);
+                        if (sseThread.get() == self) {
+                            fireEvent(new HubClient.BotStreamEvent("disconnected", null, "", "", ""));
+                        }
+                    }
+                } catch (InterruptedException ex) {
+                    self.interrupt();
+                    break;
+                } catch (Exception ignored) {
                 }
-            } catch (InterruptedException ex) {
-                Thread.currentThread().interrupt();
-                break;
-            } catch (Exception ignored) {
+                if (sseThread.get() != self || self.isInterrupted()) {
+                    break;
+                }
+                try {
+                    Thread.sleep(2000L);
+                } catch (InterruptedException ex) {
+                    self.interrupt();
+                    break;
+                }
             }
-            try {
-                Thread.sleep(2000L);
-            } catch (InterruptedException ex) {
-                Thread.currentThread().interrupt();
-                break;
-            }
+        } finally {
+            sseThread.compareAndSet(self, null);
         }
-        sseRunning.set(false);
     }
 
     /**
@@ -629,9 +635,11 @@ public final class HubManager {
             child.descendants().forEach(ProcessHandle::destroy);
             child.destroy();
         } else if (isLocalHost(stopHost) && stopPort > 0) {
-            wasRunning |= stopLocalHubProcess(stopPort);
+            wasRunning |= stopLocalHubProcess(stopPort, wasRunning);
         }
-        deletePidFile();
+        if (child != null || (isLocalHost(stopHost) && wasRunning)) {
+            deletePidFile();
+        }
         if (wasRunning) {
             notifyStopped();
         }
@@ -650,13 +658,13 @@ public final class HubManager {
         }
     }
 
-    private static boolean stopLocalHubProcess(int port) {
+    private static boolean stopLocalHubProcess(int port, boolean useNetstatFallback) {
         long currentPid = ProcessHandle.current().pid();
-        ProcessHandle target = findHubProcessFromPidFile(currentPid);
+        ProcessHandle target = findHubProcessFromPidFile(port, currentPid);
         if (target == null) {
             target = findHubProcessByCommandLine(port, currentPid);
         }
-        if (target == null && smile.util.OS.isWindows()) {
+        if (target == null && useNetstatFallback && smile.util.OS.isWindows()) {
             target = findHubProcessByWindowsNetstat(port, currentPid);
         }
         if (target == null || !target.isAlive()) {
@@ -673,7 +681,7 @@ public final class HubManager {
         return true;
     }
 
-    private static ProcessHandle findHubProcessFromPidFile(long currentPid) {
+    private static ProcessHandle findHubProcessFromPidFile(int port, long currentPid) {
         try {
             Path pidFile = Path.of(System.getProperty("smile.home", ".")).toAbsolutePath().normalize()
                     .resolve("bot").resolve("hub.pid");
@@ -686,7 +694,7 @@ public final class HubManager {
             }
             return ProcessHandle.of(pid)
                     .filter(ProcessHandle::isAlive)
-                    .filter(HubManager::isJavaProcess)
+                    .filter(ph -> isHubProcess(ph, port))
                     .orElse(null);
         } catch (Exception ignored) {
             return null;
@@ -694,14 +702,32 @@ public final class HubManager {
     }
 
     private static ProcessHandle findHubProcessByCommandLine(int port, long currentPid) {
-        String portArg = "-Dquarkus.http.port=" + port;
         return ProcessHandle.allProcesses()
                 .filter(ph -> ph.pid() != currentPid && ph.isAlive())
-                .filter(ph -> ph.info().commandLine()
-                        .map(cmd -> cmd.contains("quarkus-run.jar") && cmd.contains("hub") && cmd.contains(portArg))
-                        .orElse(false))
+                .filter(ph -> isHubProcess(ph, port))
                 .findFirst()
                 .orElse(null);
+    }
+
+    private static boolean isHubProcess(ProcessHandle ph, int port) {
+        return ph.info().commandLine()
+                .map(cmd -> isHubCommandLine(cmd, port))
+                .orElse(false);
+    }
+
+    private static boolean isHubCommandLine(String cmd, int port) {
+        if (!cmd.contains("quarkus-run.jar") || !cmd.contains("hub")) {
+            return false;
+        }
+        String key = "-Dquarkus.http.port=";
+        int idx = cmd.indexOf(key);
+        if (idx >= 0) {
+            String expected = key + port;
+            int end = idx + expected.length();
+            return cmd.startsWith(expected, idx)
+                    && (end == cmd.length() || !Character.isDigit(cmd.charAt(end)));
+        }
+        return port == StudioConfig.DEFAULT_HUB_PORT;
     }
 
     private static ProcessHandle findHubProcessByWindowsNetstat(int port, long currentPid) {
@@ -723,7 +749,8 @@ public final class HubManager {
                         long pid = Long.parseLong(parts[4]);
                         if (pid > 0 && pid != currentPid) {
                             ProcessHandle ph = ProcessHandle.of(pid).orElse(null);
-                            if (ph != null && ph.isAlive() && isJavaProcess(ph)) {
+                            if (ph != null && ph.isAlive() && isJavaProcess(ph)
+                                    && ph.info().commandLine().map(cmd -> isHubCommandLine(cmd, port)).orElse(true)) {
                                 proc.destroy();
                                 return ph;
                             }

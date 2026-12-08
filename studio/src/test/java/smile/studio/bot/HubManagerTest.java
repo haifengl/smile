@@ -21,9 +21,12 @@ import java.io.OutputStream;
 import java.net.InetSocketAddress;
 import java.nio.charset.StandardCharsets;
 import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
 import com.sun.net.httpserver.HttpServer;
 import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import smile.studio.StudioConfig;
 
@@ -36,6 +39,13 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  */
 public class HubManagerTest {
     private HttpServer server;
+    private ExecutorService serverExecutor;
+
+    @BeforeEach
+    public void setUp() {
+        // Stop any background SSE listener left running by earlier tests sharing the singleton.
+        HubManager.getInstance().stopEventStream();
+    }
 
     @AfterEach
     public void tearDown() {
@@ -43,6 +53,10 @@ public class HubManagerTest {
         if (server != null) {
             server.stop(0);
             server = null;
+        }
+        if (serverExecutor != null) {
+            serverExecutor.shutdownNow();
+            serverExecutor = null;
         }
     }
 
@@ -52,10 +66,12 @@ public class HubManagerTest {
         var probeEntered = new CountDownLatch(1);
         var releaseProbe = new CountDownLatch(1);
         server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        serverExecutor = Executors.newVirtualThreadPerTaskExecutor();
+        server.setExecutor(serverExecutor);
         server.createContext("/q/health", exchange -> {
             probeEntered.countDown();
             try {
-                releaseProbe.await(5, TimeUnit.SECONDS);
+                releaseProbe.await(10, TimeUnit.SECONDS);
             } catch (InterruptedException ignored) {
                 Thread.currentThread().interrupt();
             }
@@ -74,18 +90,25 @@ public class HubManagerTest {
 
         // When: a background thread is blocked inside isRunning() -> client.isReady()
         Thread probeThread = Thread.ofPlatform().daemon(true).start(manager::isRunning);
-        assertTrue(probeEntered.await(2, TimeUnit.SECONDS));
+        assertTrue(probeEntered.await(5, TimeUnit.SECONDS),
+                "Background readiness probe did not reach /q/health in time");
 
-        // Then: stop() does not wait for the in-flight HTTP probe to finish.
+        // Then: stop() returns while the in-flight HTTP probe is still blocked.
         long startNanos = System.nanoTime();
+        long stopElapsedMs;
+        boolean probeStillBlockedAfterStop;
         try {
             manager.stop();
+            stopElapsedMs = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - startNanos);
+            probeStillBlockedAfterStop = probeThread.isAlive();
         } finally {
             releaseProbe.countDown();
-            probeThread.join(2000);
+            probeThread.join(5000);
         }
-        long elapsedMs = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - startNanos);
-        assertTrue(elapsedMs < 1500, "HubManager.stop() blocked for " + elapsedMs + " ms");
+        assertTrue(probeStillBlockedAfterStop,
+                "Expected readiness probe to still be in flight when stop() returned");
+        assertTrue(stopElapsedMs < 5000,
+                "HubManager.stop() blocked for " + stopElapsedMs + " ms");
     }
 
     @Test
