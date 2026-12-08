@@ -95,8 +95,13 @@ public final class GatedDeltaRule {
     }
 
     /**
-     * Fused {@code beta = sigmoid(b)} and decay gate {@code g}. Returns
-     * {@code [g, beta]}, both float when the native path is used.
+     * Fused {@code beta = sigmoid(b)} and decay gate {@code g}.
+     *
+     * @param a       projected {@code a} {@code [B,S,H]}.
+     * @param b       projected {@code b} {@code [B,S,H]}.
+     * @param aLogF   float {@code A_log} {@code [H]}.
+     * @param dtBiasF float {@code dt_bias} {@code [H]}.
+     * @return {@code [g, beta]}, both float when the native path is used.
      */
     public static Tensor[] computeBetaAndDecayGate(Tensor a, Tensor b, Tensor aLogF, Tensor dtBiasF) {
         Tensor[] fused = smile.torch.Native.gatedDeltaComputeGates(a, b, aLogF, dtBiasF);
@@ -108,7 +113,13 @@ public final class GatedDeltaRule {
         return new Tensor[]{g, beta};
     }
 
-    /** Repeat K/V heads along the head axis ({@code [B,S,H,D] → [B,S,H*rep,D]}). */
+    /**
+     * Repeats K/V heads along the head axis ({@code [B,S,H,D] → [B,S,H*rep,D]}).
+     *
+     * @param x   input tensor {@code [B,S,H,D]}.
+     * @param rep repetition factor per head.
+     * @return tensor with repeated heads {@code [B,S,H*rep,D]} (or {@code x} if {@code rep <= 1}).
+     */
     public static Tensor repeatHeads(Tensor x, int rep) {
         if (rep <= 1) {
             return x;
@@ -127,7 +138,12 @@ public final class GatedDeltaRule {
         }
     }
 
-    /** L2-normalize along the last dimension. */
+    /**
+     * L2-normalizes a tensor along the last dimension.
+     *
+     * @param x input tensor.
+     * @return L2-normalized tensor.
+     */
     public static Tensor l2norm(Tensor x) {
         try (Tensor x2 = x.mul(x);
              Tensor s = x2.sum(-1, true);
@@ -305,6 +321,11 @@ public final class GatedDeltaRule {
 
     /**
      * Causal depthwise conv for a full prefill (zero left context, then store state).
+     *
+     * @param hidden    {@code [B, C, L]} input sequence.
+     * @param convState {@code [B, C, K-1]} left context buffer updated in place, or {@code null}.
+     * @param weight    {@code [C, K]} or {@code [C, 1, K]} depthwise kernel (no bias).
+     * @return SiLU-activated conv output {@code [B, C, L]}.
      */
     public static Tensor causalConv1dPrefill(Tensor hidden, Tensor convState, Tensor weight) {
         long kernel = weight.shape()[weight.dim() - 1];

@@ -74,15 +74,6 @@ public interface LanguageModel {
     int[] encodeChat(Message... dialog);
 
     /**
-     * Encodes a dialog with optional tool-calling options.
-     *
-     * <p>Default ignores {@code options} and delegates to {@link #encodeChat(Message...)}.
-     *
-     * @param dialog  ordered conversation turns.
-     * @param options chat options; may be {@code null}.
-     * @return prompt token ids.
-     */
-    /**
      * Whether the chat prompt of these options ends inside an open reasoning block, so that the generated text is reasoning up
      * to a {@code </think>} and the answer after it (the model never writes the opening tag). A server uses it to separate the
      * reasoning from the answer while it streams.
@@ -94,6 +85,15 @@ public interface LanguageModel {
         return false;
     }
 
+    /**
+     * Encodes a dialog with optional tool-calling options.
+     *
+     * <p>Default ignores {@code options} and delegates to {@link #encodeChat(Message...)}.
+     *
+     * @param dialog  ordered conversation turns.
+     * @param options chat options; may be {@code null}.
+     * @return prompt token ids.
+     */
     default int[] encodeChat(Message[] dialog, ChatOptions options) {
         return encodeChat(dialog);
     }

@@ -510,8 +510,13 @@ public class QwenVlProcessor {
     }
 
     /**
-     * Samples video frames via ffmpeg when available; otherwise requires a
-     * directory of frame images (for tests).
+     * Samples video frames via ffmpeg when available; otherwise reads frames from a GIF,
+     * data URL, or directory of frame images (for tests).
+     *
+     * @param url video file path, {@code file:} URL, {@code data:} GIF URL, or frame directory.
+     * @param fps target sampling rate in frames per second (used when decoding via ffmpeg).
+     * @return the sampled video frames in order.
+     * @throws IOException if the video or frames cannot be read or decoded.
      */
     public List<BufferedImage> loadVideoFrames(String url, double fps) throws IOException {
         if (url.startsWith("data:")) {

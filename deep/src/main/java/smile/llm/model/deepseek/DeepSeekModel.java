@@ -517,6 +517,8 @@ public final class DeepSeekModel implements AutoCloseable {
     /**
      * Copies the state of a sequence that has processed exactly {@code length} tokens (call outside any tensor scope).
      *
+     * @param s      the session whose state is copied.
+     * @param length number of processed tokens to capture.
      * @return the copy; the caller owns it.
      */
     public Snapshot snapshot(Session s, int length) {
@@ -539,7 +541,12 @@ public final class DeepSeekModel implements AutoCloseable {
         return new Snapshot(length, layers, hist, dw, tap, s.draftPos);
     }
 
-    /** Loads a snapshot into the state of an empty sequence. */
+    /**
+     * Loads a snapshot into the state of an empty sequence.
+     *
+     * @param s    the destination session.
+     * @param snap the snapshot to restore.
+     */
     public void restore(Session s, Snapshot snap) {
         for (int i = 0; i < snap.layers.length; i++) {
             blocks.get(i).restore(s.layers[i], snap.layers[i], snap.length);

@@ -470,6 +470,10 @@ public final class DeepSeekOps {
      * The window keys each query of a prefill chunk after the first attends to. The keys are {@code w0} saved ones (positions
      * {@code startPos - w0 ..}) followed by the chunk's own, so a position {@code p} is key {@code p - (startPos - w0)}.
      *
+     * @param window   sliding window size.
+     * @param seqLen   number of queries in the chunk.
+     * @param startPos position of the first query in the chunk.
+     * @param w0       number of saved window keys preceding the chunk.
      * @return int32 {@code [1, seqLen, window]}, {@code -1} for positions that do not exist or are still to come.
      */
     public static Tensor windowTopkIdxsChunk(int window, int seqLen, int startPos, int w0) {

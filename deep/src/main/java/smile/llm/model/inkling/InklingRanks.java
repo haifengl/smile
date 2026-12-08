@@ -98,7 +98,11 @@ public final class InklingRanks implements AutoCloseable {
         return ranks;
     }
 
-    /** The hyperparameters. */
+    /**
+     * Returns the model hyperparameters.
+     *
+     * @return the hyperparameters.
+     */
     public InklingModelArgs args() {
         return models[0].args();
     }
@@ -108,7 +112,11 @@ public final class InklingRanks implements AutoCloseable {
         return models[rank];
     }
 
-    /** Number of ranks. */
+    /**
+     * Returns the number of tensor-parallel ranks.
+     *
+     * @return number of ranks.
+     */
     public int size() {
         return models.length;
     }
@@ -220,8 +228,11 @@ public final class InklingRanks implements AutoCloseable {
      * The sharded counterpart of {@link InklingModel#forward(InklingState, long[], int[], Consumer)}: every rank runs the
      * chunk on its own state; the logits (identical on all ranks) of rank 0 are returned.
      *
-     * @param st    the per-rank states (from {@link #newStates}).
-     * @param trace receives the output of every layer application from rank 0, or {@code null}.
+     * @param st     the per-rank states (from {@link #newStates}).
+     * @param tokens the tokens to process.
+     * @param rows   the rows (indices into {@code tokens}) whose logits are wanted; {@code null} for the last one only,
+     *               empty for none (the result is then {@code null}).
+     * @param trace  receives the output of every layer application from rank 0, or {@code null}.
      * @return float32 logits {@code [rows, unpadded vocab]} on rank 0's device, or {@code null} when no rows are wanted.
      */
     public Tensor forward(InklingState[] st, long[] tokens, int[] rows, Consumer<Tensor> trace) {

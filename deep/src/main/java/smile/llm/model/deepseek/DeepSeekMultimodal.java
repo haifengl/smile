@@ -53,7 +53,11 @@ public record DeepSeekMultimodal(int[] inputIds, byte[] tokenTypes, List<Image> 
      * @param patches the preprocessed patches.
      */
     public record Image(int start, DeepSeekImageProcessor.Patches patches) {
-        /** Positions of the span. */
+        /**
+         * Returns the number of positions in the image span.
+         *
+         * @return span length in tokens.
+         */
         public int length() {
             return patches.tokens();
         }

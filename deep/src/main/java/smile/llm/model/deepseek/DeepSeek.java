@@ -759,7 +759,11 @@ public final class DeepSeek implements LanguageModel, ModelExecutor, AutoCloseab
         prefixReuse = enabled && prefixCache != null;
     }
 
-    /** Prefix-cache statistics (one line), empty when prefix reuse is off. */
+    /**
+     * Returns one-line prefix-cache statistics.
+     *
+     * @return prefix-cache statistics, or an empty string when prefix reuse is off.
+     */
     public String prefixCacheStats() {
         if (prefixCache == null) {
             return "";

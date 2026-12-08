@@ -33,7 +33,13 @@ import smile.llm.engine.MultimodalPrompt;
  * @author Haifeng Li
  */
 public record InklingMultimodal(int[] inputIds, Tensor pixels, int[][] grids, int[] cacheKey) implements MultimodalPrompt {
-    /** A prompt keyed by its plain ids (no image-aware prefix reuse). */
+    /**
+     * Creates a prompt keyed by its plain ids (no image-aware prefix reuse).
+     *
+     * @param inputIds expanded prompt token ids.
+     * @param pixels   tiles of all images back to back {@code [N, 40, 40, 3]} float32 on the CPU, or {@code null}.
+     * @param grids    one {@code (1, rows, cols)} tile grid per image, in prompt order.
+     */
     public InklingMultimodal(int[] inputIds, Tensor pixels, int[][] grids) {
         this(inputIds, pixels, grids, inputIds);
     }

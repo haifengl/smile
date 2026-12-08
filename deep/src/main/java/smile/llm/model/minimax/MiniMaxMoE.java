@@ -433,7 +433,11 @@ public class MiniMaxMoE extends LayerBlock {
         STAT_CALLS.incrementAndGet();
     }
 
-    /** The diagnostic's summary: the time of a layer follows its busiest rank, so the ratio is the MoE compute lost to imbalance. */
+    /**
+     * Returns the diagnostic summary: the time of a layer follows its busiest rank, so the ratio is the MoE compute lost to imbalance.
+     *
+     * @return formatted expert-parallel rank load summary.
+     */
     public static String rankLoadSummary() {
         long[] perExpert = STAT_PER_EXPERT.values().stream().findFirst().orElse(new long[0]);
         StringBuilder sb = new StringBuilder();

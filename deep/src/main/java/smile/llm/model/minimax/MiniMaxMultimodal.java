@@ -36,7 +36,15 @@ import smile.llm.engine.MultimodalPrompt;
  */
 public record MiniMaxMultimodal(int[] inputIds, Tensor imagePixels, int[][] imageGrids,
                                 Tensor videoPixels, int[][] videoGrids, int[] cacheKey) implements MultimodalPrompt {
-    /** A prompt keyed by its plain ids (no media-aware prefix reuse). */
+    /**
+     * Creates a prompt keyed by its plain ids (no media-aware prefix reuse).
+     *
+     * @param inputIds    expanded prompt token ids.
+     * @param imagePixels patches of all images back to back, {@code [N, patchDim]} float32 on the CPU, or {@code null}.
+     * @param imageGrids  one {@code (t, h, w)} patch grid per image, in prompt order.
+     * @param videoPixels patches of all videos back to back, or {@code null}.
+     * @param videoGrids  one {@code (t, h, w)} patch grid per video, in prompt order.
+     */
     public MiniMaxMultimodal(int[] inputIds, Tensor imagePixels, int[][] imageGrids, Tensor videoPixels, int[][] videoGrids) {
         this(inputIds, imagePixels, imageGrids, videoPixels, videoGrids, inputIds);
     }

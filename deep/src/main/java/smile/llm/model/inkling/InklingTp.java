@@ -559,7 +559,11 @@ public final class InklingTp implements LanguageModel, ModelExecutor, AutoClosea
         return new InklingTp(dir.getFileName().toString(), args, InklingTokenizer.of(checkpointDir), dir, devices, placement);
     }
 
-    /** Hyperparameters. */
+    /**
+     * Returns the model hyperparameters.
+     *
+     * @return the hyperparameters.
+     */
     public InklingModelArgs args() {
         return args;
     }

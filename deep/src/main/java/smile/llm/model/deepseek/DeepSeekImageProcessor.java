@@ -37,7 +37,11 @@ public final class DeepSeekImageProcessor {
      * @param nLlmW   LLM token columns after the aligner.
      */
     public record Patches(float[] patches, int nVitH, int nVitW, int nLlmH, int nLlmW) {
-        /** Positions the image takes in the prompt: start, rows of tokens with a row end, end. */
+        /**
+         * Returns the number of positions the image takes in the prompt: start, rows of tokens with a row end, and end.
+         *
+         * @return number of prompt token positions occupied by the image.
+         */
         public int tokens() {
             return numImageTokens(nLlmH, nLlmW);
         }

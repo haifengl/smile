@@ -270,12 +270,20 @@ public final class Qwen4Model implements AutoCloseable {
             this.bytes = bytes;
         }
 
-        /** @return the number of tokens the state covers. */
+        /**
+         * Returns the number of tokens the state covers.
+         *
+         * @return the number of tokens the state covers.
+         */
         public int position() {
             return position;
         }
 
-        /** @return the device memory of the copies. */
+        /**
+         * Returns the device memory used by the copied state tensors.
+         *
+         * @return the device memory of the copies, in bytes.
+         */
         public long bytes() {
             return bytes;
         }
@@ -480,7 +488,11 @@ public final class Qwen4Model implements AutoCloseable {
         mark = now;
     }
 
-    /** The times collected with {@code SMILE_QWEN4_PROF}, in milliseconds. */
+    /**
+     * Returns the timings collected with {@code SMILE_QWEN4_PROF}, in milliseconds.
+     *
+     * @return formatted profiling summary.
+     */
     public static String profile() {
         StringBuilder sb = new StringBuilder();
         TIMES.forEach((k, v) -> sb.append(String.format("%s %.0f ms  ", k, v / 1e6)));
@@ -887,7 +899,11 @@ public final class Qwen4Model implements AutoCloseable {
         return mtp != null && !s.mtpBroken && s.pending != null && s.position > 0 && (s.mtpReady || s.missCount > 0);
     }
 
-    /** Whether the checkpoint has a predictor that is enabled. */
+    /**
+     * Returns whether the checkpoint has a predictor that is enabled.
+     *
+     * @return {@code true} if the multi-token predictor is loaded and enabled.
+     */
     public boolean hasPredictor() {
         return mtp != null;
     }
@@ -1172,7 +1188,12 @@ public final class Qwen4Model implements AutoCloseable {
         return o("aten::clone", v.logits);
     }
 
-    /** The streams after the last layer of the last {@link #verify} of the request {@code [rows, hc * dim]}. */
+    /**
+     * Returns the streams after the last layer of the last {@link #verify} of the request {@code [rows, hc * dim]}.
+     *
+     * @param s the request session.
+     * @return the post-layer verify stream tensor {@code [rows, hc * dim]}.
+     */
     public Tensor verifyStream(Session s) {
         return s.verify.stream;
     }

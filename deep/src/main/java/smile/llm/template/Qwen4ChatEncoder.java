@@ -54,6 +54,10 @@ public class Qwen4ChatEncoder {
     /** The reasoning efforts the model understands. */
     public static final List<String> EFFORTS = List.of("xhigh", "high", "low", "off");
 
+    /** Constructor. */
+    public Qwen4ChatEncoder() {
+    }
+
     /**
      * One chunk of the rendered conversation.
      *
