@@ -29,11 +29,11 @@
 #
 # IMPORTANT: build context must be the repository root (not serve/), because Gradle builds all modules:
 #
-# docker build -f serve/src/main/docker/Dockerfile.micro -t quarkus/smile-serve-native-micro .
+# docker build -f serve/src/main/docker/Dockerfile.micro -t quarkus/smile-serve-micro .
 #
 # Then run the container using:
 #
-# docker run -i --rm -p 8888:8080 -u root -v "$(pwd)/model":/model quarkus/smile-serve-native-micro
+# docker run -i --rm -p 8888:8080 -u root -v "$(pwd)/model":/model quarkus/smile-serve-micro
 #
 # The runtime base is the Quarkus ubi10 micro image (no package manager); see the end of the builder stage for how
 # the BLAS/LAPACK libraries get in.
