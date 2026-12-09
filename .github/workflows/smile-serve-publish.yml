@@ -113,7 +113,7 @@ jobs:
           fetch-depth: 0
 
       # The GPU and native images build everything inside Docker (CUDA toolchain and LibTorch, GraalVM, Gradle caches),
-      # which together with the 16 GB GPU image does not fit in the ~14 GB a hosted runner has free. Delete the
+      # which together with the 8.8 GB GPU image does not fit in the ~14 GB a hosted runner has free. Delete the
       # preinstalled toolchains this job does not use (and the pre-pulled Docker images) first.
       - name: Free disk space
         if: ${{ !matrix.host_build }}

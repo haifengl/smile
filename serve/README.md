@@ -104,7 +104,7 @@ also publishes a PostgreSQL-backed variant with the `-postgres` suffix (`smile-s
 | Repository | Image | Chat | User accounts, conversations (database) | Size |
 |---|---|---|---|---|
 | `smile-serve` | JVM (OpenJDK 25), CPU | CPU: ONNX Runtime GenAI packages | yes | 0.6 GB |
-| `smile-serve-gpu` | JVM, NVIDIA CUDA (default H2; `:latest-postgres` for PostgreSQL) | GPU: LibTorch (DeepSeek, GLM, MiniMax, Inkling, Qwen, Llama) and ONNX Runtime GenAI | yes | 9 GB |
+| `smile-serve-gpu` | JVM, NVIDIA CUDA (default H2; `:latest-postgres` for PostgreSQL) | GPU: LibTorch (DeepSeek, GLM, MiniMax, Inkling, Qwen, Llama) and ONNX Runtime GenAI | yes | 8.8 GB |
 | `smile-serve-native` | GraalVM native executable, CPU | CPU: ONNX Runtime GenAI packages | yes | 0.4 GB |
 | `smile-serve-micro` | GraalVM native executable, CPU, inference only | none | none | 0.2 GB |
 
@@ -142,7 +142,7 @@ CPU, for example embeddings, when the CPU does not support the native executable
 **`smile-serve-gpu`: LLM serving on NVIDIA GPUs.** Runs the LibTorch/CUDA engine for Llama and Qwen checkpoints with CUDA
 graphs, FlashInfer attention and tensor parallelism, plus everything the JVM image does. It needs an NVIDIA GPU, a driver
 that supports CUDA 13.4 and the NVIDIA Container Toolkit (`docker run --gpus all`). GPU memory is set by the model: for
-example Qwen 27B in BF16 needs two 40 GB GPUs. The image is large (about 9 GB) and startup is dominated by loading the
+example Qwen 27B in BF16 needs two 40 GB GPUs. The image is large (about 8.8 GB) and startup is dominated by loading the
 model. Use `ghcr.io/haifengl/smile-serve-gpu:latest-postgres` when backing conversation history with an external PostgreSQL
 database (`QUARKUS_PROFILE=prod`). See [§1.2](#12-gpu-build--run).
 
