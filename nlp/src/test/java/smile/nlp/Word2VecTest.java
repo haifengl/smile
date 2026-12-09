@@ -17,13 +17,14 @@
 package smile.nlp;
 
 import java.io.IOException;
-import java.net.URISyntaxException;
+import java.io.InputStream;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.Optional;
 import java.util.OptionalDouble;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
 import static org.junit.jupiter.api.Assertions.*;
 
 /**
@@ -33,8 +34,12 @@ import static org.junit.jupiter.api.Assertions.*;
 public class Word2VecTest {
     private static Word2Vec model;
     @BeforeAll
-    static void loadModel() throws IOException, URISyntaxException {
-        Path path = Path.of(Word2VecTest.class.getResource("/smile/nlp/test_glove.txt").toURI());
+    static void loadModel(@TempDir Path tempDir) throws IOException {
+        Path path = tempDir.resolve("test_glove.txt");
+        try (InputStream in = Word2VecTest.class.getResourceAsStream("/smile/nlp/test_glove.txt")) {
+            assertNotNull(in, "Missing test resource /smile/nlp/test_glove.txt");
+            Files.copy(in, path);
+        }
         model = Word2Vec.glove(path);
     }
     @Test public void testVocabularySize() { assertEquals(10, model.size()); }

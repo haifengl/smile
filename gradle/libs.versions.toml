@@ -1,5 +1,5 @@
 [versions]
-arrow = "19.0.0"
+arrow = "20.0.0"
 fastxml = "2.22.3"
 ioa = "1.0.0"
 jackson = "3.3.0"

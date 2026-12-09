@@ -211,9 +211,9 @@ lazy val root = project.in(file("."))
   .settings(publish / skip := true)
   .settings(crossScalaVersions := Nil)
   .settings(
-    (JavaUnidoc / unidoc / unidocProjectFilter) := inAnyProject -- inProjects(json, scala, kotlin, studio)
+    (JavaUnidoc / unidoc / unidocProjectFilter) := inAnyProject -- inProjects(json, scalaModule, kotlinModule, studio)
   )
-  .aggregate(core, base, nlp, deep, plot, json, scala, spark, kotlin, studio)
+  .aggregate(core, base, nlp, deep, plot, json, scalaModule, spark, kotlinModule, studio)
 
 lazy val base = project.in(file("base"))
   .settings(javaSettings*)
@@ -237,7 +237,9 @@ lazy val plot = project.in(file("plot"))
 lazy val json = project.in(file("json"))
   .settings(scalaSettings*)
 
-lazy val scala = project.in(file("scala"))
+// Avoid naming this val `scala`: sbt 2.1.2+ wraps build.sbt expressions with
+// `@scala.annotation.nowarn(...)`, which a `val scala` shadows. Keep the project id `"scala"`.
+lazy val scalaModule = Project("scala", file("scala"))
   .settings(scalaSettings*)
   .dependsOn(base % "provided->provided;compile->compile;test->test;runtime->runtime")
   .dependsOn(core, nlp, plot, json)
@@ -249,7 +251,9 @@ lazy val spark = project.in(file("spark"))
   )
   .dependsOn(core)
 
-lazy val kotlin = project.in(file("kotlin"))
+// Avoid naming this val `kotlin` so it does not shadow the top-level `kotlin` package
+// brought in by sbt-kotlin-plugin; keep the project id `"kotlin"`.
+lazy val kotlinModule = Project("kotlin", file("kotlin"))
   .settings(javaSettings*)
   .dependsOn(base % "provided->provided;compile->compile;test->test;runtime->runtime")
   .dependsOn(core, nlp, plot)
@@ -263,4 +267,4 @@ lazy val studio = project.in(file("studio"))
       "LicenseRef-SMILE-Commercial" -> uri("https://www.aihalo.dev/licensing.html")
     )
   )
-  .dependsOn(deep, scala, kotlin)
+  .dependsOn(deep, scalaModule, kotlinModule)
