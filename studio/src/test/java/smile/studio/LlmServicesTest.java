@@ -154,7 +154,7 @@ class LlmServicesTest {
             services.reload(prefs, secrets);
 
             assertEquals("claude-sonnet-5", services.defaultModel().model().id());
-            assertEquals("anthropic", services.defaultModel().serviceKey());
+            assertEquals("Anthropic", services.defaultModel().serviceKey());
         } finally {
             prefs.removeNode();
         }
@@ -177,7 +177,7 @@ class LlmServicesTest {
             services.reload(prefs, secrets);
 
             assertEquals("claude-sonnet-5", services.defaultModel().model().id());
-            assertEquals("anthropic", services.defaultModel().serviceKey());
+            assertEquals("Anthropic", services.defaultModel().serviceKey());
         } finally {
             prefs.removeNode();
         }
@@ -574,6 +574,59 @@ class LlmServicesTest {
             restorePref(prefs, SettingsDialog.AI_SERVICE_KEY, savedAiService);
             restorePref(prefs, SettingsDialog.DEFAULT_MODEL_KEY, savedDefaultModel);
             restorePref(prefs, "openaiModel", savedOpenAiModel);
+        }
+    }
+
+    @Test
+    void givenLegacyCamelCaseUserLlmJson_whenLoadOrMigrateConfig_thenNormalizesDisplayNamesFromBundledTemplate() throws Exception {
+        // Given: an existing ~/.smile/llm.json with legacy camelCase service names and bundled conf/llm.json
+        Path userConfigDir = tempDir.resolve("user-smile-legacy");
+        Path smileHome = tempDir.resolve("smile-home-legacy");
+        Path bundledPath = smileHome.resolve("conf").resolve("llm.json");
+        LlmServices.defaultConfig().save(bundledPath);
+
+        Path userLlmPath = userConfigDir.resolve("llm.json");
+        LlmConfig legacyCamelCase = new LlmConfig(
+                "openai",
+                "gemini-4-argon",
+                List.of(
+                        new LlmConfig.ServiceEntry("openai", "openai", "", null, null, List.of("gpt-6-sol", "gpt-6-astra")),
+                        new LlmConfig.ServiceEntry("azureOpenAI", "azureOpenAI", "https://apimgenaidev.azure-api.net/shared-openai", null, null, List.of("gpt-4.1-shared")),
+                        new LlmConfig.ServiceEntry("anthropic", "anthropic", "", null, null, List.of("claude-sonnet-5")),
+                        new LlmConfig.ServiceEntry("googleGemini", "googleGemini", "", null, null, List.of("gemini-4-argon")),
+                        new LlmConfig.ServiceEntry("googleEnterprise", "googleEnterprise", "", "", "", List.of()),
+                        new LlmConfig.ServiceEntry("chatCompletions", "chatCompletions", "http://192.168.1.79:6657/v1", null, null, List.of("deepseek-v4.1-flash", "glm-5.3-flash"))
+                )
+        );
+        legacyCamelCase.save(userLlmPath);
+
+        String savedProp = System.getProperty("ioa.llm.config");
+        String savedConfigDir = System.getProperty(ioa.agent.ConfigPaths.CONFIG_DIR_PROPERTY);
+        String savedSmileHome = System.getProperty("smile.home");
+        try {
+            System.clearProperty("ioa.llm.config");
+            System.setProperty(ioa.agent.ConfigPaths.CONFIG_DIR_PROPERTY, userConfigDir.toString());
+            System.setProperty("smile.home", smileHome.toString());
+
+            // When
+            LlmConfig loaded = LlmServices.loadOrMigrateConfig(SmileStudio.preferences());
+
+            // Then: service names are normalized to human-readable display names and persisted to ~/.smile/llm.json
+            List<String> expectedNames = List.of(
+                    "OpenAI", "Azure OpenAI", "Anthropic", "Google Gemini", "Google Enterprise", "SMILE");
+            assertEquals(expectedNames, loaded.services().stream().map(LlmConfig.ServiceEntry::name).toList());
+            assertEquals("OpenAI", loaded.defaultService());
+            assertEquals("gemini-4-argon", loaded.defaultModel());
+            assertEquals("https://api.openai.com/v1", loaded.service("openai").baseUrl());
+            assertEquals("http://192.168.1.79:6657/v1", loaded.service("chatCompletions").baseUrl());
+            assertEquals(List.of("deepseek-v4.1-flash", "glm-5.3-flash"), loaded.service("chatCompletions").models());
+
+            LlmConfig persisted = LlmConfig.load(userLlmPath);
+            assertEquals(expectedNames, persisted.services().stream().map(LlmConfig.ServiceEntry::name).toList());
+        } finally {
+            restoreProp("ioa.llm.config", savedProp);
+            restoreProp(ioa.agent.ConfigPaths.CONFIG_DIR_PROPERTY, savedConfigDir);
+            restoreProp("smile.home", savedSmileHome);
         }
     }
 

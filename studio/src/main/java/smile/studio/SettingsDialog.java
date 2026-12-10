@@ -395,9 +395,10 @@ public class SettingsDialog extends JDialog implements ActionListener {
                     .findFirst();
             LlmConfig.ServiceEntry prior = existingByName.or(() -> existingByUrl).orElse(null);
 
-            if (prior != null && "chatCompletions".equals(prior.name()) && prior.models().isEmpty()
-                    && !"chatCompletions".equals(ep.serviceName())) {
-                updated = updated.withoutService("chatCompletions");
+            if (prior != null && ("chatCompletions".equals(prior.name()) || "Chat Completions Compatible".equals(prior.name()))
+                    && prior.models().isEmpty()
+                    && !prior.name().equals(ep.serviceName())) {
+                updated = updated.withoutService(prior.name());
                 prior = null;
             }
             if (models.isEmpty() && prior != null) {
@@ -407,7 +408,7 @@ public class SettingsDialog extends JDialog implements ActionListener {
                     .filter(s -> s.models().isEmpty());
             String targetName = prior != null ? prior.name() : ep.serviceName();
             if (prior == null && emptyDefaultPlaceholder.isPresent() && firstDetectedName == null) {
-                updated = updated.withoutService("chatCompletions");
+                updated = updated.withoutService(emptyDefaultPlaceholder.get().name());
             }
             List<String> mergedModels = new ArrayList<>();
             if (prior != null) {

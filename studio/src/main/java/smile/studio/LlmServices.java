@@ -262,6 +262,12 @@ public final class LlmServices {
                 merged.save(writePath);
                 return merged;
             }
+            if (hasLegacyCamelCaseServiceNames(fileConfig)) {
+                LlmConfig template = loadBundledTemplateOrDefault();
+                LlmConfig normalized = normalizeLegacyServiceNames(fileConfig, template);
+                normalized.save(writePath);
+                return normalized;
+            }
             return fileConfig;
         }
         if (fromPrefs.isPresent()) {
@@ -397,6 +403,82 @@ public final class LlmServices {
         return cfg.services().stream().anyMatch(s -> !s.models().isEmpty());
     }
 
+    private static boolean isRawCamelCaseProviderKey(String name, String provider) {
+        if (name == null || provider == null || !name.equals(provider)) {
+            return false;
+        }
+        return switch (name) {
+            case "openai", "azureOpenAI", "anthropic", "googleGemini", "googleEnterprise", "chatCompletions" -> true;
+            default -> false;
+        };
+    }
+
+    static boolean hasLegacyCamelCaseServiceNames(LlmConfig cfg) {
+        if (cfg == null || cfg.services().isEmpty()) {
+            return false;
+        }
+        return cfg.services().stream().allMatch(s -> isRawCamelCaseProviderKey(s.name(), s.provider()));
+    }
+
+    private static LlmConfig loadBundledTemplateOrDefault() {
+        String smileHome = System.getProperty("smile.home", "").trim();
+        if (!smileHome.isEmpty()) {
+            Path bundled = Path.of(smileHome, "conf", "llm.json");
+            if (Files.isRegularFile(bundled)) {
+                LlmConfig loaded = LlmConfig.load(bundled);
+                if (!loaded.services().isEmpty() && !hasLegacyCamelCaseServiceNames(loaded)) {
+                    return loaded;
+                }
+            }
+        }
+        return defaultConfig();
+    }
+
+    static LlmConfig normalizeLegacyServiceNames(LlmConfig legacyConfig, LlmConfig templateConfig) {
+        LlmConfig template = (templateConfig == null || templateConfig.services().isEmpty())
+                ? defaultConfig()
+                : templateConfig;
+        List<LlmConfig.ServiceEntry> normalized = new ArrayList<>(legacyConfig.services().size());
+        for (LlmConfig.ServiceEntry svc : legacyConfig.services()) {
+            String provider = svc.provider().isEmpty() ? svc.name() : svc.provider();
+            Optional<LlmConfig.ServiceEntry> tplOpt = template.services().stream()
+                    .filter(t -> t.provider().equalsIgnoreCase(provider))
+                    .findFirst();
+            String displayName = tplOpt.map(LlmConfig.ServiceEntry::name)
+                    .filter(n -> !n.isEmpty())
+                    .orElseGet(() -> {
+                        String d = displayNameForProvider(provider);
+                        return d.isEmpty() ? svc.name() : d;
+                    });
+            String baseUrl = !svc.baseUrl().isEmpty()
+                    ? svc.baseUrl()
+                    : tplOpt.map(LlmConfig.ServiceEntry::baseUrl).orElse("");
+            String project = "googleEnterprise".equals(provider)
+                    ? (!svc.project().isEmpty() ? svc.project() : tplOpt.map(LlmConfig.ServiceEntry::project).orElse(""))
+                    : null;
+            String location = "googleEnterprise".equals(provider)
+                    ? (!svc.location().isEmpty() ? svc.location() : tplOpt.map(LlmConfig.ServiceEntry::location).orElse(""))
+                    : null;
+            List<String> models = !svc.models().isEmpty()
+                    ? svc.models()
+                    : tplOpt.map(LlmConfig.ServiceEntry::models).orElse(List.of());
+            normalized.add(new LlmConfig.ServiceEntry(
+                    displayName,
+                    provider,
+                    "googleEnterprise".equals(provider) ? "" : baseUrl,
+                    project,
+                    location,
+                    models
+            ));
+        }
+        String defaultService = resolveMergedServiceName(normalized, legacyConfig.defaultService())
+                .or(() -> resolveMergedServiceName(normalized, template.defaultService()))
+                .orElseGet(() -> normalized.isEmpty() ? "OpenAI" : normalized.getFirst().name());
+        String defaultModel = resolveMergedDefaultModel(
+                normalized, legacyConfig.defaultModel(), template.defaultModel());
+        return new LlmConfig(defaultService, defaultModel, normalized);
+    }
+
     /**
      * Syncs an {@link LlmConfig} back into {@link Preferences} for backward compatibility.
      *
@@ -449,7 +531,7 @@ public final class LlmServices {
                 ? null
                 : LlmConfig.resolveWritablePath();
         LlmConfig cfg = (prefs != null && SmileStudio.preferences() != prefs)
-                ? LlmConfig.fromPreferences(prefs).orElseGet(LlmConfig::empty)
+                ? LlmConfig.fromPreferences(prefs).orElseGet(LlmServices::defaultConfig)
                 : loadOrMigrateConfig(prefs);
 
         if (writePath != null && !Files.exists(writePath) && hasAnyModels(cfg)) {
