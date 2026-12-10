@@ -1,6 +1,4 @@
 pluginManagement {
-    val quarkusPluginVersion = extra["quarkusPluginVersion"] as String
-    val quarkusPluginId = extra["quarkusPluginId"] as String
     val kotlinPluginVersion = extra["kotlinPluginVersion"] as String
     val dokkaPluginVersion = extra["dokkaPluginVersion"] as String
     repositories {
@@ -9,7 +7,6 @@ pluginManagement {
         mavenLocal()
     }
     plugins {
-        id(quarkusPluginId) version quarkusPluginVersion apply false
         // Resolved only when the :kotlin module is configured.
         id("org.jetbrains.kotlin.jvm") version kotlinPluginVersion apply false
         id("org.jetbrains.dokka") version dokkaPluginVersion apply false

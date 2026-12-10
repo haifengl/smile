@@ -7,6 +7,8 @@ jsonschema = "4.38.0"
 # Keep in sync with `kotlinVersion` in kotlin/build.sbt and the Kotlin
 # Gradle plugin version (`kotlinPluginVersion` in gradle.properties).
 kotlin = "2.4.21"
+quarkus = "4.0.2"
+quinoa = "4.0.1"
 spark = "4.3.0"
 
 [libraries]
@@ -36,6 +38,8 @@ kotlin-scripting-jvm-host = { module = "org.jetbrains.kotlin:kotlin-scripting-jv
 kotlin-scripting-common = { module = "org.jetbrains.kotlin:kotlin-scripting-common", version.ref = "kotlin" }
 kotlin-scripting-jvm = { module = "org.jetbrains.kotlin:kotlin-scripting-jvm", version.ref = "kotlin" }
 kotlin-compiler-embeddable = { module = "org.jetbrains.kotlin:kotlin-compiler-embeddable", version.ref = "kotlin" }
+quarkus-bom = { module = "io.quarkus.platform:quarkus-bom", version.ref = "quarkus" }
+quarkus-quinoa = { module = "io.quarkiverse.quinoa:quarkus-quinoa", version.ref = "quinoa" }
 
 [bundles]
 arrow = ["arrow-dataset", "arrow-memory-netty"]
@@ -44,3 +48,6 @@ jsonschema = ["jsonschema-generator", "jsonschema-jackson"]
 fastxml = ["fastxml-databind", "fastxml-datatype"]
 spark = ["spark-core", "spark-sql", "spark-mllib"]
 kotlin-scripting = ["kotlin-scripting-jvm-host", "kotlin-scripting-common", "kotlin-scripting-jvm", "kotlin-compiler-embeddable"]
+
+[plugins]
+quarkus = { id = "io.quarkus", version.ref = "quarkus" }

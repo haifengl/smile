@@ -11,13 +11,9 @@ buildscript {
 
 plugins {
     id("buildlogic.java-common-conventions")
-    id("io.quarkus")
+    alias(libs.plugins.quarkus)
     id("jacoco-report-aggregation")
 }
-
-val quarkusPlatformGroupId = extra["quarkusPlatformGroupId"] as String
-val quarkusPlatformArtifactId = extra["quarkusPlatformArtifactId"] as String
-val quarkusPlatformVersion = extra["quarkusPlatformVersion"] as String
 
 val profiles = providers.systemProperty("quarkus.profile")
     .orElse(providers.gradleProperty("quarkus.profile"))
@@ -32,7 +28,7 @@ val nativeBuild = providers.systemProperty("quarkus.native.enabled")
 dependencies {
     implementation(project(":core"))
     implementation(project(":deep"))
-    implementation(platform("${quarkusPlatformGroupId}:${quarkusPlatformArtifactId}:${quarkusPlatformVersion}"))
+    implementation(platform(libs.quarkus.bom))
     implementation("io.quarkus:quarkus-rest")
     implementation("io.quarkus:quarkus-rest-jackson")
     implementation("io.quarkus:quarkus-arc")
@@ -45,7 +41,7 @@ dependencies {
     if ("prod" in profiles) {
         implementation("io.quarkus:quarkus-jdbc-postgresql")
     }
-    implementation("io.quarkiverse.quinoa:quarkus-quinoa:4.0.1")
+    implementation(libs.quarkus.quinoa)
     // Optional plugins dropped into serve/plugins/ (default: include all; pass -Pserve.plugins=false to skip).
     if (providers.gradleProperty("serve.plugins").getOrElse("true") != "false") {
         implementation(fileTree("plugins") {
