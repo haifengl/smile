@@ -16,6 +16,7 @@
  */
 package smile.chat;
 
+import io.quarkus.arc.profile.UnlessBuildProfile;
 import jakarta.ws.rs.WebApplicationException;
 import jakarta.ws.rs.core.MediaType;
 import jakarta.ws.rs.core.Response;
@@ -31,6 +32,7 @@ import java.util.Map;
  *
  * @author Haifeng Li
  */
+@UnlessBuildProfile("micro")
 @Provider
 public class ApiErrorMapper implements ExceptionMapper<WebApplicationException> {
     /** Constructor. */

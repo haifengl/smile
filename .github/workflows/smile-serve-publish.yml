@@ -28,49 +28,64 @@ jobs:
             arch_suffix: "-amd64"
             dockerfile: ./serve/src/main/docker/Dockerfile
             context: ./serve
+            build_args: ""
             host_build: true
             runner: ubuntu-latest
           # The remaining images build everything inside Docker (repo root as context), with the `local`
-          # Quarkus profile by default. The GPU image stays single-arch (amd64 only, CUDA), so it pushes
-          # its final tags directly and is not merged.
-          - image_name: smile-serve
-            tag_suffix: "-gpu"
+          # Quarkus profile by default. The GPU images stay single-arch (amd64 only, CUDA), so they push
+          # their final tags directly and are not merged.
+          - image_name: smile-serve-gpu
+            tag_suffix: ""
             arch_suffix: ""
             dockerfile: ./serve/src/main/docker/Dockerfile.gpu
             context: .
+            build_args: ""
+            host_build: false
+            runner: ubuntu-latest
+          # GPU image built with the `prod` Quarkus profile (external PostgreSQL).
+          - image_name: smile-serve-gpu
+            tag_suffix: "-postgres"
+            arch_suffix: ""
+            dockerfile: ./serve/src/main/docker/Dockerfile.gpu
+            context: .
+            build_args: "QUARKUS_PROFILE=prod"
             host_build: false
             runner: ubuntu-latest
           # Native executable, CPU-only: SMILE, ONNX, CPU chat, auth and the embedded H2 database.
-          - image_name: smile-serve
-            tag_suffix: "-native"
+          - image_name: smile-serve-native
+            tag_suffix: ""
             arch_suffix: "-amd64"
             dockerfile: ./serve/src/main/docker/Dockerfile.native
             context: .
+            build_args: ""
             host_build: false
             runner: ubuntu-latest
           # Native executable, inference-only (no chat, auth or database).
-          - image_name: smile-serve
-            tag_suffix: "-micro"
+          - image_name: smile-serve-micro
+            tag_suffix: ""
             arch_suffix: "-amd64"
             dockerfile: ./serve/src/main/docker/Dockerfile.micro
             context: .
+            build_args: ""
             host_build: false
             runner: ubuntu-latest
           # arm64 variants. GraalVM cannot cross-compile, so the native images build natively on an arm64
           # runner (ubuntu-24.04-arm is free for public repositories). These push <tag>-arm64; the
           # merge-manifests job below composes the final multi-arch tags.
-          - image_name: smile-serve
-            tag_suffix: "-native"
+          - image_name: smile-serve-native
+            tag_suffix: ""
             arch_suffix: "-arm64"
             dockerfile: ./serve/src/main/docker/Dockerfile.native
             context: .
+            build_args: ""
             host_build: false
             runner: ubuntu-24.04-arm
-          - image_name: smile-serve
-            tag_suffix: "-micro"
+          - image_name: smile-serve-micro
+            tag_suffix: ""
             arch_suffix: "-arm64"
             dockerfile: ./serve/src/main/docker/Dockerfile.micro
             context: .
+            build_args: ""
             host_build: false
             runner: ubuntu-24.04-arm
           # arm64 JVM image. The quarkus-app it copies is architecture-independent bytecode, so the same
@@ -80,6 +95,7 @@ jobs:
             arch_suffix: "-arm64"
             dockerfile: ./serve/src/main/docker/Dockerfile
             context: ./serve
+            build_args: ""
             host_build: true
             runner: ubuntu-24.04-arm
 
@@ -97,7 +113,7 @@ jobs:
           fetch-depth: 0
 
       # The GPU and native images build everything inside Docker (CUDA toolchain and LibTorch, GraalVM, Gradle caches),
-      # which together with the 16 GB GPU image does not fit in the ~14 GB a hosted runner has free. Delete the
+      # which together with the 8.8 GB GPU image does not fit in the ~14 GB a hosted runner has free. Delete the
       # preinstalled toolchains this job does not use (and the pre-pulled Docker images) first.
       - name: Free disk space
         if: ${{ !matrix.host_build }}
@@ -167,9 +183,9 @@ jobs:
         uses: docker/metadata-action@v6
         with:
           images: ${{ env.REGISTRY }}/${{ env.NAMESPACE }}/${{ matrix.image_name }}
-          # Multi-arch images push <tag>-<arch> (e.g. 7.0.0-micro-amd64) and the merge-manifests job below
-          # composes the final 7.0.0-micro / latest-micro tags. Single-arch images (the amd64-only GPU
-          # build) push the tag directly and are not merged.
+          # Multi-arch images push <tag>-<arch> (e.g. smile-serve-micro:7.4.0-amd64) and the merge-manifests job below
+          # composes the final 7.4.0 / latest tags. Single-arch images (the amd64-only GPU builds) push their tags
+          # directly and are not merged.
           tags: |
             type=semver,pattern={{version}},value=${{ steps.version.outputs.tag }},suffix=${{ matrix.tag_suffix }}${{ matrix.arch_suffix }}
             type=semver,pattern={{major}}.{{minor}},value=${{ steps.version.outputs.tag }},suffix=${{ matrix.tag_suffix }}${{ matrix.arch_suffix }}
@@ -183,6 +199,7 @@ jobs:
         with:
           context: ${{ matrix.context }}
           file: ${{ matrix.dockerfile }}
+          build-args: ${{ matrix.build_args }}
           push: true
           tags: ${{ steps.meta.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}
@@ -206,11 +223,11 @@ jobs:
         include:
           - image_name: smile-serve
             tag_suffix: ""
-          - image_name: smile-serve
-            tag_suffix: "-native"
-          - image_name: smile-serve
-            tag_suffix: "-micro"
-          # no -gpu entry: the GPU image is amd64-only and needs a single-arch manifest.
+          - image_name: smile-serve-native
+            tag_suffix: ""
+          - image_name: smile-serve-micro
+            tag_suffix: ""
+          # no smile-serve-gpu entry: the GPU images are amd64-only and push single-arch manifests directly.
 
     permissions:
       contents: read

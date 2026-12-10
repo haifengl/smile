@@ -19,7 +19,7 @@
 #
 # Examples:
 #   serve/src/test/docker/smoke-test.sh quarkus/smile-serve-native
-#   serve/src/test/docker/smoke-test.sh quarkus/smile-serve-native-micro --flavor micro
+#   serve/src/test/docker/smoke-test.sh quarkus/smile-serve-micro --flavor micro
 #   serve/src/test/docker/smoke-test.sh quarkus/smile-serve-native --chat-model microsoft/Phi-4-mini-instruct-onnx \
 #       --hf-home /path/to/huggingface
 #   serve/src/test/docker/smoke-test.sh quarkus/smile-serve-gpu --gpus device=1 --env SMILE_CHAT_DEVICES=0 \

@@ -96,25 +96,26 @@ discovered automatically at startup.
 
 #### Image flavors
 
-The release workflow publishes four variants of the image to the GitHub Container Registry,
-`ghcr.io/haifengl/smile-serve`. Pick one with the tag suffix: `latest` or `7.0.0` for the JVM image,
-and e.g. `latest-micro` or `7.0.0-native` for the others.
+The release workflow publishes four container repositories to the GitHub Container Registry under
+`ghcr.io/haifengl/`, each tagged with `latest` and semantic versions (e.g. `7.4.0`). The GPU repository
+also publishes a PostgreSQL-backed variant with the `-postgres` suffix (`smile-serve-gpu:latest-postgres`,
+`smile-serve-gpu:7.4.0-postgres`).
 
-| Tag | Image | Chat | User accounts, conversations (database) | Size |
+| Repository | Image | Chat | User accounts, conversations (database) | Size |
 |---|---|---|---|---|
-| `latest` | JVM (OpenJDK 25), CPU | CPU: ONNX Runtime GenAI packages | yes | 0.6 GB |
-| `latest-gpu` | JVM, NVIDIA CUDA | GPU: LibTorch (DeepSeek, GLM, MiniMax, Inkling, Qwen, Llama) and ONNX Runtime GenAI | yes | 9 GB |
-| `latest-native` | GraalVM native executable, CPU | CPU: ONNX Runtime GenAI packages | yes | 0.4 GB |
-| `latest-micro` | GraalVM native executable, CPU, inference only | none | none | 0.2 GB |
+| `smile-serve` | JVM (OpenJDK 25), CPU | CPU: ONNX Runtime GenAI packages | yes | 0.6 GB |
+| `smile-serve-gpu` | JVM, NVIDIA CUDA (default H2; `:latest-postgres` for PostgreSQL) | GPU: LibTorch (DeepSeek, GLM, MiniMax, Inkling, Qwen, Llama) and ONNX Runtime GenAI | yes | 8.8 GB |
+| `smile-serve-native` | GraalVM native executable, CPU | CPU: ONNX Runtime GenAI packages | yes | 0.4 GB |
+| `smile-serve-micro` | GraalVM native executable, CPU, inference only | none | none | 0.2 GB |
 
-All four serve SMILE (`.sml`) and ONNX models, the web UI, and health probes (`/q/health`); builds that include the optional `metrics-prometheus` plugin in `serve/plugins/` also expose Prometheus metrics (`/q/metrics`). The published images use the `local` profile: users and conversation history are kept in an embedded
-H2 database file, `/model/smile_serve`, so mount `/model` read-write if you want them to survive restarts.
+All four serve SMILE (`.sml`) and ONNX models, the web UI, and health probes (`/q/health`); builds that include the optional `metrics-prometheus` plugin in `serve/plugins/` also expose Prometheus metrics (`/q/metrics`). The default published images use the `local` profile: users and conversation history are kept in an embedded
+H2 database file, `/model/smile_serve`, so mount `/model` read-write if you want them to survive restarts (or pull `ghcr.io/haifengl/smile-serve-gpu:latest-postgres` for external PostgreSQL).
 User accounts exist only to scope conversation history and personal settings (optional Google login; automatic
 login on localhost; see [§7.6](#76-conversation-history-api)). The SMILE and ONNX inference endpoints are not
 authenticated in any flavor, so put the service behind an API gateway or reverse proxy if others can reach it. Memory and startup below were measured on x86-64 with three tiny
 models (a random forest, LDA and a small ONNX model), after startup had settled; your numbers depend on your models.
 
-| | `latest-micro` | `latest-native` | `latest` (JVM) | `latest-gpu` |
+| | `smile-serve-micro` | `smile-serve-native` | `smile-serve` (JVM) | `smile-serve-gpu` |
 |---|---|---|---|---|
 | Startup (no chat model) | 0.4 s | 0.5 s | 3.4 s | 3.3 s |
 | Idle memory | ~80 MiB | ~115 MiB | ~600 MiB | |
@@ -123,29 +124,30 @@ models (a random forest, LDA and a small ONNX model), after startup had settled;
 | Platforms | `linux/amd64`, `linux/arm64` | `linux/amd64`, `linux/arm64` | `linux/amd64`, `linux/arm64` | NVIDIA GPU, driver for CUDA 13.4, NVIDIA Container Toolkit (`linux/amd64` only) |
 | Native CPU baseline | x86-64-v3 (AVX2) on amd64; armv8-a on arm64 | same | any x86-64 or arm64 CPU | — |
 
-**`latest-micro`: inference only.** The smallest and fastest to start. It serves SMILE and ONNX models and the
+**`smile-serve-micro`: inference only.** The smallest and fastest to start. It serves SMILE and ONNX models and the
 inference pages of the web UI; there is no chat, no user accounts or conversation history, and no database, so the
 chat and user endpoints return 404 (and loading a chat model returns 503). Best for resource-constrained or latency-sensitive deployments: edge devices,
 sidecars, serverless or scale-to-zero platforms, and fleets of many small replicas.
 
-**`latest-native`: the full feature set on CPU, as a native executable.** Adds user accounts, conversation storage
+**`smile-serve-native`: the full feature set on CPU, as a native executable.** Adds user accounts, conversation storage
 (H2) and CPU chat, with about 5x less memory than the JVM image and sub-second startup (before a chat model loads). Chat on CPU serves pre-converted ONNX Runtime GenAI packages only, for example
 `-e SMILE_CHAT_MODEL=microsoft/Phi-4-mini-instruct-onnx`; Llama and Qwen checkpoints need the GPU image. Best for a small single-node deployment with the web UI,
 and for CPU-only machines.
 
-**`latest`: the JVM image.** The same features as `latest-native` on a conventional JVM: JIT-compiled, runs on any
+**`smile-serve`: the JVM image.** The same features as `smile-serve-native` on a conventional JVM: JIT-compiled, runs on any
 x86-64 or arm64 CPU, usable with the usual JVM tooling. It uses far more memory (it sizes its heap to 80% of the container limit,
 so set a memory limit) and takes a few seconds to start. It is the image to pick for small ONNX Runtime GenAI models on
 CPU, for example embeddings, when the CPU does not support the native executables or you prefer a JVM deployment.
 
-**`latest-gpu`: LLM serving on NVIDIA GPUs.** Runs the LibTorch/CUDA engine for Llama and Qwen checkpoints with CUDA
+**`smile-serve-gpu`: LLM serving on NVIDIA GPUs.** Runs the LibTorch/CUDA engine for Llama and Qwen checkpoints with CUDA
 graphs, FlashInfer attention and tensor parallelism, plus everything the JVM image does. It needs an NVIDIA GPU, a driver
 that supports CUDA 13.4 and the NVIDIA Container Toolkit (`docker run --gpus all`). GPU memory is set by the model: for
-example Qwen 27B in BF16 needs two 40 GB GPUs. The image is large (about 9 GB) and startup is dominated by loading the
-model. See [§1.2](#12-gpu-build--run).
+example Qwen 27B in BF16 needs two 40 GB GPUs. The image is large (about 8.8 GB) and startup is dominated by loading the
+model. Use `ghcr.io/haifengl/smile-serve-gpu:latest-postgres` when backing conversation history with an external PostgreSQL
+database (`QUARKUS_PROFILE=prod`). See [§1.2](#12-gpu-build--run).
 
-Notes for the CPU images: `latest`, `latest-native` and `latest-micro` are published for both
-`linux/amd64` and `linux/arm64`; the GPU image is `linux/amd64` only. On amd64 the native executables
+Notes for the CPU images: `smile-serve`, `smile-serve-native` and `smile-serve-micro` are published for both
+`linux/amd64` and `linux/arm64`; `smile-serve-gpu` is `linux/amd64` only. On amd64 the native executables
 are compiled for x86-64-v3 (AVX2), so they do not run on CPUs without AVX2 (before Intel Haswell,
 2013); use the JVM image there. On arm64 they target the armv8-a baseline and run on any 64-bit ARM
 Linux CPU with glibc. To build one architecture directly, pass `--platform` (and, for the native
@@ -2476,7 +2478,7 @@ BLAS/LAPACK), ONNX inference, the database-backed endpoints, and, optionally, CP
 
 ```shell
 serve/src/test/docker/smoke-test.sh quarkus/smile-serve-native
-serve/src/test/docker/smoke-test.sh quarkus/smile-serve-native-micro --flavor micro
+serve/src/test/docker/smoke-test.sh quarkus/smile-serve-micro --flavor micro
 serve/src/test/docker/smoke-test.sh quarkus/smile-serve-jvm \
     --chat-model microsoft/Phi-4-mini-instruct-onnx --hf-home /path/to/huggingface
 ```

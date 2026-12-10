@@ -42,8 +42,6 @@ public class GoogleOAuthService {
     public static final String UNIFIED_SCOPES =
             "openid email profile https://www.googleapis.com/auth/gmail.readonly https://www.googleapis.com/auth/gmail.send https://www.googleapis.com/auth/gmail.compose https://www.googleapis.com/auth/calendar.events";
 
-    private static final SecureRandom RANDOM = new SecureRandom();
-
     @Inject
     AuthConfig config;
 
@@ -53,6 +51,7 @@ public class GoogleOAuthService {
     @Inject
     ChatAgentBridge agentBridge;
 
+    private final SecureRandom random = new SecureRandom();
     private HttpClient http = HttpClient.newHttpClient();
     private String authUrl = DEFAULT_AUTH_URL;
     private String tokenUrl = DEFAULT_TOKEN_URL;
@@ -264,7 +263,7 @@ public class GoogleOAuthService {
     /** Creates a 32-byte Base64URL PKCE code verifier. */
     public String newCodeVerifier() {
         byte[] bytes = new byte[32];
-        RANDOM.nextBytes(bytes);
+        random.nextBytes(bytes);
         return Base64.getUrlEncoder().withoutPadding().encodeToString(bytes);
     }
 
