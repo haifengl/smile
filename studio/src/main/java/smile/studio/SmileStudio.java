@@ -221,7 +221,7 @@ public class SmileStudio extends JFrame implements SearchListener {
                 var handler = new McpServerNotificationHandler(statusBar);
                 List<Path> configs = new ArrayList<>();
                 configs.add(Path.of(System.getProperty("smile.home"), "conf", "mcp.json"));
-                configs.add(Path.of(System.getProperty("user.home"), ".smile", "mcp.json"));
+                configs.add(ioa.agent.ConfigPaths.userConfigDir().resolve("mcp.json"));
                 configs.add(Path.of(System.getProperty("user.dir"), ".smile", "mcp.json"));
                 // Plugin MCP servers: each fragment already carries `disabled: true`
                 // on every server the user has not opted into, so ioa skips them.

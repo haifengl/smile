@@ -239,25 +239,27 @@ public final class LlmServices {
     }
 
     /**
-     * Loads the shared {@link LlmConfig} from {@code ${smile.home}/conf/llm.json}
-     * (or migrates from {@link Preferences} if the file does not exist or has no
-     * configured models yet, preserving service names from {@code llm.json}).
+     * Loads the shared {@link LlmConfig} from {@link LlmConfig#resolvePath()}
+     * ({@code ~/.smile/llm.json} with fallback to {@code ${smile.home}/conf/llm.json}),
+     * or migrates from {@link Preferences} if the file does not exist or has no
+     * configured models yet, persisting merged changes to {@link LlmConfig#resolveWritablePath()}.
      *
      * @param prefs application preferences (may be null).
      * @return the effective {@link LlmConfig}.
      */
     public static LlmConfig loadOrMigrateConfig(Preferences prefs) {
-        Path configPath = LlmConfig.resolvePath();
+        Path readPath = LlmConfig.resolvePath();
+        Path writePath = LlmConfig.resolveWritablePath();
         Optional<LlmConfig> fromPrefs = LlmConfig.fromPreferences(prefs);
         boolean isCustomPrefs = prefs != null && SmileStudio.preferences() != prefs;
-        if (Files.isRegularFile(configPath)) {
-            LlmConfig fileConfig = LlmConfig.load(configPath);
+        if (Files.isRegularFile(readPath)) {
+            LlmConfig fileConfig = LlmConfig.load(readPath);
             if (isCustomPrefs) {
                 return fromPrefs.orElse(fileConfig);
             }
             if (fromPrefs.isPresent() && !hasAnyModels(fileConfig) && hasAnyModels(fromPrefs.get())) {
                 LlmConfig merged = mergePreferencesIntoConfig(fileConfig, fromPrefs.get(), prefs);
-                merged.save(configPath);
+                merged.save(writePath);
                 return merged;
             }
             return fileConfig;
@@ -266,7 +268,7 @@ public final class LlmServices {
             LlmConfig migrated = isCustomPrefs
                     ? fromPrefs.get()
                     : mergePreferencesIntoConfig(defaultConfig(), fromPrefs.get(), prefs);
-            migrated.save(configPath);
+            migrated.save(writePath);
             return migrated;
         }
         return defaultConfig();
@@ -443,20 +445,20 @@ public final class LlmServices {
         this.prefs = prefs;
         migratePreferencesSecrets(prefs, secrets);
 
-        Path configPath = (prefs != null && SmileStudio.preferences() != prefs)
+        Path writePath = (prefs != null && SmileStudio.preferences() != prefs)
                 ? null
-                : LlmConfig.resolvePath();
+                : LlmConfig.resolveWritablePath();
         LlmConfig cfg = (prefs != null && SmileStudio.preferences() != prefs)
                 ? LlmConfig.fromPreferences(prefs).orElseGet(LlmConfig::empty)
                 : loadOrMigrateConfig(prefs);
 
-        if (configPath != null && !Files.exists(configPath) && hasAnyModels(cfg)) {
-            cfg.save(configPath);
+        if (writePath != null && !Files.exists(writePath) && hasAnyModels(cfg)) {
+            cfg.save(writePath);
         }
 
         delegate.reload(
                 cfg,
-                configPath,
+                writePath,
                 serviceKey -> {
                     String provider = cfg.findService(serviceKey)
                             .map(LlmConfig.ServiceEntry::provider)

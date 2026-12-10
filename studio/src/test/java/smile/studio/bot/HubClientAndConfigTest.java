@@ -93,9 +93,11 @@ public class HubClientAndConfigTest {
     public void testHubClientOfflineFallbackReadsAndUpdatesBotsJson(@TempDir Path tempHome) throws Exception {
         String prevHome = System.getProperty("smile.home");
         String prevBots = System.getProperty("ioa.bots.config");
+        String prevProjects = System.getProperty("ioa.projects.config");
         try {
             System.setProperty("smile.home", tempHome.toString());
             System.setProperty("ioa.bots.config", tempHome.resolve("conf").resolve("bots.json").toString());
+            System.setProperty("ioa.projects.config", tempHome.resolve("conf").resolve("projects.json").toString());
             // Use an unused port so HubClient operates in offline fallback mode
             HubClient client = new HubClient("127.0.0.1", 59999, "dev-admin-token");
             assertFalse(client.isReady());
@@ -117,6 +119,11 @@ public class HubClientAndConfigTest {
             assertEquals(1, recorded.projects().size());
             assertEquals("my-project", recorded.projects().getFirst().name());
         } finally {
+            if (prevProjects == null) {
+                System.clearProperty("ioa.projects.config");
+            } else {
+                System.setProperty("ioa.projects.config", prevProjects);
+            }
             if (prevBots == null) {
                 System.clearProperty("ioa.bots.config");
             } else {

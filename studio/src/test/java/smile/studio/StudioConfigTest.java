@@ -307,4 +307,84 @@ public class StudioConfigTest {
         assertTrue(reloaded.autoStart());
         assertEquals("microsoft/Phi-4-mini-instruct-onnx", reloaded.llm());
     }
+
+    @Test
+    public void testResolveAndCopyOnWriteSavePreferUserConfigDir(@TempDir Path dir) throws IOException {
+        // Given: bundled ${smile.home}/conf/studio.json with plugins, instances, and portalAutoOpenTime,
+        // and an empty user config directory (~/.smile)
+        String prevConfigDir = System.getProperty(ioa.agent.ConfigPaths.CONFIG_DIR_PROPERTY);
+        String prevSmileHome = System.getProperty("smile.home");
+        String prevExplicit = System.getProperty("smile.studio.config");
+        try {
+            Path userConfigDir = dir.resolve("user-smile");
+            Path smileHome = dir.resolve("smile-home");
+            Path confDir = smileHome.resolve("conf");
+            Files.createDirectories(confDir);
+
+            System.setProperty(ioa.agent.ConfigPaths.CONFIG_DIR_PROPERTY, userConfigDir.toString());
+            System.setProperty("smile.home", smileHome.toString());
+            System.clearProperty("smile.studio.config");
+
+            Path bundled = confDir.resolve("studio.json").toAbsolutePath().normalize();
+            Path userFile = userConfigDir.resolve("studio.json").toAbsolutePath().normalize();
+            Files.writeString(bundled, """
+                    {
+                      "inferenceServer": {
+                        "autoStart": false,
+                        "host": "localhost",
+                        "port": 8888,
+                        "modelPath": "./model"
+                      },
+                      "agentHub": {
+                        "autoStart": true,
+                        "host": "localhost",
+                        "port": 8890,
+                        "keepAliveOnExit": false,
+                        "portalAutoOpenTime": "09:15"
+                      },
+                      "instances": {
+                        "lab": "http://lab.internal:8890"
+                      },
+                      "plugins": {
+                        "marketplaces": [ "acme/custom-plugins" ]
+                      }
+                    }
+                    """);
+
+            // When: resolving before any user edit
+            assertEquals(bundled, StudioConfig.resolve());
+            assertEquals(userFile, StudioConfig.resolveWritablePath());
+
+            // When: saving updated settings (copy-on-write)
+            SecretStore secrets = newTestSecretStore(dir);
+            var updatedServe = new StudioConfig.InferenceServer(true, "127.0.0.1", 8899, "./models");
+            var updatedHub = new StudioConfig.AgentHub(true, "localhost", 8891, "dev-admin-token", true);
+            StudioConfig.save(updatedServe, updatedHub, secrets);
+
+            // Then: ~/.smile/studio.json is written, takes precedence over bundled conf/studio.json,
+            // preserves plugins/instances/portalAutoOpenTime, and leaves bundled conf/studio.json untouched
+            assertTrue(Files.isRegularFile(userFile));
+            assertEquals(userFile, StudioConfig.resolve());
+            assertEquals(8899, StudioConfig.inferenceServer().port());
+            assertEquals(8891, StudioConfig.agentHub(secrets).port());
+            assertTrue(StudioConfig.plugins().allows("acme/custom-plugins"));
+            assertTrue(StudioConfig.instances(secrets).containsKey("lab"));
+            assertEquals(Optional.of(java.time.LocalTime.of(9, 15)), StudioConfig.portalAutoOpenTime());
+
+            // Bundled default remains untouched
+            assertEquals(8888, StudioConfig.parse(bundled).port());
+        } finally {
+            restoreProperty(ioa.agent.ConfigPaths.CONFIG_DIR_PROPERTY, prevConfigDir);
+            restoreProperty("smile.home", prevSmileHome);
+            restoreProperty("smile.studio.config", prevExplicit);
+        }
+    }
+
+    private static void restoreProperty(String key, String value) {
+        if (value == null) {
+            System.clearProperty(key);
+        } else {
+            System.setProperty(key, value);
+        }
+    }
 }

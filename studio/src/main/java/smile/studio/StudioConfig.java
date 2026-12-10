@@ -31,6 +31,7 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.Optional;
 import ioa.agent.AgentNames;
+import ioa.agent.ConfigPaths;
 import ioa.agent.email.SharedSecrets;
 import photos.sluice.secrets.SecretHolding;
 import photos.sluice.secrets.SecretId;
@@ -46,11 +47,16 @@ import tools.jackson.databind.node.ObjectNode;
 /**
  * Studio's system-wide configuration, read from {@code studio.json}.
  *
- * <p>The file is looked up in two locations, in order:
+ * <p>The file is looked up in order:
  * <ol>
- *   <li>{@code $SMILE_HOME/conf/studio.json}</li>
- *   <li>{@code ~/.smile/studio.json}</li>
+ *   <li>{@code -Dsmile.studio.config=<path>} (explicit override)</li>
+ *   <li>{@code ~/.smile/studio.json} (user-level override that survives rebuilds/redeployments)</li>
+ *   <li>{@code $SMILE_HOME/conf/studio.json} (bundled installation default)</li>
  * </ol>
+ *
+ * <p>Saves always target {@code ~/.smile/studio.json} (or {@code -Dsmile.studio.config}
+ * when explicitly set), seeding from {@code $SMILE_HOME/conf/studio.json} on first write
+ * so installation defaults stay immutable and user changes survive upgrades.
  *
  * <p>Unlike {@code mcp.json}, the project-local {@code ./.smile/studio.json} is
  * deliberately <em>not</em> consulted: a server binding is machine-wide, not
@@ -167,7 +173,7 @@ public final class StudioConfig {
     public static SecretId instanceAdminTokenSecret(String label) {
         String clean = label == null ? "" : label.trim().toLowerCase(Locale.ROOT);
         String envKey = "SMILE_HUB_ADMIN_TOKEN_" + clean.toUpperCase(Locale.ROOT).replace('-', '_');
-        return new SecretId("agent-hub." + clean, envKey);
+        return new SecretId("agent-hub-" + clean, envKey);
     }
 
     /**
@@ -245,52 +251,28 @@ public final class StudioConfig {
     }
 
     /**
-     * Resolves the {@code studio.json} path across the system-wide locations.
+     * Resolves the {@code studio.json} path across the system-wide locations
+     * ({@code -Dsmile.studio.config}, {@code ~/.smile/studio.json}, then
+     * {@code $SMILE_HOME/conf/studio.json}).
      *
      * @return the first existing path, or {@code null} when none exists.
      */
     static Path resolve() {
-        String home = System.getProperty("smile.home");
-        if (home != null && !home.isBlank()) {
-            Path path = Path.of(home, "conf", "studio.json");
-            if (Files.isRegularFile(path)) {
-                return path;
-            }
-        }
-        String userHome = System.getProperty("user.home");
-        if (userHome != null && !userHome.isBlank()) {
-            Path path = Path.of(userHome, ".smile", "studio.json");
-            if (Files.isRegularFile(path)) {
-                return path;
-            }
-        }
-        return null;
+        Path path = ConfigPaths.resolveReadPath("smile.studio.config", "studio.json");
+        return Files.isRegularFile(path) ? path : null;
     }
 
     /**
      * Resolves the target {@code studio.json} file path for saving configuration changes:
      * <ol>
-     *   <li>Existing file returned by {@link #resolve()}, if present.</li>
-     *   <li>{@code $SMILE_HOME/conf/studio.json} when {@code smile.home} is set and {@code conf} exists.</li>
-     *   <li>{@code ~/.smile/studio.json} fallback.</li>
+     *   <li>{@code -Dsmile.studio.config=<path>} (explicit override)</li>
+     *   <li>{@code ~/.smile/studio.json} (persists across rebuilds/redeployments/reinstallations)</li>
      * </ol>
      *
      * @return the target path for writing {@code studio.json}.
      */
     public static Path resolveWritablePath() {
-        Path existing = resolve();
-        if (existing != null) {
-            return existing.toAbsolutePath().normalize();
-        }
-        String home = System.getProperty("smile.home");
-        if (home != null && !home.isBlank()) {
-            Path homeConf = Path.of(home.trim(), "conf", "studio.json").toAbsolutePath().normalize();
-            if (Files.exists(homeConf) || Files.isDirectory(homeConf.getParent())) {
-                return homeConf;
-            }
-        }
-        String userHome = System.getProperty("user.home", ".");
-        return Path.of(userHome, ".smile", "studio.json").toAbsolutePath().normalize();
+        return ConfigPaths.resolveWritablePath("smile.studio.config", "studio.json");
     }
 
     /**
@@ -709,14 +691,18 @@ public final class StudioConfig {
      * Saves the {@link InferenceServer} and {@link AgentHub} settings to
      * {@link #resolveWritablePath()} and stores {@code agentHub.adminToken()} in
      * {@link SecretStore} (never writing {@code adminToken} in plaintext to {@code studio.json}).
-     * Preserves any other top-level sections in {@code studio.json} such as {@code plugins}.
+     * When {@link #resolveWritablePath()} does not exist yet, seeds from {@link #resolve()}
+     * (copy-on-write) so other top-level sections such as {@code plugins} and {@code instances}
+     * are preserved.
      *
      * @param inferenceServer the Inference Server configuration to persist.
      * @param agentHub        the Agent Hub configuration to persist.
      * @param secrets         optional secret store for {@code adminToken}.
      */
     public static void save(InferenceServer inferenceServer, AgentHub agentHub, SecretStore secrets) {
-        save(resolveWritablePath(), inferenceServer, agentHub, secrets);
+        Path target = resolveWritablePath();
+        Path seed = Files.isRegularFile(target) ? target : resolve();
+        save(seed, target, inferenceServer, agentHub, secrets);
     }
 
     /**
@@ -736,20 +722,30 @@ public final class StudioConfig {
             AgentHub agentHub,
             SecretStore secrets
     ) {
-        if (path == null) {
+        save(path, path, inferenceServer, agentHub, secrets);
+    }
+
+    private static void save(
+            Path seedPath,
+            Path targetPath,
+            InferenceServer inferenceServer,
+            AgentHub agentHub,
+            SecretStore secrets
+    ) {
+        if (targetPath == null) {
             return;
         }
         try {
             ObjectNode root = null;
-            if (Files.isRegularFile(path)) {
+            if (seedPath != null && Files.isRegularFile(seedPath)) {
                 try {
-                    JsonNode existing = mapper.readTree(path.toFile());
+                    JsonNode existing = mapper.readTree(seedPath.toFile());
                     if (existing instanceof ObjectNode obj) {
                         root = obj;
                     }
                 } catch (Exception ex) {
                     logger.warn("Could not parse existing {} before saving, creating fresh object: {}",
-                            path, ex.getMessage());
+                            seedPath, ex.getMessage());
                 }
             }
             if (root == null) {
@@ -770,12 +766,16 @@ public final class StudioConfig {
             }
 
             if (agentHub != null) {
+                JsonNode existingHub = root.get("agentHub");
                 ObjectNode hubNode = mapper.createObjectNode();
                 hubNode.put("autoStart", agentHub.autoStart());
                 hubNode.put("host", agentHub.host() == null || agentHub.host().isBlank()
                         ? DEFAULT_HOST : agentHub.host().trim());
                 hubNode.put("port", agentHub.port() > 0 ? agentHub.port() : DEFAULT_HUB_PORT);
                 hubNode.put("keepAliveOnExit", agentHub.keepAliveOnExit());
+                if (existingHub != null && existingHub.has("portalAutoOpenTime")) {
+                    hubNode.set("portalAutoOpenTime", existingHub.get("portalAutoOpenTime"));
+                }
                 root.set("agentHub", hubNode);
                 if (secrets != null) {
                     saveAdminTokenSecret(secrets, agentHub.adminToken());
@@ -790,14 +790,14 @@ public final class StudioConfig {
                 root.set("plugins", pluginsNode);
             }
 
-            Path parent = path.getParent();
+            Path parent = targetPath.getParent();
             if (parent != null) {
                 Files.createDirectories(parent);
             }
             String json = mapper.writeValueAsString(root);
-            Files.writeString(path, json + "\n", StandardCharsets.UTF_8);
+            Files.writeString(targetPath, json + "\n", StandardCharsets.UTF_8);
         } catch (IOException ex) {
-            logger.error("Failed to save {}: {}", path, ex.getMessage());
+            logger.error("Failed to save {}: {}", targetPath, ex.getMessage());
         }
     }
 }

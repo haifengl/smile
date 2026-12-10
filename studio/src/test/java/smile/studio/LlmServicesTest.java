@@ -534,6 +534,57 @@ class LlmServicesTest {
         }
     }
 
+    @Test
+    void givenBundledLlmJsonAndUserConfigDir_whenLoadOrMigrateConfig_thenWritesMergedConfigToUserDirWithoutMutatingBundled() throws Exception {
+        // Given: bundled ${smile.home}/conf/llm.json with no models, empty user config dir, and prefs with models
+        Path userConfigDir = tempDir.resolve("user-smile");
+        Path smileHome = tempDir.resolve("smile-home");
+        Path bundledPath = smileHome.resolve("conf").resolve("llm.json");
+        LlmServices.defaultConfig().save(bundledPath);
+
+        String savedProp = System.getProperty("ioa.llm.config");
+        String savedConfigDir = System.getProperty(ioa.agent.ConfigPaths.CONFIG_DIR_PROPERTY);
+        String savedSmileHome = System.getProperty("smile.home");
+        Preferences prefs = SmileStudio.preferences();
+        String savedAiService = prefs.get(SettingsDialog.AI_SERVICE_KEY, null);
+        String savedDefaultModel = prefs.get(SettingsDialog.DEFAULT_MODEL_KEY, null);
+        String savedOpenAiModel = prefs.get("openaiModel", null);
+
+        try {
+            System.clearProperty("ioa.llm.config");
+            System.setProperty(ioa.agent.ConfigPaths.CONFIG_DIR_PROPERTY, userConfigDir.toString());
+            System.setProperty("smile.home", smileHome.toString());
+            prefs.put(SettingsDialog.AI_SERVICE_KEY, "OpenAI");
+            prefs.put(SettingsDialog.DEFAULT_MODEL_KEY, "gpt-5.4");
+            prefs.put("openaiModel", "gpt-5.4");
+
+            // When
+            LlmConfig loaded = LlmServices.loadOrMigrateConfig(prefs);
+
+            // Then: merged config is written to ~/.smile/llm.json while bundled conf/llm.json stays clean
+            Path userLlmPath = userConfigDir.resolve("llm.json");
+            assertTrue(Files.isRegularFile(userLlmPath));
+            assertEquals(List.of("gpt-5.4"), loaded.service("openai").models());
+            assertEquals(List.of("gpt-5.4"), LlmConfig.load(userLlmPath).service("openai").models());
+            assertTrue(LlmConfig.load(bundledPath).service("openai").models().isEmpty());
+        } finally {
+            restoreProp("ioa.llm.config", savedProp);
+            restoreProp(ioa.agent.ConfigPaths.CONFIG_DIR_PROPERTY, savedConfigDir);
+            restoreProp("smile.home", savedSmileHome);
+            restorePref(prefs, SettingsDialog.AI_SERVICE_KEY, savedAiService);
+            restorePref(prefs, SettingsDialog.DEFAULT_MODEL_KEY, savedDefaultModel);
+            restorePref(prefs, "openaiModel", savedOpenAiModel);
+        }
+    }
+
+    private static void restoreProp(String key, String savedValue) {
+        if (savedValue == null) {
+            System.clearProperty(key);
+        } else {
+            System.setProperty(key, savedValue);
+        }
+    }
+
     private static void restorePref(Preferences prefs, String key, String savedValue) {
         if (savedValue == null) {
             prefs.remove(key);
