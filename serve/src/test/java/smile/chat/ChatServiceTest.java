@@ -63,7 +63,7 @@ public class ChatServiceTest {
         }
 
         // When ChatAgentBridge is injected
-        // Then ArC overrides @DefaultBean NoOpChatAgentBridge whenever kirin is staged
+        // Then ArC overrides @Reserve NoOpChatAgentBridge whenever kirin is staged
         if (kirinPresent) {
             assertTrue(agentBridge.isAvailable(), "KirinAgentBridge should override NoOpChatAgentBridge");
             assertFalse(agentBridge instanceof NoOpChatAgentBridge,

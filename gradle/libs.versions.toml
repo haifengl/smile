@@ -25,7 +25,7 @@ snappy = { module = "org.xerial.snappy:snappy-java", version = "1.1.10.12" }
 jsonschema-generator = { module = "com.github.victools:jsonschema-generator", version.ref = "jsonschema" }
 jsonschema-jackson = { module = "com.github.victools:jsonschema-module-jackson", version.ref = "jsonschema" }
 jsonschema-swagger = { module = "com.github.victools:jsonschema-module-swagger-2", version.ref = "jsonschema" }
-sqlite = { module = "org.xerial:sqlite-jdbc", version = "3.54.1.0" }
+sqlite = { module = "org.xerial:sqlite-jdbc", version = "3.55.0.0" }
 swingx = { module = "org.swinglabs:swingx", version = "1.6.1" }
 secret-store = { module = "photos.sluice:secret-store", version = "1.0.1" }
 angus-mail = { module = "org.eclipse.angus:angus-mail", version = "2.0.5" }

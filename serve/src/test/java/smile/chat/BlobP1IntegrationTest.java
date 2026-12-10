@@ -330,10 +330,6 @@ public class BlobP1IntegrationTest {
         row.storageKey = key;
         row.persist();
         // Override @CreationTimestamp via JPQL update so retention cutoff tests are deterministic
-        ConversationContent.getEntityManager()
-                .createQuery("UPDATE ConversationContent c SET c.createdAt = :ts WHERE c.id = :id")
-                .setParameter("ts", createdAt)
-                .setParameter("id", id)
-                .executeUpdate();
+        ConversationContent.update("createdAt = ?1 where id = ?2", createdAt, id);
     }
 }

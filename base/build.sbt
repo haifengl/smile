@@ -15,6 +15,6 @@ libraryDependencies ++= {
     "org.xerial.snappy"  % "snappy-java" % "1.1.10.12" % Provided, // for avro
     "com.epam"           % "parso" % "2.0.14" % Provided, // SAS7BDAT
     "org.eclipse.lsp4j"  % "org.eclipse.lsp4j" % "1.0.0" % Provided,
-    "org.xerial"         % "sqlite-jdbc" % "3.54.1.0" % Test
+    "org.xerial"         % "sqlite-jdbc" % "3.55.0.0" % Test
   )
 }

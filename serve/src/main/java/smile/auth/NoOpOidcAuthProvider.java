@@ -10,11 +10,12 @@ package smile.auth;
 
 import java.net.URI;
 import java.util.Optional;
-import io.quarkus.arc.DefaultBean;
 import io.quarkus.arc.profile.UnlessBuildProfile;
 import io.quarkus.runtime.StartupEvent;
+import jakarta.annotation.Priority;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.enterprise.event.Observes;
+import jakarta.enterprise.inject.Reserve;
 import org.eclipse.microprofile.config.Config;
 import org.eclipse.microprofile.config.ConfigProvider;
 
@@ -24,7 +25,8 @@ import org.eclipse.microprofile.config.ConfigProvider;
  * without a provider implementation present.
  */
 @UnlessBuildProfile("micro")
-@DefaultBean
+@Reserve
+@Priority(0)
 @ApplicationScoped
 public class NoOpOidcAuthProvider implements OidcAuthProvider {
 

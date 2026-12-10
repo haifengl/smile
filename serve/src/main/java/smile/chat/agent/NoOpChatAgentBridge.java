@@ -19,8 +19,9 @@ package smile.chat.agent;
 
 import java.util.Optional;
 import java.util.function.Consumer;
+import jakarta.annotation.Priority;
 import jakarta.enterprise.context.ApplicationScoped;
-import io.quarkus.arc.DefaultBean;
+import jakarta.enterprise.inject.Reserve;
 import io.quarkus.arc.profile.UnlessBuildProfile;
 import smile.auth.AuthProviderKind;
 import smile.auth.User;
@@ -34,7 +35,8 @@ import smile.llm.ChatCompletion;
  * @author Haifeng Li
  */
 @UnlessBuildProfile("micro")
-@DefaultBean
+@Reserve
+@Priority(0)
 @ApplicationScoped
 public class NoOpChatAgentBridge implements ChatAgentBridge {
 

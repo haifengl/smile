@@ -870,7 +870,7 @@ the corresponding profiles.
 |---|---|---|
 | `quarkus.http.port` | `8080` | HTTP listen port (`%dev` default: `8888`) |
 | `quarkus.http.host` | `0.0.0.0` | HTTP bind address (use `127.0.0.1` for loopback-only) |
-| `quarkus.http.domain-socket-enabled` | `false` | Enable Unix domain socket listener on Linux (`quarkus.vertx.prefer-native-transport=true` is enabled by default) |
+| `quarkus.http.domain-socket-enabled` | `false` | Enable Unix domain socket listener on Linux (`quarkus.vertx.native-transport=if-available` is enabled by default) |
 | `quarkus.http.domain-socket` | `/var/run/smile-serve.sock` | Unix domain socket path when `quarkus.http.domain-socket-enabled=true` |
 | `smile.serve.model` | `/model` | Path to a `.sml` file or directory of `.sml` models (flat, versioned `<slug>/<version>/`, or with `models.json`) |
 | `smile.serve.served-model-id` | _(unset)_ | Optional explicit slug override when serving a single `.sml` model without `models.json` |

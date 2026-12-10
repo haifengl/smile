@@ -17,9 +17,10 @@
  */
 package smile.chat.blob;
 
-import io.quarkus.arc.DefaultBean;
 import io.quarkus.arc.profile.UnlessBuildProfile;
+import jakarta.annotation.Priority;
 import jakarta.enterprise.context.ApplicationScoped;
+import jakarta.enterprise.inject.Reserve;
 
 /**
  * Default pass-through {@link BlobContentScanner} active when no antivirus or
@@ -27,7 +28,8 @@ import jakarta.enterprise.context.ApplicationScoped;
  *
  * @author Haifeng Li
  */
-@DefaultBean
+@Reserve
+@Priority(0)
 @UnlessBuildProfile("micro")
 @ApplicationScoped
 public class NoOpBlobContentScanner implements BlobContentScanner {
