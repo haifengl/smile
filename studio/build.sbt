@@ -74,6 +74,34 @@ Universal / mappings ++= {
   rootFiles ++ jbrMappings ++ dataMappings
 }
 
+// Purge stale JARs from stage/lib/ that are no longer in Universal / mappings.
+// sbt-native-packager's Sync only removes files tracked in its streams cache,
+// so cache resets, sbt upgrades, or prior unmanaged-to-managed dependency
+// renames (e.g. ioa-agent-1.0.0.jar -> org.ioa.ioa-agent-1.0.0.jar) otherwise
+// leave obsolete JARs on the wildcard `lib/*` classpath where they can shadow
+// newer versions.
+Universal / stage := {
+  val stageDir = (Universal / stage).value
+  val libDir = stageDir / "lib"
+  if (libDir.isDirectory) {
+    val expected = (Universal / mappings).value.collect {
+      case (_, path) if path.replace('\\', '/').startsWith("lib/") =>
+        path.replace('\\', '/').stripPrefix("lib/")
+    }.toSet
+    val log = streams.value.log
+    Option(libDir.listFiles()).getOrElse(Array.empty[File]).foreach { f =>
+      if (f.isFile && !expected.contains(f.getName)) {
+        if (f.delete()) {
+          log.info(s"Removed stale staged library: ${f.getName}")
+        } else {
+          log.warn(s"Could not remove stale staged library (in use?): ${f.getName}")
+        }
+      }
+    }
+  }
+  stageDir
+}
+
 // dealing with long classpaths
 scriptClasspath := Seq("*")
 
