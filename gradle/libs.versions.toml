@@ -9,6 +9,7 @@ jsonschema = "4.38.0"
 kotlin = "2.4.21"
 quarkus = "4.0.2"
 quinoa = "4.0.1"
+rest-assured = "7.0.0"
 spark = "4.3.0"
 
 [libraries]
@@ -40,6 +41,9 @@ kotlin-scripting-jvm = { module = "org.jetbrains.kotlin:kotlin-scripting-jvm", v
 kotlin-compiler-embeddable = { module = "org.jetbrains.kotlin:kotlin-compiler-embeddable", version.ref = "kotlin" }
 quarkus-bom = { module = "io.quarkus.platform:quarkus-bom", version.ref = "quarkus" }
 quarkus-quinoa = { module = "io.quarkiverse.quinoa:quarkus-quinoa", version.ref = "quinoa" }
+rest-assured = { module = "io.rest-assured:rest-assured", version.ref = "rest-assured" }
+rest-assured-json-path-gpath = { module = "io.rest-assured:json-path-gpath", version.ref = "rest-assured" }
+rest-assured-http-client-apache5 = { module = "io.rest-assured:http-client-apache5", version.ref = "rest-assured" }
 
 [bundles]
 arrow = ["arrow-dataset", "arrow-memory-netty"]
@@ -48,6 +52,7 @@ jsonschema = ["jsonschema-generator", "jsonschema-jackson"]
 fastxml = ["fastxml-databind", "fastxml-datatype"]
 spark = ["spark-core", "spark-sql", "spark-mllib"]
 kotlin-scripting = ["kotlin-scripting-jvm-host", "kotlin-scripting-common", "kotlin-scripting-jvm", "kotlin-compiler-embeddable"]
+rest-assured = ["rest-assured", "rest-assured-json-path-gpath", "rest-assured-http-client-apache5"]
 
 [plugins]
 quarkus = { id = "io.quarkus", version.ref = "quarkus" }
