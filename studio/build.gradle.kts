@@ -110,7 +110,7 @@ distributions {
 }
 
 tasks.matching { it.name in listOf("distZip", "distTar", "installDist") }.configureEach {
-    dependsOn(":serve:copyServeToStudio")
+    dependsOn(":serve:copyServeToStudio", ":chat:copyChatToStudio")
 }
 
 tasks.register("stage") {

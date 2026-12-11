@@ -32,7 +32,7 @@ find target/docs/scala -name '*.html' -exec bin/gtag.sh {} \;
 find target/docs/kotlin -name '*.html' -exec bin/gtag.sh {} \;
 
 # build binary package
-./gradlew :serve:build -x test -Dquarkus.profile=local
+./gradlew :serve:build :chat:build -x test -Dquarkus.profile=local
 sbt studio/Universal/packageBin
 
 sbt json/copyJarToStudio
