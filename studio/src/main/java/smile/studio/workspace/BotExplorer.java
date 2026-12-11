@@ -342,7 +342,7 @@ public class BotExplorer extends JPanel {
         popup.add(activityItem);
 
         JMenu pagesMenu = new JMenu("Bot Pages");
-        JMenuItem portalItem = new JMenuItem("Open Bot Portal");
+        JMenuItem portalItem = new JMenuItem("Bot Portal");
         portalItem.addActionListener(ev ->
                 HubManager.getInstance().client().openPortalInBrowser(BotExplorer.this));
         pagesMenu.add(portalItem);
