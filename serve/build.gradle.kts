@@ -61,9 +61,9 @@ dependencies {
     jacocoAggregation(project(":deep"))
 }
 
-if (serveUi == "infer") {
-    tasks.processResources {
-        inputs.property("serve.ui", serveUi)
+tasks.processResources {
+    inputs.property("serve.ui", serveUi)
+    if (serveUi == "infer") {
         filesMatching("application.properties") {
             filter { line ->
                 line.replace("apps/serve-jvm/dist", "apps/serve-infer/dist")
