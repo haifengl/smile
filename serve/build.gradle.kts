@@ -25,6 +25,13 @@ val nativeBuild = providers.systemProperty("quarkus.native.enabled")
     .orElse(providers.gradleProperty("quarkus.native.enabled"))
     .getOrElse("false") == "true"
 
+// UI flavor: "infer" (micro/native — .sml/.onnx only), "jvm" (default — .sml/.onnx + stateless LLM chat),
+// or "none" (GPU image — zero UI / zero Node.js / zero Quinoa).
+val serveUi = providers.gradleProperty("serve.ui")
+    .orElse(providers.systemProperty("serve.ui"))
+    .getOrElse(if ("micro" in profiles || nativeBuild) "infer" else "jvm")
+    .lowercase()
+
 dependencies {
     implementation(project(":core"))
     implementation(project(":deep"))
@@ -36,23 +43,16 @@ dependencies {
     implementation("io.netty:netty-transport-native-epoll::linux-x86_64")
     implementation("io.netty:netty-transport-native-epoll::linux-aarch_64")
     implementation("org.jboss.slf4j:slf4j-jboss-logmanager:2.1.0.Final")
-    implementation("io.quarkus:quarkus-hibernate-orm-panache")
-    implementation("io.quarkus:quarkus-jdbc-h2")
-    if ("prod" in profiles) {
-        implementation("io.quarkus:quarkus-jdbc-postgresql")
+    if (serveUi != "none") {
+        implementation(libs.quarkus.quinoa)
     }
-    implementation(libs.quarkus.quinoa)
-    // Optional plugins dropped into serve/plugins/ (default: include all; pass -Pserve.plugins=false to skip).
+    // Optional inference-plane plugins dropped into serve/plugins/ (default: include all; pass -Pserve.plugins=false to skip).
     if (providers.gradleProperty("serve.plugins").getOrElse("true") != "false") {
         implementation(fileTree("plugins") {
             include("**/*.jar")
-            if (nativeBuild || "micro" in profiles) {
-                exclude("kirin/**")
-            }
         })
     }
     testImplementation("io.quarkus:quarkus-junit5")
-    testImplementation("io.quarkus:quarkus-test-h2")
     testImplementation(libs.bundles.rest.assured)
 
     // JaCoCo aggregated report
@@ -61,15 +61,25 @@ dependencies {
     jacocoAggregation(project(":deep"))
 }
 
+if (serveUi == "infer") {
+    tasks.matching { it.name.startsWith("quarkus") }.configureEach {
+        doFirst {
+            System.setProperty("quarkus.quinoa.build-dir", "apps/serve-infer/dist")
+            System.setProperty("quarkus.quinoa.package-manager-command.build", "run build:serve-infer")
+            System.setProperty("quarkus.quinoa.package-manager-command.dev", "run dev:serve-infer")
+        }
+    }
+}
+
 tasks.withType<Test> {
     systemProperty("java.util.logging.manager", "org.jboss.logmanager.LogManager")
     systemProperty("quarkus.test.flat-class-path", "true")
 }
 
 tasks.quarkusDev {
-	workingDirectory = rootProject.layout.projectDirectory.asFile
+    workingDirectory = rootProject.layout.projectDirectory.asFile
     val reloadablePlugins = layout.projectDirectory.dir("plugins").asFileTree
-        .matching { include("smile-*.jar", "**/ioa-*.jar") }
+        .matching { include("smile-*.jar") }
         .files
         .joinToString(",") {
             val group = io.quarkus.runtime.util.HashUtil.sha1(it.parentFile.absolutePath)
@@ -97,7 +107,7 @@ tasks.withType<Javadoc> {
     enabled = false
 }
 
-tasks.register<Copy>("copyServeToStudio") {
+tasks.register<Sync>("copyServeToStudio") {
     dependsOn(tasks.quarkusBuild)
     from(layout.buildDirectory.dir("quarkus-app"))
     into("$rootDir/studio/src/universal/serve")

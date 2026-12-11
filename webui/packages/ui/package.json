@@ -1,0 +1,12 @@
+{
+  "name": "@smile/ui",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": "./src/index.js",
+    "./styles/base.css": "./src/styles/base.css",
+    "./styles/tokens.css": "./src/styles/tokens.css",
+    "./styles/rjsf.css": "./src/styles/rjsf.css"
+  }
+}

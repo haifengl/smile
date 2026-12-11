@@ -51,4 +51,12 @@ public class GenAiMediaMaterializerTest {
         Message[] out = GenAiMediaMaterializer.materialize(in);
         assertEquals(tmp.toString(), ((ImageUrlPart) out[0].parts().getFirst()).url());
     }
+
+    @Test
+    public void rejectsRemoteHttpMediaByDefault() {
+        Message[] in = {
+                new Message(Role.user, new ImageUrlPart("http://169.254.169.254/latest/meta-data/"))
+        };
+        assertThrows(java.io.IOException.class, () -> GenAiMediaMaterializer.materialize(in));
+    }
 }

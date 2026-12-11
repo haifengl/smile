@@ -17,8 +17,13 @@
  */
 package smile.shell;
 
+import java.net.URI;
+import java.net.http.HttpClient;
+import java.net.http.HttpRequest;
+import java.net.http.HttpResponse;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -164,8 +169,19 @@ public class Serve implements Callable<Integer> {
     String dbKind;
 
     @Option(names = {"--blob-path"},
-            description = "Local directory for multimedia blob storage.")
+            description = "Local directory for multimedia blob storage (forwarded to smile-chat with --with-chat).")
     String blobPath;
+
+    // -------------------------------------------------------------------------
+    // Companion Local AI Chat UI launcher (smile-chat)
+    // -------------------------------------------------------------------------
+    @Option(names = {"--with-chat"},
+            description = "Also launch the companion smile-chat web/mobile app fronting this inference server.")
+    boolean withChat = false;
+
+    @Option(names = {"--chat-port"},
+            description = "HTTP listen port for companion smile-chat when --with-chat is set (default: 8080).")
+    int chatPort = 8080;
 
     // -------------------------------------------------------------------------
     // Generic passthrough options
@@ -188,15 +204,41 @@ public class Serve implements Callable<Integer> {
             return 1;
         }
 
+        if (withChat) {
+            Path chatJar = Chat.findQuarkusJar(home);
+            if (!Files.isRegularFile(chatJar)) {
+                System.err.println("Error: SMILE Chat runner JAR not found at " + chatJar);
+                System.err.println("Please build SMILE Chat first (e.g. ./gradlew :chat:build).");
+                return 1;
+            }
+            if (chatPort == port) {
+                System.err.println("Error: --chat-port (" + chatPort + ") must differ from --port (" + port + ").");
+                return 1;
+            }
+        }
+
         List<String> command = buildCommand();
-        var process = new ProcessBuilder(command).inheritIO().start();
+        var serveProcess = new ProcessBuilder(command).inheritIO().start();
+        Process chatProcess = null;
+
+        final Process[] chatHolder = new Process[1];
         Thread shutdownHook = new Thread(() -> {
-            if (process.isAlive()) {
+            Process c = chatHolder[0];
+            if (c != null && c.isAlive()) {
+                c.destroy();
+                try {
+                    c.waitFor(5, java.util.concurrent.TimeUnit.SECONDS);
+                } catch (InterruptedException e) {
+                    c.destroyForcibly();
+                }
+            }
+            if (serveProcess.isAlive()) {
+                serveProcess.destroy();
                 try {
                     // Give child process time to shut down gracefully on its own SIGINT
-                    process.waitFor(10, java.util.concurrent.TimeUnit.SECONDS);
+                    serveProcess.waitFor(10, java.util.concurrent.TimeUnit.SECONDS);
                 } catch (InterruptedException e) {
-                    process.destroy();
+                    serveProcess.destroyForcibly();
                 }
             }
         }, "serve-launcher-shutdown");
@@ -206,7 +248,22 @@ public class Serve implements Callable<Integer> {
             // JVM already shutting down
         }
         try {
-            return process.waitFor();
+            if (withChat) {
+                String probeHost = ("0.0.0.0".equals(host) || "::".equals(host)) ? "127.0.0.1" : host;
+                if (!waitForServeReady(serveProcess, "http://" + probeHost + ":" + port + "/q/health/ready", Duration.ofSeconds(120))) {
+                    System.err.println("Error: SMILE Serve did not become ready before launching smile-chat.");
+                    serveProcess.destroy();
+                    return serveProcess.isAlive() ? 1 : serveProcess.exitValue();
+                }
+                chatProcess = new ProcessBuilder(buildCompanionChatCommand()).inheritIO().start();
+                chatHolder[0] = chatProcess;
+            }
+            int code = serveProcess.waitFor();
+            if (chatProcess != null && chatProcess.isAlive()) {
+                chatProcess.destroy();
+                chatProcess.waitFor(5, java.util.concurrent.TimeUnit.SECONDS);
+            }
+            return code;
         } finally {
             try {
                 Runtime.getRuntime().removeShutdownHook(shutdownHook);
@@ -214,6 +271,49 @@ public class Serve implements Callable<Integer> {
                 // Already shutting down
             }
         }
+    }
+
+    /**
+     * Builds the command line to launch the companion {@code smile-chat} process
+     * when {@code --with-chat} is enabled.
+     */
+    List<String> buildCompanionChatCommand() {
+        String upstreamHost = ("0.0.0.0".equals(host) || "::".equals(host)) ? "127.0.0.1" : host;
+        Chat chat = new Chat();
+        chat.upstreamUrl = "http://" + upstreamHost + ":" + port;
+        chat.host = host;
+        chat.port = chatPort;
+        chat.logLevel = logLevel;
+        chat.dbUrl = dbUrl;
+        chat.dbKind = dbKind;
+        chat.blobPath = blobPath;
+        return chat.buildCommand();
+    }
+
+    private static boolean waitForServeReady(Process serveProcess, String healthUrl, Duration timeout) {
+        HttpClient client = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(2)).build();
+        URI uri = URI.create(healthUrl);
+        long deadline = System.nanoTime() + timeout.toNanos();
+        while (System.nanoTime() < deadline) {
+            if (!serveProcess.isAlive()) {
+                return false;
+            }
+            try {
+                HttpRequest req = HttpRequest.newBuilder(uri).timeout(Duration.ofSeconds(2)).GET().build();
+                HttpResponse<Void> resp = client.send(req, HttpResponse.BodyHandlers.discarding());
+                if (resp.statusCode() >= 200 && resp.statusCode() < 300) {
+                    return true;
+                }
+            } catch (Exception ignored) {
+            }
+            try {
+                Thread.sleep(500);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                return false;
+            }
+        }
+        return false;
     }
 
     /**

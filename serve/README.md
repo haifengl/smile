@@ -11,15 +11,14 @@ that brings together three complementary inference capabilities on the JVM:
 |---|---|----------------------------------------------------------------|
 | **Classic ML** | `/v1/smile` | Serialized SMILE models (`.sml`) — classification, regression, clustering, vector quantization, and anomaly detection |
 | **ONNX Runtime** | `/v1/onnx` | Any model in the ONNX open format (`.onnx`)                    |
-| **LLM Chat** | `/v1/chat` | OpenAI-compatible chat completions |
+| **LLM Chat** | `/v1/chat` | Stateless OpenAI-compatible chat completions |
 | **Models** | `/v1/models` | OpenAI-compatible list and retrieve for every loaded model — chat, ONNX, and SMILE |
-| **Web UI / Auth / History** | `/api/v1/*` | Authentication (`/api/v1/auth`), user profiles (`/api/v1/users/me`), conversation history (`/api/v1/conversations`), and media blobs (`/api/v1/media`) |
 | **Metrics** | `/q/metrics` | Prometheus scrape for classic, ONNX, and LLM models (when built with the optional `metrics-prometheus` plugin in `serve/plugins/`) |
 
-A React-based web UI is bundled and served from the same process.
+SMILE Serve (`serve/`) is a **pure stateless inference engine** with zero database, zero authentication state, and zero conversation persistence. For the full web/mobile AI app with persistent conversation history, user authentication (Google/Microsoft OAuth & OIDC), multimedia blob storage, and Kirin assistant, run the companion **`smile-chat`** service (`../chat`) alongside `smile-serve` via [`docker-compose.yml`](./docker-compose.yml) or `smile serve --with-chat`.
 
-> **Breaking API Changes**
-> - **Inference & OpenAI-compatible endpoints moved to `/v1/*`:** `/v1/smile/*`, `/v1/onnx/*`, `/v1/models/*`, and `/v1/chat/completions` are no longer served under `/api/v1/*` (no compatibility redirect). Application/UI endpoints (`/api/v1/auth/*`, `/api/v1/users/*`, `/api/v1/conversations/*`, `/api/v1/media/*`) remain under `/api/v1/*`.
+> **Architecture & API Notes**
+> - **Stateless inference engine (`serve/`) vs. stateful web app (`chat/`):** `/v1/smile/*`, `/v1/onnx/*`, `/v1/models/*`, and `/v1/chat/completions` are served statelessly by `smile-serve`. Stateful application endpoints (`/api/v1/auth/*`, `/api/v1/users/*`, `/api/v1/conversations/*`, `/api/v1/media/*`) and `/chat/` live in `smile-chat`, which proxies `/v1/*` to `smile-serve` (or any OpenAI-compatible backend).
 > - **Clean model slugs & explicit versioning:** `.sml` model IDs no longer append `-<version>` (for example `iris_random_forest` instead of `iris_random_forest-1`), matching ONNX model IDs. Multiple versions of the same slug can be co-served via `/v1/{smile,onnx}/{slug}/versions/{version}` and `/v1/{smile,onnx}/{slug}/aliases/{alias}` (see [§5.6](#56-model-ids-versions-aliases-and-modelsjson)).
 
 ---
@@ -94,25 +93,32 @@ The service starts on port 8080 inside the container (mapped to 8888 on the host
 Place your `.sml` and `.onnx` model files in `/path/to/model/folder`; they are
 discovered automatically at startup.
 
+#### Local AI Turnkey Stack (`docker-compose.yml`)
+
+To launch the full Local AI stack (stateless `smile-serve-gpu` + stateful `smile-chat` with `/chat/`, `/infer/`, conversation history, OAuth/OIDC, attachments, and Kirin):
+
+```shell
+# Default embedded H2 database in ./data
+docker compose up -d
+
+# Departmental PostgreSQL mode
+CHAT_DB_PROFILE=prod SMILE_DB_PASSWORD=change-me docker compose --profile postgres up -d
+```
+
 #### Image flavors
 
-The release workflow publishes four container repositories to the GitHub Container Registry under
-`ghcr.io/haifengl/`, each tagged with `latest` and semantic versions (e.g. `7.4.0`). The GPU repository
-also publishes a PostgreSQL-backed variant with the `-postgres` suffix (`smile-serve-gpu:latest-postgres`,
-`smile-serve-gpu:7.4.0-postgres`).
+The release workflow publishes five container repositories to the GitHub Container Registry under
+`ghcr.io/haifengl/`, each tagged with `latest` and semantic versions (e.g. `7.4.0`):
 
-| Repository | Image | Chat | User accounts, conversations (database) | Size |
+| Repository | Image | Role | Web UI | Size |
 |---|---|---|---|---|
-| `smile-serve` | JVM (OpenJDK 25), CPU | CPU: ONNX Runtime GenAI packages | yes | 0.6 GB |
-| `smile-serve-gpu` | JVM, NVIDIA CUDA (default H2; `:latest-postgres` for PostgreSQL) | GPU: LibTorch (DeepSeek, GLM, MiniMax, Inkling, Qwen, Llama) and ONNX Runtime GenAI | yes | 8.8 GB |
-| `smile-serve-native` | GraalVM native executable, CPU | CPU: ONNX Runtime GenAI packages | yes | 0.4 GB |
-| `smile-serve-micro` | GraalVM native executable, CPU, inference only | none | none | 0.2 GB |
+| `smile-serve-micro` | GraalVM native executable, CPU | Stateless `.sml` & `.onnx` inference | `/` (`serve-infer`: `.sml`/`.onnx` only) | ~0.2 GB |
+| `smile-serve-native` | GraalVM native executable, CPU | Stateless `.sml`, `.onnx`, & ONNX GenAI | `/` (`serve-infer`: `.sml`/`.onnx` only) | ~0.35 GB |
+| `smile-serve` | JVM (OpenJDK 25), CPU | Stateless `.sml`, `.onnx`, & ONNX GenAI | `/` (`serve-jvm`: `.sml`/`.onnx` + stateless chat box) | ~0.55 GB |
+| `smile-serve-gpu` | JVM, NVIDIA CUDA 13.4 + LibTorch + FlashInfer | Unified stateless GPU inference (Local AI & Cluster) | None (pure API `/v1/*`) | ~8.8 GB |
+| `smile-chat` | JVM (OpenJDK 25), CPU | Stateful Web/Mobile AI app (H2 `local` or PostgreSQL `prod`, auth, blobs, Kirin) | `/chat/` (LLMs + Kirin) & `/infer/` (`.sml`/`.onnx`) | ~0.25 GB |
 
-All four serve SMILE (`.sml`) and ONNX models, the web UI, and health probes (`/q/health`); builds that include the optional `metrics-prometheus` plugin in `serve/plugins/` also expose Prometheus metrics (`/q/metrics`). The default published images use the `local` profile: users and conversation history are kept in an embedded
-H2 database file, `/model/smile_serve`, so mount `/model` read-write if you want them to survive restarts (or pull `ghcr.io/haifengl/smile-serve-gpu:latest-postgres` for external PostgreSQL).
-User accounts exist only to scope conversation history and personal settings (optional Google login; automatic
-login on localhost; see [§7.6](#76-conversation-history-api)). The SMILE and ONNX inference endpoints are not
-authenticated in any flavor, so put the service behind an API gateway or reverse proxy if others can reach it. Memory and startup below were measured on x86-64 with three tiny
+All four `smile-serve*` flavors are 100% stateless (zero Hibernate/JDBC/auth/blob dependencies) and expose `/v1/*` and `/q/health` (plus `/q/metrics` when built with `metrics-prometheus`). Put `smile-serve` behind `smile-chat`, an API gateway, or a reverse proxy when exposing inference endpoints over a network.
 models (a random forest, LDA and a small ONNX model), after startup had settled; your numbers depend on your models.
 
 | | `smile-serve-micro` | `smile-serve-native` | `smile-serve` (JVM) | `smile-serve-gpu` |

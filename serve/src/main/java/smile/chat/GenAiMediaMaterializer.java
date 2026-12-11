@@ -97,7 +97,13 @@ public final class GenAiMediaMaterializer {
             file.toFile().deleteOnExit();
             return file.toAbsolutePath().toString();
         }
-        // http(s): download
+        // http(s): disabled by default to prevent SSRF on stateless inference pods
+        boolean allowRemote = Boolean.getBoolean("smile.serve.allow-remote-media")
+                || "true".equalsIgnoreCase(System.getenv("SMILE_SERVE_ALLOW_REMOTE_MEDIA"));
+        if (!allowRemote) {
+            throw new IOException(
+                    "Remote media URLs are disabled by default; send inline data:<mime>;base64,... URIs instead");
+        }
         try (var in = java.net.URI.create(url).toURL().openStream()) {
             Path file = Files.createTempFile(dir, prefix, ".bin");
             Files.copy(in, file, java.nio.file.StandardCopyOption.REPLACE_EXISTING);

@@ -48,6 +48,7 @@ hs_err_pid*
 /studio/src/universal/jdtls
 /studio/src/universal/hub
 /studio/src/universal/serve
+/studio/src/universal/chat
 
 # Clojure
 .nrepl-port
@@ -68,8 +69,11 @@ node_modules
 .DS_Store
 
 # Generated
+/serve/plugins/
+/chat/plugins/
 /serve/src/main/resources/META-INF/resources/
-/serve/src/main/webui/dist/
+/chat/src/main/resources/META-INF/resources/
+/webui/apps/*/dist/
 
 # SBT
 .bsp

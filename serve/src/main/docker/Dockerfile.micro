@@ -97,8 +97,8 @@ RUN ORT_ARCH=$(cat /tmp/ort_arch); \
 # Native executable. Copy the whole repo (see .dockerignore) and build with the Gradle wrapper.
 WORKDIR /src
 COPY . /src
-RUN (cd serve/src/main/webui && npm install)
-RUN ./gradlew :serve:build -x test \
+RUN (cd webui && npm ci)
+RUN ./gradlew :serve:build -x test -PserveOnly -Pserve.ui=infer \
         -Dquarkus.profile=micro \
         -Dquarkus.native.enabled=true \
         -Dquarkus.package.jar.enabled=false \

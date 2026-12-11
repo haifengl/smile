@@ -1,0 +1,15 @@
+{
+  "name": "@smile/app-serve-jvm",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "vite --host",
+    "build": "vite build --emptyOutDir && node ../../postbuild.js dist",
+    "preview": "vite preview --host"
+  },
+  "dependencies": {
+    "@smile/infer-ui": "*",
+    "@smile/ui": "*"
+  }
+}

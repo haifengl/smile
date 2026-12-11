@@ -1,0 +1,12 @@
+{
+  "name": "@smile/infer-ui",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": "./src/index.js"
+  },
+  "dependencies": {
+    "@smile/ui": "*"
+  }
+}

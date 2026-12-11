@@ -222,6 +222,25 @@ public class ServeTest {
     }
 
     @Test
+    public void testWithChatBuildsCompanionChatCommand() {
+        Serve serve = new Serve();
+        new CommandLine(serve).parseArgs(
+                "--host", "0.0.0.0",
+                "-p", "8888",
+                "--with-chat",
+                "--chat-port", "8080",
+                "--blob-path", "/data/blob"
+        );
+        assertTrue(serve.withChat);
+        assertEquals(8080, serve.chatPort);
+        List<String> chatCmd = serve.buildCompanionChatCommand();
+        assertTrue(chatCmd.contains("-Dsmile.chat.upstream.url=http://127.0.0.1:8888"));
+        assertTrue(chatCmd.contains("-Dquarkus.http.host=0.0.0.0"));
+        assertTrue(chatCmd.contains("-Dquarkus.http.port=8080"));
+        assertTrue(chatCmd.contains("-Dsmile.blob.local.path=/data/blob"));
+    }
+
+    @Test
     public void testMissingJarReportsError() throws Exception {
         Serve serve = new Serve();
         // Point smile.home to a temporary empty directory

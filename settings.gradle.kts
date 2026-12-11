@@ -19,11 +19,13 @@ plugins {
 }
 
 rootProject.name = "smile"
-// `serve` needs only base, core and deep. The Docker image build passes -PserveOnly so that the desktop modules
-// (kotlin, studio, ...) are not configured; the Kotlin and Dokka plugins are applied by :kotlin alone, so they are
-// not resolved either.
-if (providers.gradleProperty("serveOnly").isPresent) {
-    include("base", "core", "deep", "serve")
+// `serve` needs only base, core and deep; `chat` needs only base and deep.
+// Docker image builds pass -PserveOnly or -PchatOnly so desktop modules (kotlin, studio, ...)
+// are not configured and the Kotlin/Dokka plugins are not resolved.
+if (providers.gradleProperty("chatOnly").isPresent) {
+    include("base", "deep", "chat")
+} else if (providers.gradleProperty("serveOnly").isPresent) {
+    include("base", "core", "deep", "serve", "chat")
 } else {
-    include("base", "core", "deep", "nlp", "plot", "spark", "kotlin", "serve", "studio")
+    include("base", "core", "deep", "nlp", "plot", "spark", "kotlin", "serve", "chat", "studio")
 }

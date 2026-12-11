@@ -110,8 +110,6 @@ public class ChatService implements OpenAiModelContributor {
     private volatile long createdAt;
     /** {@code "huggingface"} or {@code "local"} when a model is loaded. */
     private volatile String source;
-    /** Resolves internal media URLs to data URLs for VL inference. */
-    private final MediaService mediaService;
     /** Telemetry plugins for LLM serving. */
     private final List<LlmMetrics> llmMetrics;
     /** Native MTP speculation (from {@code smile.chat.speculative}). */
@@ -141,12 +139,11 @@ public class ChatService implements OpenAiModelContributor {
      * @param kvCache KV-cache storage configuration.
      */
     @Inject
-    public ChatService(ChatServiceConfig config, KvCacheConfig kvCache, MediaService mediaService,
+    public ChatService(ChatServiceConfig config, KvCacheConfig kvCache,
                        OgaChatConfig oga, @All List<LlmMetrics> llmMetrics) {
         this.config = config;
         this.kvCache = kvCache;
         this.oga = oga;
-        this.mediaService = mediaService;
         this.llmMetrics = llmMetrics == null ? List.of() : List.copyOf(llmMetrics);
         this.speculative = config.speculative();
         this.speculativeTokens = config.speculativeTokens();
@@ -893,25 +890,7 @@ public class ChatService implements OpenAiModelContributor {
      * @return the completion result for the request.
      */
     public ChatCompletion complete(CompletionRequest request, SubmissionPublisher<String> publisher) {
-        return complete(request, publisher, null, null);
-    }
-
-    /**
-     * Completes a chat dialog via {@link smile.llm.engine.InferenceEngine},
-     * verifying ownership of any internal {@code /api/v1/media/...} references
-     * against the caller identity captured on the HTTP thread.
-     *
-     * @param request      the chat completion request.
-     * @param publisher    the flow publisher that receives streamed token chunks.
-     * @param callerUserId authenticated user id, or {@code null} for guests.
-     * @param callerIp     resolved client IP for guest ownership verification.
-     * @return the completion result for the request.
-     */
-    public ChatCompletion complete(CompletionRequest request,
-                                   SubmissionPublisher<String> publisher,
-                                   Long callerUserId,
-                                   String callerIp) {
-        var handle = submitCompletion(request, publisher, callerUserId, callerIp);
+        var handle = submitCompletion(request, publisher);
         try {
             return handle.future().join();
         } catch (java.util.concurrent.CompletionException e) {
@@ -943,29 +922,8 @@ public class ChatService implements OpenAiModelContributor {
      */
     public smile.llm.engine.GenerationHandle submitCompletion(
             CompletionRequest request, SubmissionPublisher<String> publisher) {
-        return submitCompletion(request, publisher, null, null);
-    }
-
-    /**
-     * Submits a chat completion and returns the handle so streaming callers can
-     * {@link smile.llm.engine.GenerationHandle#abort()} on client disconnect,
-     * verifying ownership of any internal {@code /api/v1/media/...} references
-     * against the caller identity captured on the HTTP thread.
-     *
-     * @param request      the chat completion request.
-     * @param publisher    optional streaming publisher; may be {@code null}.
-     * @param callerUserId authenticated user id, or {@code null} for guests.
-     * @param callerIp     resolved client IP for guest ownership verification.
-     * @return generation handle whose future completes with the reply.
-     */
-    public smile.llm.engine.GenerationHandle submitCompletion(
-            CompletionRequest request,
-            SubmissionPublisher<String> publisher,
-            Long callerUserId,
-            String callerIp) {
-        Message[] messages = mediaService != null
-                ? mediaService.resolveInternalMedia(request.messages, callerUserId, callerIp)
-                : request.messages;
+        Message[] messages = request.messages;
+        rejectUnresolvedInternalMedia(messages);
         if (request.logprobs) {
             // no model of this server returns log-probabilities over HTTP: say so instead of answering without them
             throw new jakarta.ws.rs.BadRequestException(
@@ -1204,6 +1162,31 @@ public class ChatService implements OpenAiModelContributor {
             recordCompletion(llmListener, null, null);
         }
         return handle;
+    }
+
+    private static void rejectUnresolvedInternalMedia(Message[] messages) {
+        if (messages == null) {
+            return;
+        }
+        for (Message m : messages) {
+            if (m == null || !m.hasMedia()) {
+                continue;
+            }
+            for (var part : m.parts()) {
+                String url = null;
+                if (part instanceof smile.llm.ImageUrlPart img) {
+                    url = img.url();
+                } else if (part instanceof smile.llm.VideoUrlPart vid) {
+                    url = vid.url();
+                } else if (part instanceof smile.llm.AudioUrlPart aud) {
+                    url = aud.url();
+                }
+                if (url != null && url.contains("/api/v1/media/")) {
+                    throw new jakarta.ws.rs.BadRequestException(
+                            "Internal /api/v1/media/ URLs must be resolved to inline data:<mime>;base64,... URIs before calling smile-serve");
+                }
+            }
+        }
     }
 
     /**

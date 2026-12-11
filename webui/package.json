@@ -1,0 +1,46 @@
+{
+  "name": "smile-webui",
+  "private": true,
+  "version": "1.0.0",
+  "type": "module",
+  "workspaces": [
+    "packages/*",
+    "apps/*"
+  ],
+  "scripts": {
+    "build": "npm run build:serve-infer && npm run build:serve-jvm && npm run build:chat-app",
+    "build:serve-infer": "npm --workspace=@smile/app-serve-infer run build",
+    "build:serve-jvm": "npm --workspace=@smile/app-serve-jvm run build",
+    "build:chat-app": "npm --workspace=@smile/app-chat-app run build",
+    "dev:serve-infer": "npm --workspace=@smile/app-serve-infer run dev",
+    "dev:serve-jvm": "npm --workspace=@smile/app-serve-jvm run dev",
+    "dev:chat-app": "npm --workspace=@smile/app-chat-app run dev",
+    "test": "node --test packages/infer-ui/src/imagenetTopK.test.js packages/infer-ui/src/shap/shapUtils.test.js packages/chat-ui/src/thinkingUtils.test.js"
+  },
+  "dependencies": {
+    "@fontsource/ibm-plex-mono": "^5.3.2",
+    "@fontsource/ibm-plex-sans": "^5.3.1",
+    "@rjsf/core": "^6.11.1",
+    "@rjsf/validator-ajv8": "^6.11.1",
+    "html-to-image": "^1.11.13",
+    "lucide-react": "^1.89.0",
+    "mermaid": "^12.4.1",
+    "openai": "^7.72.0",
+    "react": "^19.3.1",
+    "react-dom": "^19.3.1",
+    "react-markdown": "^10.1.0",
+    "react-syntax-highlighter": "^16.1.2",
+    "rehype-katex": "^7.0.1",
+    "remark-gemoji": "^8.0.0",
+    "remark-gfm": "^4.0.1",
+    "remark-math": "^6.0.0"
+  },
+  "devDependencies": {
+    "@tailwindcss/vite": "^4.3.5",
+    "@types/react": "^19.3.3",
+    "@types/react-dom": "^19.3.0",
+    "@vitejs/plugin-react": "^6.3.1",
+    "tailwindcss": "^4.3.5",
+    "vite": "^8.4.2"
+  }
+}

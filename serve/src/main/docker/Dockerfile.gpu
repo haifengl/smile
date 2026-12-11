@@ -67,22 +67,16 @@ ARG CU_VERSION=134
 # -----------------------------------------------------------------------------
 FROM ${MANDREL_BUILDER} AS app-builder
 
-ARG NODE_VERSION=24.11.0
-ARG QUARKUS_PROFILE=local
+ARG QUARKUS_PROFILE=prod
 ARG GRADLE_ARGS=""
 
 USER root
 
-# Archive tools. Node.js is needed by Quinoa for the web UI.
-RUN microdnf install -y gzip tar xz findutils && microdnf clean all
-RUN curl -fsSL --retry 5 --retry-delay 10 "https://nodejs.org/dist/v${NODE_VERSION}/node-v${NODE_VERSION}-linux-x64.tar.xz" \
-    | tar -xJ -C /usr/local --strip-components=1
-
+# Pure stateless GPU engine: zero web UI / zero Quinoa / zero Node.js required.
 WORKDIR /src
 COPY . /src
-RUN (cd serve/src/main/webui && npm install)
-# -PserveOnly: serve needs only base, core and deep, so skip the desktop modules (kotlin, studio, ...) and their plugins.
-RUN ./gradlew :serve:build -x test -PserveOnly -Dquarkus.profile=${QUARKUS_PROFILE} ${GRADLE_ARGS}
+# -PserveOnly -Pserve.ui=none: pure stateless GPU inference engine (no DB, no auth, no web UI).
+RUN ./gradlew :serve:build -x test -PserveOnly -Pserve.ui=none -Dquarkus.profile=${QUARKUS_PROFILE} ${GRADLE_ARGS}
 
 # -----------------------------------------------------------------------------
 # Stage 1: build libsmile_torch against CUDA LibTorch (needs Toolkit headers)
