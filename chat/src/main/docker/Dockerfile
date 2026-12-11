@@ -16,6 +16,7 @@
 FROM registry.access.redhat.com/ubi10/openjdk-25:1.24 AS build
 
 ARG NODE_VERSION=24.11.0
+ARG GRADLE_ARGS=""
 ARG TARGETARCH
 
 USER root
@@ -38,7 +39,7 @@ COPY webui webui
 COPY chat chat
 
 RUN (cd webui && npm ci)
-RUN ./gradlew :chat:build -PchatOnly -x test --no-daemon
+RUN ./gradlew :chat:build -PchatOnly -x test --no-daemon ${GRADLE_ARGS}
 
 FROM registry.access.redhat.com/ubi10/openjdk-25-runtime:1.24
 
