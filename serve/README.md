@@ -1887,7 +1887,8 @@ curl http://localhost:8080/v1/models
       "created": 1741900000,
       "owned_by": "meta-llama",
       "shutdown_date": null,
-      "kind": "LLM"
+      "kind": "LLM",
+      "family": "meta/llama3"
     },
     {
       "id": "iris_random_forest",
@@ -1895,7 +1896,8 @@ curl http://localhost:8080/v1/models
       "created": 1710000000,
       "owned_by": "Unknown",
       "shutdown_date": null,
-      "kind": "random-forest"
+      "kind": "SMILE",
+      "family": "random-forest"
     },
     {
       "id": "resnet50",
@@ -1909,11 +1911,15 @@ curl http://localhost:8080/v1/models
 }
 ```
 
-`kind` values:
+`kind` values (`ModelKind` enum):
 
-- **`LLM`** — chat / completion models
-- **`ONNX`** — ONNX Runtime graphs
-- **SMILE algorithm name** — e.g. `random-forest`, `cart`, `logistic`, `kmeans`, `som`, `isolation-forest` (from the `.sml` model)
+- **`SMILE`** — serialized SMILE `.sml` models (`family` populated from the model algorithm, e.g. `random-forest`, `cart`, `logistic`, `kmeans`, `som`, `isolation-forest`)
+- **`ONNX`** — ONNX Runtime graphs (optional `family` populated from ONNX custom metadata `family`, `architecture`, or `algorithm` when present)
+- **`LLM`** — chat / completion models (`family` populated from `LanguageModel.family()`, e.g. `meta/llama3`, `alibaba/qwen3.5`)
+- **`EMBEDDING`** — text / multimodal embedding models
+- **`RERANK`** — cross-encoder / passage reranking models
+- **`ASR`** — automatic speech recognition (speech-to-text) models
+- **`TTS`** — text-to-speech synthesis models
 
 `owned_by` rules:
 
@@ -1938,7 +1944,7 @@ Ids may contain slashes (e.g. Hugging Face repo ids).
 
 | `kind` | Extra field | Contents |
 |---|---|---|
-| SMILE algorithm | `smile` | `formula`, `schema`, `tags`, `train` / `validation` / `test` metrics or model summary (finite values only) |
+| `SMILE` | `smile` | `formula`, `schema`, `tags`, `train` / `validation` / `test` metrics or model summary (finite values only) |
 | `ONNX` | `onnx` | producer, domain, graph info, I/O shapes, custom metadata from the `.onnx` file |
 | `LLM` | `llm` | family, source (`local`/`huggingface`), architecture from `config.json` / `params.json` |
 
@@ -1962,7 +1968,8 @@ curl http://localhost:8080/v1/models/iris_random_forest
   "created": 1710000000,
   "owned_by": "Unknown",
   "shutdown_date": null,
-  "kind": "random-forest",
+  "kind": "SMILE",
+  "family": "random-forest",
   "smile": {
     "formula": "class ~ .",
     "schema": {

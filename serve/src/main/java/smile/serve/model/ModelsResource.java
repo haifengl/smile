@@ -223,6 +223,8 @@ public class ModelsResource {
             result.put("id", first.slug());
             result.put("slug", first.slug());
             result.put("version", first.version());
+            ModelObject.familyFromMap(first.info().customMeta())
+                    .ifPresent(family -> result.put("family", family));
         } else {
             result.put("models", loaded.stream()
                     .map(m -> Map.of("slug", m.slug(), "version", m.version()))

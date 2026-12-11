@@ -26,7 +26,8 @@ function ChatPage() {
         if (cancelled) return;
         const data = Array.isArray(catalog?.data) ? catalog.data : [];
         const hasPredictive = data.some((m) => {
-          const k = String(m?.kind || '').toUpperCase();
+          if (!m?.id) return false;
+          const k = String(m.kind || '').trim().toUpperCase();
           return k === 'SMILE' || k === 'ONNX';
         });
         setHasInferModels(hasPredictive);

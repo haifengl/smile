@@ -24,4 +24,5 @@ export { default as StatelessChatBox } from './StatelessChatBox';
 export { default as PredictionResults } from './PredictionResults';
 export { default as ShapModal } from './shap/ShapModal';
 export * from './imagenetTopK';
+export * from './modelCatalog';
 export * from './shap/shapUtils';

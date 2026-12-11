@@ -53,7 +53,7 @@ public class ModelCatalogTest {
     @Test
     public void testGivenContributorWithModelWhenCheckedThenNotEmpty() {
         ModelCatalog catalog = new ModelCatalog();
-        ModelObject model = ModelObject.of("test-model", 1000L, "Acme", "test-kind");
+        ModelObject model = ModelObject.of("test-model", 1000L, "Acme", ModelKind.SMILE);
         OpenAiModelContributor contributor = new OpenAiModelContributor() {
             @Override
             public List<ModelObject> listOpenAiModels() {

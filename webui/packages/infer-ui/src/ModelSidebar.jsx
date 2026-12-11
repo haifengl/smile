@@ -16,7 +16,7 @@
  * <https://www.gnu.org/licenses/>.
  */
 import React, { useMemo, useState } from 'react';
-import { Box, Cpu, MessageSquare, Search } from 'lucide-react';
+import { Box, Cpu, MessageSquare, RefreshCw, Search } from 'lucide-react';
 
 const GROUPS = [
   { key: 'chat', label: 'Chat', Icon: MessageSquare },
@@ -24,7 +24,13 @@ const GROUPS = [
   { key: 'onnx', label: 'ONNX', Icon: Cpu },
 ];
 
-export default function ModelSidebar({ models = [], selectedModel, onSelect }) {
+export default function ModelSidebar({
+  models = [],
+  selectedModel,
+  onSelect,
+  onRefresh,
+  refreshing = false,
+}) {
   const [query, setQuery] = useState('');
 
   const filtered = useMemo(() => {
@@ -33,7 +39,8 @@ export default function ModelSidebar({ models = [], selectedModel, onSelect }) {
     return models.filter(
       (m) =>
         m.id.toLowerCase().includes(q) ||
-        (m.kind && m.kind.toLowerCase().includes(q))
+        (m.kind && m.kind.toLowerCase().includes(q)) ||
+        (m.family && m.family.toLowerCase().includes(q))
     );
   }, [models, query]);
 
@@ -43,6 +50,18 @@ export default function ModelSidebar({ models = [], selectedModel, onSelect }) {
         <span className="text-[11px] font-bold uppercase tracking-[0.08em] text-ink-muted">
           Models ({models.length})
         </span>
+        {onRefresh ? (
+          <button
+            type="button"
+            onClick={onRefresh}
+            disabled={refreshing}
+            title="Refresh models"
+            aria-label="Refresh models"
+            className="smile-icon-btn h-6 w-6 text-ink-muted hover:text-ink disabled:opacity-50"
+          >
+            <RefreshCw size={13} className={refreshing ? 'animate-spin' : ''} />
+          </button>
+        ) : null}
       </div>
 
       {models.length > 5 ? (
@@ -84,14 +103,21 @@ export default function ModelSidebar({ models = [], selectedModel, onSelect }) {
                         <button
                           type="button"
                           onClick={() => onSelect(model)}
-                          title={model.id}
+                          title={model.family ? `${model.id} (${model.family})` : model.id}
                           className={`flex w-full items-center justify-between gap-2 rounded-lg px-2.5 py-2 text-left text-sm transition-colors cursor-pointer ${
                             active
                               ? 'bg-accent-soft font-semibold text-accent'
                               : 'text-ink hover:bg-surface-muted'
                           }`}
                         >
-                          <span className="truncate font-mono text-xs">{model.id}</span>
+                          <span className="min-w-0 flex-1">
+                            <span className="block truncate font-mono text-xs">{model.id}</span>
+                            {model.family ? (
+                              <span className="block truncate text-[10px] font-normal text-ink-muted">
+                                {model.family}
+                              </span>
+                            ) : null}
+                          </span>
                           {model.version ? (
                             <span className="shrink-0 rounded bg-surface-base px-1.5 py-0.5 font-mono text-[10px] text-ink-muted">
                               v{model.version}

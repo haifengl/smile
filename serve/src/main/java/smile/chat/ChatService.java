@@ -57,6 +57,7 @@ import smile.onnx.genai.GenAI;
 import smile.onnx.genai.GenAISupportedModels;
 import smile.onnx.genai.GenAiChatModel;
 import smile.serve.model.LlmModelDetails;
+import smile.serve.model.ModelKind;
 import smile.serve.model.ModelObject;
 import smile.serve.model.OpenAiModelContributor;
 import smile.util.HuggingFaceHub;
@@ -272,7 +273,10 @@ public class ChatService implements OpenAiModelContributor {
         Map<String, Object> details = new LinkedHashMap<>();
         details.put("status", "loaded");
         details.put("id", modelId);
-        details.put("kind", ModelObject.KIND_LLM);
+        details.put("kind", ModelKind.LLM.name());
+        if (model != null && model.family() != null && !model.family().isBlank()) {
+            details.put("family", model.family());
+        }
         details.put("model", modelSpec);
         details.put("source", source);
         details.put("devices", effConfig.devices());
@@ -841,8 +845,8 @@ public class ChatService implements OpenAiModelContributor {
             return Optional.empty();
         }
         LlmModelDetails llm = detailed ? LlmModelDetails.of(model, source) : null;
-        return Optional.of(ModelObject.of(modelId, createdAt, ownedBy, ModelObject.KIND_LLM,
-                null, null, llm));
+        return Optional.of(ModelObject.of(modelId, createdAt, ownedBy, ModelKind.LLM,
+                model.family(), null, null, llm));
     }
 
     /**

@@ -88,7 +88,8 @@ public class ModelVersioningResourceTest {
                     .body("data.findAll { it.id == 'iris_multi_test' }", hasSize(1))
                     .body("data.find { it.id == 'iris_multi_test' }.version", equalTo("1"))
                     .body("data.find { it.id == 'iris_multi_test' }.versions", contains("1", "2"))
-                    .body("data.find { it.id == 'iris_multi_test' }.kind", equalTo("random-forest"));
+                    .body("data.find { it.id == 'iris_multi_test' }.kind", equalTo("SMILE"))
+                    .body("data.find { it.id == 'iris_multi_test' }.family", equalTo("random-forest"));
 
             // And: GET /v1/models/{slug}/versions/2 and /aliases/canary retrieve v2 (LDA)
             given()
@@ -97,7 +98,8 @@ public class ModelVersioningResourceTest {
                     .statusCode(200)
                     .body("id", equalTo(slug))
                     .body("version", equalTo("2"))
-                    .body("kind", equalTo("lda"))
+                    .body("kind", equalTo("SMILE"))
+                    .body("family", equalTo("lda"))
                     .body("smile.default_version", equalTo("1"))
                     .body("smile.aliases.canary", equalTo("2"));
 
@@ -106,7 +108,8 @@ public class ModelVersioningResourceTest {
                 .then()
                     .statusCode(200)
                     .body("version", equalTo("2"))
-                    .body("kind", equalTo("lda"));
+                    .body("kind", equalTo("SMILE"))
+                    .body("family", equalTo("lda"));
 
             // And: GET /v1/smile/{slug}/versions summarizes versions and aliases
             given()

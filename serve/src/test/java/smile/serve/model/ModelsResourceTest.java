@@ -34,7 +34,8 @@ public class ModelsResourceTest {
                 .body("data.id", hasItem("iris_random_forest"))
                 .body("data.find { it.id == 'iris_random_forest' }.object", equalTo("model"))
                 .body("data.find { it.id == 'iris_random_forest' }.owned_by", equalTo("Unknown"))
-                .body("data.find { it.id == 'iris_random_forest' }.kind", equalTo("random-forest"));
+                .body("data.find { it.id == 'iris_random_forest' }.kind", equalTo("SMILE"))
+                .body("data.find { it.id == 'iris_random_forest' }.family", equalTo("random-forest"));
     }
 
     @Test
@@ -46,7 +47,8 @@ public class ModelsResourceTest {
                 .body("id", equalTo("iris_random_forest"))
                 .body("object", equalTo("model"))
                 .body("owned_by", equalTo("Unknown"))
-                .body("kind", equalTo("random-forest"))
+                .body("kind", equalTo("SMILE"))
+                .body("family", equalTo("random-forest"))
                 .body("shutdown_date", nullValue())
                 .body("smile.schema.petallength.type", equalTo("float"))
                 .body("smile.train.accuracy", notNullValue())
@@ -101,6 +103,32 @@ public class ModelsResourceTest {
 
         assertEquals("bob", ModelObject.ownedByFromMap(Map.of("Owner", "bob")));
         assertEquals("Unknown", ModelObject.ownedByFromMap(Map.of()));
+    }
+
+    @Test
+    public void testGivenCustomMetaWhenFamilyResolvedThenFollowsPrecedenceCaseInsensitively() {
+        assertEquals("squeezenet", ModelObject.familyFromMap(Map.of(
+                "family", " squeezenet ",
+                "architecture", "cnn",
+                "algorithm", "other")).orElse(null));
+        assertEquals("resnet50", ModelObject.familyFromMap(Map.of(
+                "Architecture", "resnet50",
+                "algorithm", "cnn")).orElse(null));
+        assertEquals("xgboost", ModelObject.familyFromMap(Map.of("Algorithm", " xgboost ")).orElse(null));
+        assertTrue(ModelObject.familyFromMap(Map.of("family", "   ")).isEmpty());
+        assertTrue(ModelObject.familyFromMap(Map.of()).isEmpty());
+        assertTrue(ModelObject.familyFromMap(null).isEmpty());
+    }
+
+    @Test
+    public void testGivenModelKindWhenCheckedPredictiveThenOnlySmileAndOnnxMatch() {
+        assertTrue(ModelKind.SMILE.isPredictive());
+        assertTrue(ModelKind.ONNX.isPredictive());
+        assertFalse(ModelKind.LLM.isPredictive());
+        assertFalse(ModelKind.EMBEDDING.isPredictive());
+        assertFalse(ModelKind.RERANK.isPredictive());
+        assertFalse(ModelKind.ASR.isPredictive());
+        assertFalse(ModelKind.TTS.isPredictive());
     }
 
     // --------------------------------------------------------------- POST /models/load

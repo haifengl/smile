@@ -15,7 +15,7 @@ import org.eclipse.microprofile.health.HealthCheckResponse;
 import org.eclipse.microprofile.health.HealthCheckResponseBuilder;
 import org.eclipse.microprofile.health.Readiness;
 import smile.serve.model.ModelCatalog;
-import smile.serve.model.ModelObject;
+import smile.serve.model.ModelKind;
 
 /**
  * Readiness probe for the serve API server, exposed at {@code /q/health/ready}.
@@ -69,7 +69,7 @@ public class ReadinessCheck implements HealthCheck {
         long activeOnnx = onnxService.allModels().stream()
                 .filter(m -> m.state() == OnnxModel.State.ACTIVE).count();
         long llm = catalog.list().stream()
-                .filter(m -> ModelObject.KIND_LLM.equals(m.kind())).count();
+                .filter(m -> m.kind() == ModelKind.LLM).count();
         long quarantined = catalog.listQuarantined().size();
 
         HealthCheckResponseBuilder builder = HealthCheckResponse.named(NAME);

@@ -48,6 +48,7 @@ import smile.feature.importance.KernelSHAP;
 import smile.model.Model;
 import smile.model.Prediction;
 import smile.serve.model.ModelDiscovery;
+import smile.serve.model.ModelKind;
 import smile.serve.model.ModelLoadOptions;
 import smile.serve.model.ModelManifest;
 import smile.serve.model.ModelObject;
@@ -334,6 +335,7 @@ public class InferenceService implements OpenAiModelContributor {
                     model.slug(),
                     ModelObject.createdFromPath(model.path()),
                     ModelObject.ownedByFromTags(meta.tags()),
+                    ModelKind.SMILE,
                     meta.algorithm(),
                     model.version(),
                     info != null ? info.versions() : List.of(model.version())));
@@ -373,6 +375,7 @@ public class InferenceService implements OpenAiModelContributor {
                 model.slug(),
                 ModelObject.createdFromPath(model.path()),
                 ModelObject.ownedByFromTags(meta.tags()),
+                ModelKind.SMILE,
                 meta.algorithm(),
                 model.version(),
                 versions,

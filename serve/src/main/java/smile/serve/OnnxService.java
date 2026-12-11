@@ -45,6 +45,7 @@ import org.jboss.logging.Logger;
 import smile.io.Paths;
 import smile.onnx.InferenceSession;
 import smile.serve.model.ModelDiscovery;
+import smile.serve.model.ModelKind;
 import smile.serve.model.ModelLoadOptions;
 import smile.serve.model.ModelManifest;
 import smile.serve.model.ModelObject;
@@ -321,11 +322,13 @@ public class OnnxService implements OpenAiModelContributor {
         for (var entry : registry.defaultEntries()) {
             OnnxModel model = entry.model();
             var info = registry.versionsInfo(model.slug()).orElse(null);
+            var customMeta = model.info().customMeta();
             result.add(ModelObject.of(
                     model.slug(),
                     ModelObject.createdFromPath(model.path()),
-                    ModelObject.ownedByFromMap(model.info().customMeta()),
-                    ModelObject.KIND_ONNX,
+                    ModelObject.ownedByFromMap(customMeta),
+                    ModelKind.ONNX,
+                    ModelObject.familyFromMap(customMeta).orElse(null),
                     model.version(),
                     info != null ? info.versions() : List.of(model.version())));
         }
@@ -355,11 +358,13 @@ public class OnnxService implements OpenAiModelContributor {
         OnnxModelDetails onnx = detailed
                 ? model.details(defaultVer, versions, aliases)
                 : null;
+        var customMeta = model.info().customMeta();
         return Optional.of(ModelObject.of(
                 model.slug(),
                 ModelObject.createdFromPath(model.path()),
-                ModelObject.ownedByFromMap(model.info().customMeta()),
-                ModelObject.KIND_ONNX,
+                ModelObject.ownedByFromMap(customMeta),
+                ModelKind.ONNX,
+                ModelObject.familyFromMap(customMeta).orElse(null),
                 model.version(),
                 versions,
                 null,

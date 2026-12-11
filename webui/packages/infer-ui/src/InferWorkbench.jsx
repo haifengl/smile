@@ -15,18 +15,13 @@
  * License along with SMILE Serve. If not, see
  * <https://www.gnu.org/licenses/>.
  */
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { PanelLeft, X } from 'lucide-react';
 import { CollapsiblePanel } from '@smile/ui';
 import ModelSidebar from './ModelSidebar';
 import InferenceForm from './InferenceForm';
 import StatelessChatBox from './StatelessChatBox';
-
-function panelType(kind) {
-  if (kind === 'LLM') return 'chat';
-  if (kind === 'ONNX') return 'onnx';
-  return 'smile';
-}
+import { normalizeCatalogModels } from './modelCatalog';
 
 /**
  * Interactive prediction workbench shared across {@code apps/serve-infer},
@@ -47,50 +42,46 @@ export default function InferWorkbench({
   const [selectedModel, setSelectedModel] = useState(null);
   const [mountedModels, setMountedModels] = useState([]);
   const [mobileDrawerOpen, setMobileDrawerOpen] = useState(false);
+  const [refreshing, setRefreshing] = useState(false);
+  const requestIdRef = useRef(0);
 
   const kindsKey = allowedKinds.join(',');
 
-  useEffect(() => {
-    if (Array.isArray(externalModels)) {
-      const allowed = new Set(allowedKinds.map((k) => k.toUpperCase()));
-      setModels(
-        externalModels
-          .filter((m) => m?.id && allowed.has(String(m.kind || 'SMILE').toUpperCase()))
-          .map((m) => ({
-            id: m.id,
-            kind: m.kind || 'SMILE',
-            type: panelType(m.kind),
-            version: m.version || null,
-            versions: Array.isArray(m.versions) ? m.versions : [],
-          }))
-      );
-      return undefined;
-    }
-
-    let cancelled = false;
-    const allowed = new Set(allowedKinds.map((k) => k.toUpperCase()));
+  const fetchModels = useCallback(() => {
+    const requestId = ++requestIdRef.current;
+    const kinds = kindsKey ? kindsKey.split(',') : ['SMILE', 'ONNX'];
+    setRefreshing(true);
     fetch('/v1/models', { credentials: 'include' })
       .then((res) => (res.ok ? res.json() : { data: [] }))
       .catch(() => ({ data: [] }))
       .then((catalog) => {
-        if (cancelled) return;
-        const data = Array.isArray(catalog?.data) ? catalog.data : [];
-        setModels(
-          data
-            .filter((m) => m?.id && allowed.has(String(m.kind || 'SMILE').toUpperCase()))
-            .map((m) => ({
-              id: m.id,
-              kind: m.kind || 'SMILE',
-              type: panelType(m.kind),
-              version: m.version || null,
-              versions: Array.isArray(m.versions) ? m.versions : [],
-            }))
-        );
+        if (requestIdRef.current !== requestId) return;
+        const nextModels = normalizeCatalogModels(catalog?.data, kinds);
+        setModels(nextModels);
+        setSelectedModel((prev) => {
+          if (!prev) return null;
+          return nextModels.find((m) => m.id === prev.id) || null;
+        });
+      })
+      .finally(() => {
+        if (requestIdRef.current === requestId) {
+          setRefreshing(false);
+        }
       });
+  }, [kindsKey]);
+
+  useEffect(() => {
+    if (Array.isArray(externalModels)) {
+      const kinds = kindsKey ? kindsKey.split(',') : ['SMILE', 'ONNX'];
+      setModels(normalizeCatalogModels(externalModels, kinds));
+      return undefined;
+    }
+
+    fetchModels();
     return () => {
-      cancelled = true;
+      requestIdRef.current += 1;
     };
-  }, [kindsKey, externalModels]);
+  }, [kindsKey, externalModels, fetchModels]);
 
   const selectModel = useCallback((model) => {
     setSelectedModel(model);
@@ -118,6 +109,8 @@ export default function InferWorkbench({
     }
   }, [models, selectedModel, selectModel]);
 
+  const canRefresh = !Array.isArray(externalModels);
+
   return (
     <div className="flex min-h-0 flex-1 overflow-hidden">
       <CollapsiblePanel
@@ -131,6 +124,8 @@ export default function InferWorkbench({
           models={models}
           selectedModel={selectedModel}
           onSelect={selectModel}
+          onRefresh={canRefresh ? fetchModels : undefined}
+          refreshing={refreshing}
         />
       </CollapsiblePanel>
 
@@ -158,6 +153,8 @@ export default function InferWorkbench({
                 models={models}
                 selectedModel={selectedModel}
                 onSelect={selectModel}
+                onRefresh={canRefresh ? fetchModels : undefined}
+                refreshing={refreshing}
               />
             </div>
           </div>
