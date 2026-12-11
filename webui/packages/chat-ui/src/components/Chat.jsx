@@ -17,6 +17,7 @@ export default function Chat({
   showTypingIndicator,
   typingIndicatorContent,
   conversationId,
+  onEnsureConversation,
   disabled = false,
   placeholder = 'Type prompt here',
 }) {
@@ -31,6 +32,7 @@ export default function Chat({
       <MessageInput
         onSendMessage={onSendMessage}
         conversationId={conversationId}
+        onEnsureConversation={onEnsureConversation}
         disabled={disabled}
         placeholder={placeholder}
       />

@@ -25,7 +25,7 @@ rootProject.name = "smile"
 if (providers.gradleProperty("chatOnly").isPresent) {
     include("base", "deep", "chat")
 } else if (providers.gradleProperty("serveOnly").isPresent) {
-    include("base", "core", "deep", "serve", "chat")
+    include("base", "core", "deep", "serve")
 } else {
     include("base", "core", "deep", "nlp", "plot", "spark", "kotlin", "serve", "chat", "studio")
 }

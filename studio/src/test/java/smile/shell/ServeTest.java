@@ -192,17 +192,31 @@ public class ServeTest {
     }
 
     @Test
-    public void testDatabaseAndStorageOptions() {
+    public void testDatabaseAndStorageOptionsForwardedOnlyToCompanionChat() {
         Serve serve = new Serve();
         new CommandLine(serve).parseArgs(
+                "--with-chat",
                 "--db-url", "jdbc:postgresql://localhost:5432/smile_serve",
                 "--db-kind", "postgresql",
                 "--blob-path", "/data/blob"
         );
-        List<String> command = serve.buildCommand();
-        assertTrue(command.contains("-Dquarkus.datasource.jdbc.url=jdbc:postgresql://localhost:5432/smile_serve"));
-        assertTrue(command.contains("-Dquarkus.datasource.db-kind=postgresql"));
-        assertTrue(command.contains("-Dsmile.blob.local.path=/data/blob"));
+        List<String> serveCmd = serve.buildCommand();
+        assertFalse(serveCmd.stream().anyMatch(s -> s.startsWith("-Dquarkus.datasource.")));
+        assertFalse(serveCmd.stream().anyMatch(s -> s.startsWith("-Dsmile.blob.")));
+
+        List<String> chatCmd = serve.buildCompanionChatCommand();
+        assertTrue(chatCmd.contains("-Dquarkus.datasource.jdbc.url=jdbc:postgresql://localhost:5432/smile_serve"));
+        assertTrue(chatCmd.contains("-Dquarkus.datasource.db-kind=postgresql"));
+        assertTrue(chatCmd.contains("-Dsmile.blob.local.path=/data/blob"));
+    }
+
+    @Test
+    public void testIpv6HostFormattedWithBracketsForUri() {
+        assertEquals("127.0.0.1", Serve.formatHostForUri("0.0.0.0"));
+        assertEquals("127.0.0.1", Serve.formatHostForUri("::"));
+        assertEquals("[::1]", Serve.formatHostForUri("::1"));
+        assertEquals("[::1]", Serve.formatHostForUri("[::1]"));
+        assertEquals("localhost", Serve.formatHostForUri("localhost"));
     }
 
     @Test

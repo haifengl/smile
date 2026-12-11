@@ -75,19 +75,14 @@ public final class GenAiMediaMaterializer {
         if (url == null || url.isBlank()) {
             throw new IOException("Empty media URL");
         }
-        if (url.startsWith("file:")) {
-            return Path.of(java.net.URI.create(url)).toString();
-        }
-        if (!(url.startsWith("http://") || url.startsWith("https://") || url.startsWith("data:"))) {
-            return url;
-        }
-        if (url.startsWith("data:")) {
-            int comma = url.indexOf(',');
+        String trimmed = url.trim();
+        if (trimmed.startsWith("data:")) {
+            int comma = trimmed.indexOf(',');
             if (comma < 0) {
                 throw new IOException("Invalid data URL");
             }
-            String meta = url.substring(5, comma);
-            String payload = url.substring(comma + 1);
+            String meta = trimmed.substring(5, comma);
+            String payload = trimmed.substring(comma + 1);
             byte[] bytes = meta.toLowerCase(Locale.ROOT).contains(";base64")
                     ? Base64.getDecoder().decode(payload)
                     : payload.getBytes(java.nio.charset.StandardCharsets.UTF_8);
@@ -97,19 +92,32 @@ public final class GenAiMediaMaterializer {
             file.toFile().deleteOnExit();
             return file.toAbsolutePath().toString();
         }
-        // http(s): disabled by default to prevent SSRF on stateless inference pods
-        boolean allowRemote = Boolean.getBoolean("smile.serve.allow-remote-media")
-                || "true".equalsIgnoreCase(System.getenv("SMILE_SERVE_ALLOW_REMOTE_MEDIA"));
-        if (!allowRemote) {
+        if (trimmed.startsWith("http://") || trimmed.startsWith("https://")) {
+            // http(s): disabled by default to prevent SSRF on stateless inference pods
+            boolean allowRemote = Boolean.getBoolean("smile.serve.allow-remote-media")
+                    || "true".equalsIgnoreCase(System.getenv("SMILE_SERVE_ALLOW_REMOTE_MEDIA"));
+            if (!allowRemote) {
+                throw new IOException(
+                        "Remote media URLs are disabled by default; send inline data:<mime>;base64,... URIs instead");
+            }
+            try (var in = java.net.URI.create(trimmed).toURL().openStream()) {
+                Path file = Files.createTempFile(dir, prefix, ".bin");
+                Files.copy(in, file, java.nio.file.StandardCopyOption.REPLACE_EXISTING);
+                file.toFile().deleteOnExit();
+                return file.toAbsolutePath().toString();
+            }
+        }
+        // Local file paths and file:// URIs are disabled by default to prevent arbitrary local file reads
+        boolean allowLocal = Boolean.getBoolean("smile.serve.allow-local-media")
+                || "true".equalsIgnoreCase(System.getenv("SMILE_SERVE_ALLOW_LOCAL_MEDIA"));
+        if (!allowLocal) {
             throw new IOException(
-                    "Remote media URLs are disabled by default; send inline data:<mime>;base64,... URIs instead");
+                    "Local media paths are disabled by default; send inline data:<mime>;base64,... URIs instead");
         }
-        try (var in = java.net.URI.create(url).toURL().openStream()) {
-            Path file = Files.createTempFile(dir, prefix, ".bin");
-            Files.copy(in, file, java.nio.file.StandardCopyOption.REPLACE_EXISTING);
-            file.toFile().deleteOnExit();
-            return file.toAbsolutePath().toString();
+        if (trimmed.startsWith("file:")) {
+            return Path.of(java.net.URI.create(trimmed)).toString();
         }
+        return trimmed;
     }
 
     private static String extensionFromMime(String meta) {

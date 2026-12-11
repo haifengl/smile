@@ -58,7 +58,7 @@ public interface UpstreamConfig {
     int requestTimeoutSeconds();
 
     /**
-     * Whether {@code PUT /v1/smile/*} online model updates are permitted through
+     * Whether {@code POST /v1/smile/.../update} online model updates are permitted through
      * the proxy. Set to {@code false} in multi-replica clusters where single-pod
      * online weight mutation is unsafe.
      */

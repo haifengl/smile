@@ -21,10 +21,11 @@ import java.time.Instant;
 import jakarta.persistence.Column;
 import jakarta.persistence.Entity;
 import jakarta.persistence.Id;
-import jakarta.persistence.Lob;
 import jakarta.persistence.Table;
 import io.quarkus.hibernate.orm.panache.PanacheEntityBase;
 import org.hibernate.annotations.CreationTimestamp;
+import org.hibernate.annotations.JdbcTypeCode;
+import org.hibernate.type.SqlTypes;
 
 /**
  * JPA entity storing binary blob payloads when {@code smile.blob.storage=database}.
@@ -44,7 +45,7 @@ public class ConversationBlob extends PanacheEntityBase {
     @Column(name = "content_type", length = 128)
     public String contentType;
 
-    @Lob
+    @JdbcTypeCode(SqlTypes.VARBINARY)
     @Column(name = "data", nullable = false)
     public byte[] data;
 

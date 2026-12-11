@@ -13,10 +13,20 @@
 #   docker run -p 8080:8080 -e QUARKUS_PROFILE=prod -e SMILE_DB_HOST=... -e SMILE_DB_PASSWORD=... \
 #     ghcr.io/haifengl/smile-chat
 ####
-FROM registry.access.redhat.com/ubi9/openjdk-25:latest AS build
+FROM registry.access.redhat.com/ubi10/openjdk-25:1.24 AS build
+
+ARG NODE_VERSION=24.11.0
+ARG TARGETARCH
 
 USER root
-RUN dnf install -y --setopt=install_weak_deps=False nodejs npm && dnf clean all
+RUN ARCH="${TARGETARCH:-amd64}"; case "$ARCH" in \
+      amd64) echo x64 > /tmp/node_arch ;; \
+      arm64) echo arm64 > /tmp/node_arch ;; \
+      *) echo "unsupported TARGETARCH=${ARCH}" >&2; exit 1 ;; \
+    esac
+RUN microdnf install -y gzip tar xz && microdnf clean all
+RUN curl -fsSL --retry 5 --retry-delay 10 "https://nodejs.org/dist/v${NODE_VERSION}/node-v${NODE_VERSION}-linux-$(cat /tmp/node_arch).tar.xz" \
+    | tar -xJ -C /usr/local --strip-components=1
 
 WORKDIR /work
 COPY gradle gradle
@@ -27,9 +37,15 @@ COPY deep deep
 COPY webui webui
 COPY chat chat
 
+RUN (cd webui && npm ci)
 RUN ./gradlew :chat:build -PchatOnly -x test --no-daemon
 
-FROM registry.access.redhat.com/ubi9/openjdk-25-runtime:latest
+FROM registry.access.redhat.com/ubi10/openjdk-25-runtime:1.24
+
+LABEL org.opencontainers.image.title="SMILE Chat" \
+      org.opencontainers.image.licenses="AGPL-3.0-or-later OR LicenseRef-SMILE-Commercial" \
+      org.opencontainers.image.source="https://github.com/haifengl/smile" \
+      org.opencontainers.image.url="https://www.aihalo.dev/licensing.html"
 
 USER root
 RUN mkdir -p /data /smile/users && chown -R 185:root /data /smile && chmod -R g+rwX /data /smile

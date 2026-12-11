@@ -62,11 +62,14 @@ dependencies {
 }
 
 if (serveUi == "infer") {
-    tasks.matching { it.name.startsWith("quarkus") }.configureEach {
-        doFirst {
-            System.setProperty("quarkus.quinoa.build-dir", "apps/serve-infer/dist")
-            System.setProperty("quarkus.quinoa.package-manager-command.build", "run build:serve-infer")
-            System.setProperty("quarkus.quinoa.package-manager-command.dev", "run dev:serve-infer")
+    tasks.processResources {
+        inputs.property("serve.ui", serveUi)
+        filesMatching("application.properties") {
+            filter { line ->
+                line.replace("apps/serve-jvm/dist", "apps/serve-infer/dist")
+                    .replace("run build:serve-jvm", "run build:serve-infer")
+                    .replace("run dev:serve-jvm", "run dev:serve-infer")
+            }
         }
     }
 }

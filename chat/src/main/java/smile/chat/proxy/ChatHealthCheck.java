@@ -8,6 +8,7 @@
  */
 package smile.chat.proxy;
 
+import java.time.Duration;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import org.eclipse.microprofile.health.HealthCheck;
@@ -36,6 +37,7 @@ public class ChatHealthCheck {
     @Readiness
     @ApplicationScoped
     public static class Ready implements HealthCheck {
+        private static final Duration PROBE_TIMEOUT = Duration.ofSeconds(2);
         private final UpstreamInferenceClient upstream;
 
         @Inject
@@ -45,9 +47,11 @@ public class ChatHealthCheck {
 
         @Override
         public HealthCheckResponse call() {
+            boolean reachable = upstream.isReachable(PROBE_TIMEOUT);
             return HealthCheckResponse.named("smile-chat-readiness")
                     .withData("upstream_url", upstream.baseUrl())
-                    .up()
+                    .withData("upstream_reachable", reachable)
+                    .status(reachable)
                     .build();
         }
     }

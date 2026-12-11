@@ -17,7 +17,12 @@
  */
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
-import { modelCategory, normalizeCatalogModels, panelType } from './modelCatalog.js';
+import {
+  modelCategory,
+  normalizeCatalogModels,
+  panelType,
+  syncMountedModels,
+} from './modelCatalog.js';
 
 describe('modelCatalog helpers', () => {
   it('normalizes model kinds strictly without guessing unknown kinds', () => {
@@ -77,5 +82,24 @@ describe('modelCatalog helpers', () => {
     assert.equal(all[4].kind, 'LLM');
     assert.equal(all[4].family, 'alibaba/qwen3');
     assert.equal(all[4].type, 'chat');
+  });
+
+  it('reconciles mounted models on catalog refresh by pruning removed models and updating metadata', () => {
+    const mounted = [
+      { id: 'iris', kind: 'SMILE', version: '1', versions: ['1'] },
+      { id: 'removed', kind: 'ONNX', version: '1', versions: ['1'] },
+      { id: 'resnet', kind: 'ONNX', version: '1', versions: ['1'] },
+    ];
+    const next = [
+      { id: 'resnet', kind: 'ONNX', version: '2', versions: ['1', '2'] },
+      { id: 'iris', kind: 'SMILE', version: '3', versions: ['1', '3'] },
+      { id: 'new-model', kind: 'SMILE', version: '1', versions: ['1'] },
+    ];
+
+    const synced = syncMountedModels(mounted, next);
+    assert.deepEqual(synced, [
+      { id: 'iris', kind: 'SMILE', version: '3', versions: ['1', '3'] },
+      { id: 'resnet', kind: 'ONNX', version: '2', versions: ['1', '2'] },
+    ]);
   });
 });

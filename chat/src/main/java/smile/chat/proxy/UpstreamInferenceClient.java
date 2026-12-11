@@ -27,6 +27,7 @@ import java.time.Duration;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import jakarta.annotation.PreDestroy;
@@ -53,6 +54,10 @@ public class UpstreamInferenceClient {
             "connection", "keep-alive", "proxy-authenticate", "proxy-authorization",
             "te", "trailer", "transfer-encoding", "upgrade", "host", "content-length"
     );
+
+    private static final String[] FORWARDED_RESPONSE_HEADERS = {
+            "X-Model-Id", "X-Model-Version"
+    };
 
     private final UpstreamConfig config;
     private final ExecutorService executor;
@@ -167,8 +172,69 @@ public class UpstreamInferenceClient {
     }
 
     /**
+     * Sends a streaming HTTP request asynchronously so callers can cancel the
+     * upstream request even before response headers arrive.
+     *
+     * @param method       HTTP method.
+     * @param pathAndQuery relative path and optional query string.
+     * @param body         optional request payload bytes.
+     * @param contentType  optional {@code Content-Type} header.
+     * @param accept       optional {@code Accept} header.
+     * @param extraHeaders additional headers.
+     * @return future completing with the upstream streaming response.
+     */
+    public CompletableFuture<HttpResponse<InputStream>> forwardStreamAsync(
+            String method,
+            String pathAndQuery,
+            byte[] body,
+            String contentType,
+            String accept,
+            Map<String, String> extraHeaders
+    ) {
+        HttpRequest req = buildRequest(method, pathAndQuery, body, contentType, accept, extraHeaders, false);
+        return httpClient.sendAsync(req, HttpResponse.BodyHandlers.ofInputStream());
+    }
+
+    /**
+     * Probes the upstream inference engine via {@code GET /v1/models} within the
+     * given timeout. Any HTTP status below 500 indicates the upstream is reachable.
+     *
+     * @param timeout probe timeout.
+     * @return {@code true} if upstream responds with status {@code < 500}.
+     */
+    public boolean isReachable(Duration timeout) {
+        try {
+            HttpRequest req = HttpRequest.newBuilder(resolve("/v1/models"))
+                    .timeout(timeout)
+                    .GET()
+                    .build();
+            HttpResponse<Void> resp = httpClient.send(req, HttpResponse.BodyHandlers.discarding());
+            return resp.statusCode() < 500;
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            return false;
+        } catch (IOException | IllegalArgumentException e) {
+            return false;
+        }
+    }
+
+    /**
+     * Copies SMILE model routing response headers ({@code X-Model-Id},
+     * {@code X-Model-Version}) from an upstream response onto a JAX-RS builder.
+     */
+    public static void copyMetadataHeaders(java.net.http.HttpHeaders upstreamHeaders,
+                                           Response.ResponseBuilder builder) {
+        if (upstreamHeaders == null || builder == null) {
+            return;
+        }
+        for (String name : FORWARDED_RESPONSE_HEADERS) {
+            upstreamHeaders.firstValue(name).ifPresent(v -> builder.header(name, v));
+        }
+    }
+
+    /**
      * Converts a buffered upstream {@link HttpResponse} into a JAX-RS {@link Response},
-     * preserving HTTP status and {@code Content-Type}.
+     * preserving HTTP status, {@code Content-Type}, and model metadata headers.
      *
      * @param upstream buffered upstream response.
      * @return JAX-RS response.
@@ -179,6 +245,7 @@ public class UpstreamInferenceClient {
                 .orElse(MediaType.APPLICATION_JSON);
         Response.ResponseBuilder builder = Response.status(upstream.statusCode())
                 .type(contentType);
+        copyMetadataHeaders(upstream.headers(), builder);
         byte[] bytes = upstream.body();
         if (bytes != null && bytes.length > 0) {
             builder.entity(bytes);
@@ -228,6 +295,7 @@ public class UpstreamInferenceClient {
 
     @PreDestroy
     void shutdown() {
+        httpClient.close();
         executor.shutdownNow();
     }
 }

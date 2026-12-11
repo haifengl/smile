@@ -42,14 +42,38 @@ public class GenAiMediaMaterializerTest {
     }
 
     @Test
-    public void leavesLocalPathUnchanged() throws Exception {
+    public void rejectsLocalPathsAndFileUrisByDefault() throws Exception {
         Path tmp = Files.createTempFile("smile-img-", ".png");
         tmp.toFile().deleteOnExit();
-        Message[] in = {
+        Message[] rawPath = {
                 new Message(Role.user, new ImageUrlPart(tmp.toString()))
         };
-        Message[] out = GenAiMediaMaterializer.materialize(in);
-        assertEquals(tmp.toString(), ((ImageUrlPart) out[0].parts().getFirst()).url());
+        Message[] fileUri = {
+                new Message(Role.user, new ImageUrlPart(tmp.toUri().toString()))
+        };
+        assertThrows(java.io.IOException.class, () -> GenAiMediaMaterializer.materialize(rawPath));
+        assertThrows(java.io.IOException.class, () -> GenAiMediaMaterializer.materialize(fileUri));
+    }
+
+    @Test
+    public void allowsLocalPathWhenExplicitlyEnabled() throws Exception {
+        Path tmp = Files.createTempFile("smile-img-", ".png");
+        tmp.toFile().deleteOnExit();
+        String prev = System.getProperty("smile.serve.allow-local-media");
+        try {
+            System.setProperty("smile.serve.allow-local-media", "true");
+            Message[] in = {
+                    new Message(Role.user, new ImageUrlPart(tmp.toString()))
+            };
+            Message[] out = GenAiMediaMaterializer.materialize(in);
+            assertEquals(tmp.toString(), ((ImageUrlPart) out[0].parts().getFirst()).url());
+        } finally {
+            if (prev == null) {
+                System.clearProperty("smile.serve.allow-local-media");
+            } else {
+                System.setProperty("smile.serve.allow-local-media", prev);
+            }
+        }
     }
 
     @Test

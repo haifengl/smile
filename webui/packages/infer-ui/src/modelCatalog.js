@@ -73,3 +73,22 @@ export function normalizeCatalogModels(data, allowedKinds = ['SMILE', 'ONNX']) {
       };
     });
 }
+
+/**
+ * Reconciles mounted workbench models against a newly refreshed model catalog:
+ * drops models that are no longer loaded and replaces retained entries with
+ * fresh metadata while preserving mount order.
+ *
+ * @param {Array<{id: string}>} mountedModels
+ * @param {Array<{id: string}>} nextModels
+ * @returns {Array<{id: string}>}
+ */
+export function syncMountedModels(mountedModels, nextModels) {
+  if (!Array.isArray(mountedModels) || !Array.isArray(nextModels)) {
+    return [];
+  }
+  const byId = new Map(nextModels.map((m) => [m.id, m]));
+  return mountedModels
+    .filter((m) => m?.id && byId.has(m.id))
+    .map((m) => byId.get(m.id));
+}

@@ -48,8 +48,7 @@ services:
       SMILE_DB_PORT: "5432"
       SMILE_DB_NAME: smile_serve
       SMILE_DB_USER: smile
-      SMILE_DB_PASSWORD: ${SMILE_DB_PASSWORD:-}
-      QUARKUS_DATASOURCE_JDBC_URL: jdbc:postgresql://postgres:5432/smile_serve
+      SMILE_DB_PASSWORD: ${SMILE_DB_PASSWORD:-smile}
     volumes:
       - ${DATA_DIR:-./data}:/data
       - ${SMILE_DIR:-./smile}:/smile
@@ -63,7 +62,8 @@ services:
     environment:
       POSTGRES_DB: smile_serve
       POSTGRES_USER: smile
-      POSTGRES_PASSWORD: ${SMILE_DB_PASSWORD:?Set SMILE_DB_PASSWORD}
+      # Override SMILE_DB_PASSWORD in production deployments.
+      POSTGRES_PASSWORD: ${SMILE_DB_PASSWORD:-smile}
     volumes:
       - pgdata:/var/lib/postgresql/data
 

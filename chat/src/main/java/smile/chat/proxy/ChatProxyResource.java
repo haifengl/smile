@@ -28,6 +28,8 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CompletionException;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
 import jakarta.inject.Inject;
@@ -253,8 +255,13 @@ public class ChatProxyResource {
                 new UpstreamRequestContext("POST", "/v1/chat/completions", request.conversation, authContext, headers));
 
         return Multi.createFrom().emitter(emitter -> {
+            AtomicReference<CompletableFuture<HttpResponse<InputStream>>> futureRef = new AtomicReference<>();
             AtomicReference<InputStream> streamRef = new AtomicReference<>();
             emitter.onTermination(() -> {
+                CompletableFuture<HttpResponse<InputStream>> f = futureRef.getAndSet(null);
+                if (f != null && !f.isDone()) {
+                    f.cancel(true);
+                }
                 InputStream in = streamRef.getAndSet(null);
                 if (in != null) {
                     try {
@@ -277,16 +284,39 @@ public class ChatProxyResource {
 
                     Message[] resolvedMessages = resolveMediaForUpstream(request.messages, callerUserId, callerIp);
                     byte[] payload = encodeUpstreamPayload(request, resolvedMessages, true);
-                    HttpResponse<InputStream> upstream = upstreamClient.forwardStream(
+                    CompletableFuture<HttpResponse<InputStream>> future = upstreamClient.forwardStreamAsync(
                             "POST",
                             "/v1/chat/completions",
                             payload,
                             MediaType.APPLICATION_JSON,
                             MediaType.SERVER_SENT_EVENTS,
                             capturedHeaders);
+                    futureRef.set(future);
+                    if (emitter.isCancelled()) {
+                        future.cancel(true);
+                        return null;
+                    }
+                    HttpResponse<InputStream> upstream;
+                    try {
+                        upstream = future.join();
+                    } catch (CompletionException ce) {
+                        Throwable cause = ce.getCause() != null ? ce.getCause() : ce;
+                        if (cause instanceof IOException io) {
+                            throw new jakarta.ws.rs.ServiceUnavailableException(
+                                    "Upstream inference engine unavailable: " + io.getMessage());
+                        }
+                        throw cause;
+                    }
 
                     InputStream bodyStream = upstream.body();
                     streamRef.set(bodyStream);
+                    if (emitter.isCancelled()) {
+                        try {
+                            bodyStream.close();
+                        } catch (IOException ignored) {
+                        }
+                        return null;
+                    }
 
                     if (upstream.statusCode() < 200 || upstream.statusCode() >= 300) {
                         byte[] errBytes;
@@ -306,10 +336,10 @@ public class ChatProxyResource {
                         return null;
                     }
 
+                    StringBuilder reasoningAcc = new StringBuilder();
                     StringBuilder contentAcc = new StringBuilder();
                     Map<Integer, ToolCallAccumulator> toolAcc = new LinkedHashMap<>();
                     String observedModel = request.model;
-                    boolean sawDone = false;
 
                     try (BufferedReader reader = new BufferedReader(
                             new InputStreamReader(bodyStream, StandardCharsets.UTF_8))) {
@@ -326,24 +356,20 @@ public class ChatProxyResource {
                                 continue;
                             }
                             if ("[DONE]".equals(data)) {
-                                sawDone = true;
-                                emitter.emit("[DONE]");
                                 break;
                             }
-                            observedModel = accumulateStreamChunk(data, contentAcc, toolAcc, observedModel);
+                            observedModel = accumulateStreamChunk(data, reasoningAcc, contentAcc, toolAcc, observedModel);
                             emitter.emit(data);
                         }
                     }
 
                     if (!emitter.isCancelled()) {
-                        if (!sawDone) {
-                            emitter.emit("[DONE]");
-                        }
                         if (!internalHop) {
-                            String assistantStored = buildStoredFromAccumulated(contentAcc, toolAcc);
+                            String assistantStored = buildStoredFromAccumulated(reasoningAcc, contentAcc, toolAcc);
                             saveConversation(conversation, callerUserId, callerIp, request,
                                     assistantStored, observedModel, false);
                         }
+                        emitter.emit("[DONE]");
                         emitter.complete();
                     }
                     return null;
@@ -353,6 +379,7 @@ public class ChatProxyResource {
                     }
                     return null;
                 } finally {
+                    futureRef.set(null);
                     streamRef.set(null);
                 }
             });
@@ -613,6 +640,7 @@ public class ChatProxyResource {
 
     private String accumulateStreamChunk(
             String data,
+            StringBuilder reasoningAcc,
             StringBuilder contentAcc,
             Map<Integer, ToolCallAccumulator> toolAcc,
             String currentModel
@@ -628,6 +656,11 @@ public class ChatProxyResource {
                 return currentModel;
             }
             JsonNode delta = choices.get(0).path("delta");
+            if (delta.has("reasoning_content") && delta.get("reasoning_content").isString()) {
+                reasoningAcc.append(delta.get("reasoning_content").asString());
+            } else if (delta.has("reasoning") && delta.get("reasoning").isString()) {
+                reasoningAcc.append(delta.get("reasoning").asString());
+            }
             if (delta.has("content") && delta.get("content").isString()) {
                 contentAcc.append(delta.get("content").asString());
             }
@@ -658,16 +691,18 @@ public class ChatProxyResource {
     }
 
     private String buildStoredFromAccumulated(
+            StringBuilder reasoningAcc,
             StringBuilder contentAcc,
             Map<Integer, ToolCallAccumulator> toolAcc
     ) {
+        String combined = combineReasoningAndContent(reasoningAcc.toString(), contentAcc.toString());
         if (toolAcc.isEmpty()) {
-            return contentAcc.toString();
+            return combined;
         }
         ObjectNode msg = objectMapper.createObjectNode();
         msg.put("role", "assistant");
-        if (!contentAcc.isEmpty()) {
-            msg.put("content", contentAcc.toString());
+        if (!combined.isEmpty()) {
+            msg.put("content", combined);
         }
         ArrayNode calls = msg.putArray("tool_calls");
         for (ToolCallAccumulator acc : toolAcc.values()) {
@@ -681,7 +716,7 @@ public class ChatProxyResource {
         try {
             return objectMapper.writeValueAsString(msg);
         } catch (JacksonException e) {
-            return contentAcc.toString();
+            return combined;
         }
     }
 
@@ -699,7 +734,22 @@ public class ChatProxyResource {
                 return message.path("content").asString("");
             }
         }
-        return message.path("content").asString("");
+        String reasoning = message.has("reasoning_content") && message.get("reasoning_content").isString()
+                ? message.get("reasoning_content").asString()
+                : (message.has("reasoning") && message.get("reasoning").isString()
+                        ? message.get("reasoning").asString()
+                        : "");
+        String content = message.path("content").asString("");
+        return combineReasoningAndContent(reasoning, content);
+    }
+
+    private static String combineReasoningAndContent(String reasoning, String content) {
+        String r = reasoning != null ? reasoning : "";
+        String c = content != null ? content : "";
+        if (r.isEmpty()) {
+            return c;
+        }
+        return "<think>" + r + "</think>" + c;
     }
 
     private String formatAssistantContent(ChatCompletion completion) {
@@ -721,7 +771,10 @@ public class ChatProxyResource {
             throw new BadRequestException("messages must not be empty");
         }
         for (var message : request.messages) {
-            if (message != null && message.hasAudio()) {
+            if (message == null) {
+                throw new BadRequestException("messages must not contain null entries");
+            }
+            if (message.hasAudio()) {
                 throw new BadRequestException("Audio input is not supported by this model");
             }
         }

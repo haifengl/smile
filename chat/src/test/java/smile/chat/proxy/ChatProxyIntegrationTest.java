@@ -25,6 +25,7 @@ import io.quarkus.test.junit.QuarkusTestProfile;
 import io.quarkus.test.junit.TestProfile;
 import io.restassured.http.ContentType;
 import jakarta.inject.Inject;
+import jakarta.ws.rs.BadRequestException;
 import org.junit.jupiter.api.Test;
 import smile.chat.agent.ChatAgentBridge;
 import smile.chat.agent.NoOpChatAgentBridge;
@@ -72,9 +73,9 @@ public class ChatProxyIntegrationTest {
                 server.createContext("/v1/models", exchange -> {
                     byte[] resp = """
                             {"object":"list","data":[
-                              {"id":"demo-llm","object":"model","kind":"llm"},
-                              {"id":"iris-1","object":"model","kind":"smile"},
-                              {"id":"resnet-1","object":"model","kind":"onnx"}
+                              {"id":"demo-llm","object":"model","kind":"LLM"},
+                              {"id":"iris-1","object":"model","kind":"SMILE"},
+                              {"id":"resnet-1","object":"model","kind":"ONNX"}
                             ]}
                             """.getBytes(StandardCharsets.UTF_8);
                     exchange.getResponseHeaders().add("Content-Type", "application/json");
@@ -88,6 +89,8 @@ public class ChatProxyIntegrationTest {
                     byte[] resp = ("{\"method\":\"" + method + "\",\"prediction\":\"setosa\"}")
                             .getBytes(StandardCharsets.UTF_8);
                     exchange.getResponseHeaders().add("Content-Type", "application/json");
+                    exchange.getResponseHeaders().add("X-Model-Id", "iris-1");
+                    exchange.getResponseHeaders().add("X-Model-Version", "2");
                     exchange.sendResponseHeaders(200, resp.length);
                     try (OutputStream os = exchange.getResponseBody()) {
                         os.write(resp);
@@ -120,14 +123,25 @@ public class ChatProxyIntegrationTest {
                     String sid = exchange.getRequestHeaders().getFirst("x-session-id");
                     lastSession.set(sid != null ? sid : "");
                     boolean stream = reqBody.contains("\"stream\":true");
+                    boolean thinkTest = reqBody.contains("think-test");
                     if (stream) {
-                        String sse = "data: {\"id\":\"chatcmpl-1\",\"object\":\"chat.completion.chunk\",\"created\":1,"
-                                + "\"model\":\"demo-llm\",\"choices\":[{\"index\":0,\"delta\":{\"role\":\"assistant\",\"content\":\"Hello \"},\"finish_reason\":null}]}\n\n"
-                                + "data: {\"id\":\"chatcmpl-1\",\"object\":\"chat.completion.chunk\",\"created\":1,"
-                                + "\"model\":\"demo-llm\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"world!\"},\"finish_reason\":null}]}\n\n"
-                                + "data: {\"id\":\"chatcmpl-1\",\"object\":\"chat.completion.chunk\",\"created\":1,"
-                                + "\"model\":\"demo-llm\",\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"stop\"}]}\n\n"
-                                + "data: [DONE]\n\n";
+                        String sse = thinkTest
+                                ? "data: {\"id\":\"chatcmpl-think\",\"object\":\"chat.completion.chunk\",\"created\":1,"
+                                        + "\"model\":\"demo-llm\",\"choices\":[{\"index\":0,\"delta\":{\"role\":\"assistant\",\"reasoning_content\":\"plan \"},\"finish_reason\":null}]}\n\n"
+                                        + "data: {\"id\":\"chatcmpl-think\",\"object\":\"chat.completion.chunk\",\"created\":1,"
+                                        + "\"model\":\"demo-llm\",\"choices\":[{\"index\":0,\"delta\":{\"reasoning_content\":\"step\"},\"finish_reason\":null}]}\n\n"
+                                        + "data: {\"id\":\"chatcmpl-think\",\"object\":\"chat.completion.chunk\",\"created\":1,"
+                                        + "\"model\":\"demo-llm\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"Answer!\"},\"finish_reason\":null}]}\n\n"
+                                        + "data: {\"id\":\"chatcmpl-think\",\"object\":\"chat.completion.chunk\",\"created\":1,"
+                                        + "\"model\":\"demo-llm\",\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"stop\"}]}\n\n"
+                                        + "data: [DONE]\n\n"
+                                : "data: {\"id\":\"chatcmpl-1\",\"object\":\"chat.completion.chunk\",\"created\":1,"
+                                        + "\"model\":\"demo-llm\",\"choices\":[{\"index\":0,\"delta\":{\"role\":\"assistant\",\"content\":\"Hello \"},\"finish_reason\":null}]}\n\n"
+                                        + "data: {\"id\":\"chatcmpl-1\",\"object\":\"chat.completion.chunk\",\"created\":1,"
+                                        + "\"model\":\"demo-llm\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"world!\"},\"finish_reason\":null}]}\n\n"
+                                        + "data: {\"id\":\"chatcmpl-1\",\"object\":\"chat.completion.chunk\",\"created\":1,"
+                                        + "\"model\":\"demo-llm\",\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"stop\"}]}\n\n"
+                                        + "data: [DONE]\n\n";
                         byte[] bytes = sse.getBytes(StandardCharsets.UTF_8);
                         exchange.getResponseHeaders().add("Content-Type", "text/event-stream");
                         exchange.sendResponseHeaders(200, bytes.length);
@@ -198,6 +212,8 @@ public class ChatProxyIntegrationTest {
             .when().post("/v1/smile/iris-1")
             .then()
                 .statusCode(200)
+                .header("X-Model-Id", equalTo("iris-1"))
+                .header("X-Model-Version", equalTo("2"))
                 .body("prediction", equalTo("setosa"));
 
         given()
@@ -329,5 +345,133 @@ public class ChatProxyIntegrationTest {
                 .body("size()", equalTo(2))
                 .body("[0].content", equalTo("ping"))
                 .body("[1].content", equalTo("Sync reply"));
+    }
+
+    @Test
+    public void testStreamingChatPersistsReasoningContentBeforeDone() {
+        String convId = given()
+            .contentType(ContentType.JSON)
+            .body("{}")
+            .when().post("/api/v1/conversations")
+            .then()
+                .statusCode(200)
+                .extract().path("id");
+
+        String req = """
+                {
+                  "model": "demo-llm",
+                  "conversation": "%s",
+                  "stream": true,
+                  "messages": [{"role": "user", "content": "think-test"}]
+                }
+                """.formatted(convId);
+
+        String sseBody = given()
+            .contentType(ContentType.JSON)
+            .body(req)
+            .when().post("/v1/chat/completions")
+            .then()
+                .statusCode(200)
+                .extract().asString();
+
+        assertTrue(sseBody.contains("reasoning_content"), "SSE should forward reasoning_content: " + sseBody);
+        assertTrue(sseBody.contains("[DONE]"), "SSE should end with [DONE]: " + sseBody);
+
+        given()
+            .when().get("/api/v1/conversations/" + convId + "/items")
+            .then()
+                .statusCode(200)
+                .body("size()", equalTo(2))
+                .body("[1].role", equalTo("assistant"))
+                .body("[1].content", equalTo("<think>plan step</think>Answer!"));
+    }
+
+    @Test
+    public void testChatCompletionsRejectsNullMessageElement() {
+        given()
+            .contentType(ContentType.JSON)
+            .body("{\"model\":\"demo-llm\",\"stream\":false,\"messages\":[null]}")
+            .when().post("/v1/chat/completions")
+            .then()
+                .statusCode(400);
+    }
+
+    @Test
+    public void testInferProxyBlocksAdminRoutesAndPathTraversal() {
+        // Admin POST endpoints on smile/onnx must be rejected with 403
+        given()
+            .contentType(ContentType.JSON)
+            .body("{}")
+            .when().post("/v1/smile/iris-1/unload")
+            .then()
+                .statusCode(403);
+
+        given()
+            .contentType(ContentType.JSON)
+            .body("{}")
+            .when().post("/v1/smile/iris-1/reload")
+            .then()
+                .statusCode(403);
+
+        given()
+            .contentType(ContentType.JSON)
+            .body("{}")
+            .when().post("/v1/onnx/resnet-1/unload")
+            .then()
+                .statusCode(403);
+
+        // Admin PUT/DELETE/models-load endpoints are not exposed on InferProxyResource
+        given()
+            .contentType(ContentType.JSON)
+            .body("{\"version\":\"1\"}")
+            .when().put("/v1/smile/iris-1/aliases/prod")
+            .then()
+                .statusCode(405);
+
+        given()
+            .when().delete("/v1/smile/iris-1/aliases/prod")
+            .then()
+                .statusCode(405);
+
+        given()
+            .contentType(ContentType.JSON)
+            .body("{\"path\":\"/tmp/m.sml\"}")
+            .when().post("/v1/models/load")
+            .then()
+                .statusCode(405);
+
+        // Path validation rejects traversal, encoded separators, and query injection
+        assertThrows(BadRequestException.class,
+                () -> InferProxyResource.resolveSafePath("/v1/smile/", "../models/load"));
+        assertThrows(BadRequestException.class,
+                () -> InferProxyResource.resolveSafePath("/v1/smile/", "..%2Fmodels%2Fload"));
+        assertThrows(BadRequestException.class,
+                () -> InferProxyResource.resolveSafePath("/v1/smile/", "iris-1?admin=1"));
+        assertThrows(BadRequestException.class,
+                () -> InferProxyResource.resolveSafePath("/v1/smile/", "iris-1\\..\\models"));
+        assertEquals("/v1/smile/iris-1/versions/2",
+                InferProxyResource.resolveSafePath("/v1/smile/", "iris-1/versions/2"));
+
+        // Online update route rejected with 405 when allowOnlineUpdate=false
+        InferProxyResource proxy = new InferProxyResource();
+        proxy.upstreamConfig = new UpstreamConfig() {
+            @Override public String url() { return "http://127.0.0.1:8888"; }
+            @Override public java.util.Optional<String> apiKey() { return java.util.Optional.empty(); }
+            @Override public int connectTimeoutSeconds() { return 5; }
+            @Override public int requestTimeoutSeconds() { return 30; }
+            @Override public boolean allowOnlineUpdate() { return false; }
+        };
+        var disabledResp = proxy.postSmile("iris-1/update", "{}".getBytes(StandardCharsets.UTF_8), null, null);
+        assertEquals(405, disabledResp.getStatus());
+    }
+
+    @Test
+    public void testReadinessHealthCheckProbesUpstream() {
+        given()
+            .when().get("/q/health/ready")
+            .then()
+                .statusCode(200)
+                .body("status", equalTo("UP"))
+                .body("checks.find { it.name == 'smile-chat-readiness' }.data.upstream_reachable", equalTo(true));
     }
 }

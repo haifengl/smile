@@ -258,7 +258,10 @@ public class ChatCompletionResource {
             throw new BadRequestException("messages must not be empty");
         }
         for (var message : request.messages) {
-            if (message != null && message.hasAudio()) {
+            if (message == null) {
+                throw new BadRequestException("messages must not contain null entries");
+            }
+            if (message.hasAudio()) {
                 throw new BadRequestException("Audio input is not supported by this model");
             }
         }

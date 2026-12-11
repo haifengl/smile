@@ -29,6 +29,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.Callable;
+import java.util.concurrent.atomic.AtomicReference;
 import picocli.CommandLine.Command;
 import picocli.CommandLine.Option;
 
@@ -221,24 +222,30 @@ public class Serve implements Callable<Integer> {
         var serveProcess = new ProcessBuilder(command).inheritIO().start();
         Process chatProcess = null;
 
-        final Process[] chatHolder = new Process[1];
+        AtomicReference<Process> chatHolder = new AtomicReference<>();
         Thread shutdownHook = new Thread(() -> {
-            Process c = chatHolder[0];
+            Process c = chatHolder.get();
             if (c != null && c.isAlive()) {
                 c.destroy();
                 try {
-                    c.waitFor(5, java.util.concurrent.TimeUnit.SECONDS);
+                    if (!c.waitFor(5, java.util.concurrent.TimeUnit.SECONDS)) {
+                        c.destroyForcibly();
+                    }
                 } catch (InterruptedException e) {
                     c.destroyForcibly();
+                    Thread.currentThread().interrupt();
                 }
             }
             if (serveProcess.isAlive()) {
                 serveProcess.destroy();
                 try {
                     // Give child process time to shut down gracefully on its own SIGINT
-                    serveProcess.waitFor(10, java.util.concurrent.TimeUnit.SECONDS);
+                    if (!serveProcess.waitFor(10, java.util.concurrent.TimeUnit.SECONDS)) {
+                        serveProcess.destroyForcibly();
+                    }
                 } catch (InterruptedException e) {
                     serveProcess.destroyForcibly();
+                    Thread.currentThread().interrupt();
                 }
             }
         }, "serve-launcher-shutdown");
@@ -249,19 +256,21 @@ public class Serve implements Callable<Integer> {
         }
         try {
             if (withChat) {
-                String probeHost = ("0.0.0.0".equals(host) || "::".equals(host)) ? "127.0.0.1" : host;
+                String probeHost = formatHostForUri(host);
                 if (!waitForServeReady(serveProcess, "http://" + probeHost + ":" + port + "/q/health/ready", Duration.ofSeconds(120))) {
                     System.err.println("Error: SMILE Serve did not become ready before launching smile-chat.");
                     serveProcess.destroy();
                     return serveProcess.isAlive() ? 1 : serveProcess.exitValue();
                 }
                 chatProcess = new ProcessBuilder(buildCompanionChatCommand()).inheritIO().start();
-                chatHolder[0] = chatProcess;
+                chatHolder.set(chatProcess);
             }
             int code = serveProcess.waitFor();
             if (chatProcess != null && chatProcess.isAlive()) {
                 chatProcess.destroy();
-                chatProcess.waitFor(5, java.util.concurrent.TimeUnit.SECONDS);
+                if (!chatProcess.waitFor(5, java.util.concurrent.TimeUnit.SECONDS)) {
+                    chatProcess.destroyForcibly();
+                }
             }
             return code;
         } finally {
@@ -278,7 +287,7 @@ public class Serve implements Callable<Integer> {
      * when {@code --with-chat} is enabled.
      */
     List<String> buildCompanionChatCommand() {
-        String upstreamHost = ("0.0.0.0".equals(host) || "::".equals(host)) ? "127.0.0.1" : host;
+        String upstreamHost = formatHostForUri(host);
         Chat chat = new Chat();
         chat.upstreamUrl = "http://" + upstreamHost + ":" + port;
         chat.host = host;
@@ -290,27 +299,39 @@ public class Serve implements Callable<Integer> {
         return chat.buildCommand();
     }
 
+    static String formatHostForUri(String rawHost) {
+        if (rawHost == null || rawHost.isBlank() || "0.0.0.0".equals(rawHost) || "::".equals(rawHost)) {
+            return "127.0.0.1";
+        }
+        String trimmed = rawHost.trim();
+        if (trimmed.contains(":") && !(trimmed.startsWith("[") && trimmed.endsWith("]"))) {
+            return "[" + trimmed + "]";
+        }
+        return trimmed;
+    }
+
     private static boolean waitForServeReady(Process serveProcess, String healthUrl, Duration timeout) {
-        HttpClient client = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(2)).build();
         URI uri = URI.create(healthUrl);
         long deadline = System.nanoTime() + timeout.toNanos();
-        while (System.nanoTime() < deadline) {
-            if (!serveProcess.isAlive()) {
-                return false;
-            }
-            try {
-                HttpRequest req = HttpRequest.newBuilder(uri).timeout(Duration.ofSeconds(2)).GET().build();
-                HttpResponse<Void> resp = client.send(req, HttpResponse.BodyHandlers.discarding());
-                if (resp.statusCode() >= 200 && resp.statusCode() < 300) {
-                    return true;
+        try (HttpClient client = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(2)).build()) {
+            while (System.nanoTime() < deadline) {
+                if (!serveProcess.isAlive()) {
+                    return false;
                 }
-            } catch (Exception ignored) {
-            }
-            try {
-                Thread.sleep(500);
-            } catch (InterruptedException e) {
-                Thread.currentThread().interrupt();
-                return false;
+                try {
+                    HttpRequest req = HttpRequest.newBuilder(uri).timeout(Duration.ofSeconds(2)).GET().build();
+                    HttpResponse<Void> resp = client.send(req, HttpResponse.BodyHandlers.discarding());
+                    if (resp.statusCode() >= 200 && resp.statusCode() < 300) {
+                        return true;
+                    }
+                } catch (Exception ignored) {
+                }
+                try {
+                    Thread.sleep(500);
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                    return false;
+                }
             }
         }
         return false;
@@ -453,17 +474,6 @@ public class Serve implements Callable<Integer> {
         }
         if (ogaPrecision != null && !ogaPrecision.isBlank()) {
             command.add("-Dsmile.chat.oga.precision=" + ogaPrecision);
-        }
-
-        // Database & Storage
-        if (dbUrl != null && !dbUrl.isBlank()) {
-            command.add("-Dquarkus.datasource.jdbc.url=" + dbUrl);
-        }
-        if (dbKind != null && !dbKind.isBlank()) {
-            command.add("-Dquarkus.datasource.db-kind=" + dbKind);
-        }
-        if (blobPath != null && !blobPath.isBlank()) {
-            command.add("-Dsmile.blob.local.path=" + blobPath);
         }
 
         // Custom system properties (-D)

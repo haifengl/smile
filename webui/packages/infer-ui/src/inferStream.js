@@ -48,12 +48,41 @@ export async function readSseStream(response, onData, signal) {
     }
   }
 
-  const trailing = buffer.trim();
-  if (trailing.startsWith("data:")) {
-    const payload = trailing.slice(5).replace(/^\s/, "");
-    if (payload && payload !== "[DONE]") {
+  buffer += decoder.decode();
+  for (const rawLine of buffer.split(/\r?\n/)) {
+    const line = rawLine.trim();
+    if (!line.startsWith("data:")) {
+      continue;
+    }
+    const payload = line.slice(5).replace(/^\s/, "");
+    if (payload && payload.trim() !== "[DONE]") {
       onData(payload);
     }
+  }
+}
+
+/**
+ * Extracts text and reasoning deltas from an OpenAI-compatible chat completion
+ * SSE {@code data:} JSON payload.
+ *
+ * @param {string} payload
+ * @returns {{ content: string, reasoning: string } | null}
+ */
+export function parseChatCompletionDelta(payload) {
+  try {
+    const chunk = JSON.parse(payload);
+    const delta = chunk?.choices?.[0]?.delta;
+    if (!delta || typeof delta !== "object") {
+      return null;
+    }
+    const content = typeof delta.content === "string" ? delta.content : "";
+    const reasoning = typeof delta.reasoning_content === "string" ? delta.reasoning_content : "";
+    if (!content && !reasoning) {
+      return null;
+    }
+    return { content, reasoning };
+  } catch {
+    return null;
   }
 }
 

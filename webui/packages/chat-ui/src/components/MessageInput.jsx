@@ -16,6 +16,7 @@ const ACCEPT = 'image/*,video/*,audio/*,.txt,.md,.csv,.json,text/plain';
 export default function MessageInput({
   onSendMessage,
   conversationId,
+  onEnsureConversation,
   disabled = false,
   placeholder = 'Type a message…',
 }) {
@@ -106,7 +107,7 @@ export default function MessageInput({
 
   const handleSubmit = async () => {
     if (!canSend || submit) return;
-    if (!conversationId) {
+    if (!conversationId && !onEnsureConversation) {
       setError('Conversation not ready yet');
       return;
     }
@@ -116,9 +117,13 @@ export default function MessageInput({
     setError('');
 
     try {
+      const activeConversationId = conversationId || (await onEnsureConversation());
+      if (!activeConversationId) {
+        throw new Error('Conversation not ready yet');
+      }
       const uploaded = [];
       for (const att of attachments) {
-        const result = await uploadMedia(conversationId, att.file);
+        const result = await uploadMedia(activeConversationId, att.file);
         uploaded.push({
           type: att.kind,
           contentId: result.content_id,
@@ -134,6 +139,7 @@ export default function MessageInput({
       onSendMessage?.({
         text: text.trim(),
         attachments: uploaded,
+        conversationId: activeConversationId,
       });
       setText('');
       setAttachments([]);

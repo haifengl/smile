@@ -118,6 +118,8 @@ export default function ChatApp({
   model,
   tools,
   conversationId,
+  draftKey = 0,
+  onEnsureConversation,
   onActivity,
 }) {
   const { user, loggedIn } = useAuth();
@@ -143,7 +145,14 @@ export default function ChatApp({
   const loadedConversationRef = useRef(null);
 
   useEffect(() => {
-    if (!conversationId) return undefined;
+    if (!conversationId) {
+      loadedConversationRef.current = null;
+      setLoadingHistory(false);
+      setMessages([
+        { user: bot, parts: [{ type: 'text', text: WELCOME_TEXT }], createdAt: new Date() },
+      ]);
+      return undefined;
+    }
     if (loadedConversationRef.current === conversationId) return undefined;
     loadedConversationRef.current = conversationId;
 
@@ -179,12 +188,24 @@ export default function ChatApp({
     return () => {
       cancelled = true;
     };
-  }, [conversationId, loggedIn, userPersona]);
+  }, [conversationId, draftKey, loggedIn, userPersona]);
+
+  const ensureActiveConversation = useCallback(async () => {
+    if (conversationId) return conversationId;
+    if (!onEnsureConversation) return null;
+    const id = await onEnsureConversation();
+    if (id) {
+      loadedConversationRef.current = id;
+    }
+    return id;
+  }, [conversationId, onEnsureConversation]);
 
   const sendMessage = useCallback(
     async (payload) => {
       const text = typeof payload === 'string' ? payload : payload?.text ?? '';
       const attachments = typeof payload === 'string' ? [] : payload?.attachments ?? [];
+      const providedConversationId =
+        typeof payload === 'string' ? null : payload?.conversationId ?? null;
       if ((!text.trim() && attachments.length === 0) || sendingRef.current || loadingHistory) {
         return;
       }
@@ -209,12 +230,14 @@ export default function ChatApp({
 
       const controller = new AbortController();
       try {
+        const activeConversationId =
+          providedConversationId || conversationId || (await ensureActiveConversation());
         const body = {
           model: model || undefined,
           messages: requestMessages,
           stream: true,
           ...(tools?.length ? { tools } : {}),
-          ...(conversationId ? { conversation: conversationId } : {}),
+          ...(activeConversationId ? { conversation: activeConversationId } : {}),
         };
 
         const stream = await client.chat.completions.create(body, {
@@ -315,7 +338,17 @@ export default function ChatApp({
         setSending(false);
       }
     },
-    [conversationId, model, messages, tools, userPersona, systemPrompt, loadingHistory, onActivity]
+    [
+      conversationId,
+      ensureActiveConversation,
+      model,
+      messages,
+      tools,
+      userPersona,
+      systemPrompt,
+      loadingHistory,
+      onActivity,
+    ]
   );
 
   return (
@@ -325,6 +358,7 @@ export default function ChatApp({
       onSendMessage={sendMessage}
       showTypingIndicator={showTypingIndicator}
       conversationId={conversationId}
+      onEnsureConversation={ensureActiveConversation}
       disabled={sending || loadingHistory}
       placeholder={loadingHistory ? 'Loading conversation…' : 'Type prompt here'}
     />

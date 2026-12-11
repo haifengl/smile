@@ -17,6 +17,7 @@
  */
 import React, { useEffect, useRef, useState } from 'react';
 import { Send, Square, Trash2 } from 'lucide-react';
+import { parseChatCompletionDelta, readSseStream } from './inferStream';
 
 /**
  * Lightweight stateless LLM chat tester for the JVM flavor of {@code smile-serve}.
@@ -57,6 +58,7 @@ export default function StatelessChatBox({ modelId }) {
 
     const userMsg = { role: 'user', content: prompt };
     const nextHistory = [...messages, userMsg];
+    const requestMessages = nextHistory.map(({ role, content }) => ({ role, content }));
     setMessages([...nextHistory, { role: 'assistant', content: '' }]);
     setInput('');
     setError(null);
@@ -75,7 +77,7 @@ export default function StatelessChatBox({ modelId }) {
         body: JSON.stringify({
           model: modelId,
           stream: true,
-          messages: nextHistory,
+          messages: requestMessages,
         }),
         signal: controller.signal,
       });
@@ -88,50 +90,60 @@ export default function StatelessChatBox({ modelId }) {
       const contentType = res.headers.get('content-type') || '';
       if (!contentType.includes('text/event-stream')) {
         const json = await res.json();
-        const content = json?.choices?.[0]?.message?.content ?? '';
-        setMessages([...nextHistory, { role: 'assistant', content }]);
+        const message = json?.choices?.[0]?.message;
+        const content = message?.content ?? '';
+        const reasoning = message?.reasoning_content ?? '';
+        setMessages([
+          ...nextHistory,
+          { role: 'assistant', content, ...(reasoning ? { reasoning } : {}) },
+        ]);
         return;
       }
 
-      const reader = res.body.getReader();
-      const decoder = new TextDecoder();
-      let buffer = '';
       let acc = '';
+      let reasoningAcc = '';
 
-      while (true) {
-        const { value, done } = await reader.read();
-        if (done) break;
-        buffer += decoder.decode(value, { stream: true });
-        const lines = buffer.split(/\r?\n/);
-        buffer = lines.pop() ?? '';
-
-        for (const rawLine of lines) {
-          const line = rawLine.trim();
-          if (!line.startsWith('data:')) continue;
-          const payload = line.slice(5).trim();
-          if (!payload || payload === '[DONE]') continue;
-          try {
-            const chunk = JSON.parse(payload);
-            const delta = chunk?.choices?.[0]?.delta?.content;
-            if (typeof delta === 'string' && delta.length > 0) {
-              acc += delta;
-              const snapshot = acc;
-              setMessages((prev) => {
-                const copy = prev.slice();
-                copy[copy.length - 1] = { role: 'assistant', content: snapshot };
-                return copy;
-              });
-            }
-          } catch {
-            /* ignore keep-alive or partial frames */
-          }
-        }
-      }
+      await readSseStream(
+        res,
+        (payload) => {
+          const delta = parseChatCompletionDelta(payload);
+          if (!delta) return;
+          if (delta.reasoning) reasoningAcc += delta.reasoning;
+          if (delta.content) acc += delta.content;
+          const snapshotContent = acc;
+          const snapshotReasoning = reasoningAcc;
+          setMessages((prev) => {
+            if (prev.length === 0) return prev;
+            const copy = prev.slice();
+            copy[copy.length - 1] = {
+              role: 'assistant',
+              content: snapshotContent,
+              ...(snapshotReasoning ? { reasoning: snapshotReasoning } : {}),
+            };
+            return copy;
+          });
+        },
+        controller.signal
+      );
     } catch (err) {
+      setMessages((prev) => {
+        if (
+          prev.length > 0 &&
+          prev[prev.length - 1].role === 'assistant' &&
+          !prev[prev.length - 1].content &&
+          !prev[prev.length - 1].reasoning
+        ) {
+          return prev.slice(0, -1);
+        }
+        return prev;
+      });
       if (err.name !== 'AbortError') {
         setError(err.message || String(err));
       }
     } finally {
+      if (abortRef.current === controller) {
+        abortRef.current = null;
+      }
       setStreaming(false);
     }
   };
@@ -174,7 +186,18 @@ export default function StatelessChatBox({ modelId }) {
                     : 'border border-line bg-surface-base text-ink'
                 }`}
               >
-                {msg.content || (streaming && idx === messages.length - 1 ? '…' : '')}
+                {msg.reasoning ? (
+                  <details className="mb-2 rounded-lg border border-line/70 bg-surface-elevated/70 px-2.5 py-1.5 text-xs text-ink-muted">
+                    <summary className="cursor-pointer select-none font-medium text-ink-muted">
+                      {streaming && idx === messages.length - 1 && !msg.content
+                        ? 'Thinking…'
+                        : 'Thinking'}
+                    </summary>
+                    <div className="mt-1.5 whitespace-pre-wrap break-words">{msg.reasoning}</div>
+                  </details>
+                ) : null}
+                {msg.content ||
+                  (streaming && idx === messages.length - 1 && !msg.reasoning ? '…' : '')}
               </div>
             </div>
           ))

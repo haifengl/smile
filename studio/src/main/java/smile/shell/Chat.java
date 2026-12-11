@@ -71,7 +71,7 @@ public class Chat implements Callable<Integer> {
     String blobPath;
 
     @Option(names = {"--allow-online-update"}, negatable = true,
-            description = "Allow proxying PUT /v1/smile/* online model updates (default: true).")
+            description = "Allow proxying POST /v1/smile/*/update online model updates (default: true).")
     Boolean allowOnlineUpdate;
 
     @Option(names = {"--log-level"}, description = "Log level (default: INFO).")
@@ -101,9 +101,12 @@ public class Chat implements Callable<Integer> {
             if (process.isAlive()) {
                 process.destroy();
                 try {
-                    process.waitFor(10, java.util.concurrent.TimeUnit.SECONDS);
+                    if (!process.waitFor(10, java.util.concurrent.TimeUnit.SECONDS)) {
+                        process.destroyForcibly();
+                    }
                 } catch (InterruptedException e) {
                     process.destroyForcibly();
+                    Thread.currentThread().interrupt();
                 }
             }
         }, "chat-launcher-shutdown");

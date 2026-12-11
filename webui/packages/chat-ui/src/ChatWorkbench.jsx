@@ -6,7 +6,7 @@
  * published by the Free Software Foundation, either version 3 of the
  * License, or (at your option) any later version.
  */
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { X } from 'lucide-react';
 import { CollapsiblePanel } from '@smile/ui';
 import { AuthProvider, useAuth } from './auth/AuthProvider';
@@ -30,8 +30,21 @@ function ChatWorkbenchInner({ defaultModel = null, tools }) {
   const [llmModels, setLlmModels] = useState([]);
   const [selectedModel, setSelectedModel] = useState(defaultModel || '');
   const [conversationId, setConversationId] = useState(null);
+  const [draftKey, setDraftKey] = useState(0);
   const [refreshSignal, setRefreshSignal] = useState(0);
   const [mobileDrawerOpen, setMobileDrawerOpen] = useState(false);
+
+  const conversationIdRef = useRef(null);
+  const selectedModelRef = useRef(selectedModel);
+  const creatingConversationRef = useRef(null);
+
+  useEffect(() => {
+    conversationIdRef.current = conversationId;
+  }, [conversationId]);
+
+  useEffect(() => {
+    selectedModelRef.current = selectedModel;
+  }, [selectedModel]);
 
   const blockedBySso = Boolean(!authLoading && (authError || (ssoRequired && !loggedIn)));
 
@@ -61,24 +74,42 @@ function ChatWorkbenchInner({ defaultModel = null, tools }) {
     };
   }, [authLoading, blockedBySso, defaultModel]);
 
-  const startFreshConversation = useCallback(async () => {
-    try {
-      const conv = await createConversation({
-        modelId: selectedModel || undefined,
-        agentMode,
-      });
-      setConversationId(conv.id);
-    } catch (e) {
-      console.error('Failed to create conversation', e);
-    }
-  }, [selectedModel, agentMode]);
-
   useEffect(() => {
     if (authLoading || blockedBySso) return;
-    startFreshConversation();
+    conversationIdRef.current = null;
+    creatingConversationRef.current = null;
+    setConversationId(null);
+    setDraftKey((k) => k + 1);
   }, [authLoading, blockedBySso, loggedIn]);
 
+  const ensureConversation = useCallback(async () => {
+    if (conversationIdRef.current) {
+      return conversationIdRef.current;
+    }
+    if (creatingConversationRef.current) {
+      return creatingConversationRef.current;
+    }
+    const promise = createConversation({
+      modelId: selectedModelRef.current || undefined,
+      agentMode,
+    })
+      .then((conv) => {
+        conversationIdRef.current = conv.id;
+        setConversationId(conv.id);
+        return conv.id;
+      })
+      .finally(() => {
+        if (creatingConversationRef.current === promise) {
+          creatingConversationRef.current = null;
+        }
+      });
+    creatingConversationRef.current = promise;
+    return promise;
+  }, [agentMode]);
+
   const handleSelectConversation = useCallback((conversation) => {
+    conversationIdRef.current = conversation.id;
+    creatingConversationRef.current = null;
     setConversationId(conversation.id);
     if (conversation.model_id) {
       setSelectedModel(conversation.model_id);
@@ -88,8 +119,11 @@ function ChatWorkbenchInner({ defaultModel = null, tools }) {
 
   const handleNewChat = useCallback(() => {
     setMobileDrawerOpen(false);
-    startFreshConversation();
-  }, [startFreshConversation]);
+    conversationIdRef.current = null;
+    creatingConversationRef.current = null;
+    setConversationId(null);
+    setDraftKey((k) => k + 1);
+  }, []);
 
   const handleActivity = useCallback(() => {
     setRefreshSignal((n) => n + 1);
@@ -119,6 +153,8 @@ function ChatWorkbenchInner({ defaultModel = null, tools }) {
           model={selectedModel || undefined}
           tools={tools}
           conversationId={conversationId}
+          draftKey={draftKey}
+          onEnsureConversation={ensureConversation}
           onActivity={handleActivity}
         />
       </div>

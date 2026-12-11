@@ -21,7 +21,7 @@ import { CollapsiblePanel } from '@smile/ui';
 import ModelSidebar from './ModelSidebar';
 import InferenceForm from './InferenceForm';
 import StatelessChatBox from './StatelessChatBox';
-import { normalizeCatalogModels } from './modelCatalog';
+import { normalizeCatalogModels, syncMountedModels } from './modelCatalog';
 
 /**
  * Interactive prediction workbench shared across {@code apps/serve-infer},
@@ -62,6 +62,7 @@ export default function InferWorkbench({
           if (!prev) return null;
           return nextModels.find((m) => m.id === prev.id) || null;
         });
+        setMountedModels((prev) => syncMountedModels(prev, nextModels));
       })
       .finally(() => {
         if (requestIdRef.current === requestId) {
@@ -73,7 +74,13 @@ export default function InferWorkbench({
   useEffect(() => {
     if (Array.isArray(externalModels)) {
       const kinds = kindsKey ? kindsKey.split(',') : ['SMILE', 'ONNX'];
-      setModels(normalizeCatalogModels(externalModels, kinds));
+      const nextModels = normalizeCatalogModels(externalModels, kinds);
+      setModels(nextModels);
+      setSelectedModel((prev) => {
+        if (!prev) return null;
+        return nextModels.find((m) => m.id === prev.id) || null;
+      });
+      setMountedModels((prev) => syncMountedModels(prev, nextModels));
       return undefined;
     }
 
@@ -88,7 +95,9 @@ export default function InferWorkbench({
     setMobileDrawerOpen(false);
     if (model?.id) {
       setMountedModels((prev) =>
-        prev.some((m) => m.id === model.id) ? prev : [...prev, model]
+        prev.some((m) => m.id === model.id)
+          ? prev.map((m) => (m.id === model.id ? model : m))
+          : [...prev, model]
       );
     }
   }, []);
