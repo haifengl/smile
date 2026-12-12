@@ -1004,6 +1004,30 @@ Exa works anonymously with rate limits. For higher limits, sign in with OAuth
 or an `Authorization: Bearer …` header. The free tier includes **$10 of credits
 per month** plus a $10 onboarding bonus.
 
+#### Firecrawl MCP server (alternative)
+
+[Firecrawl](https://www.firecrawl.dev/?utm_source=smile&utm_medium=integration)
+provides a hosted MCP server with `firecrawl_search`, `firecrawl_scrape` and
+`firecrawl_parse` tools. Add it to `mcp.json`:
+
+```json
+{
+  "servers": {
+    "firecrawl": {
+      "type": "streamable-http",
+      "url": "https://mcp.firecrawl.dev/v2/mcp",
+      "x-smile-provides": ["web-search"]
+    }
+  }
+}
+```
+
+Firecrawl works without a key at lower rate limits. Adding an
+`Authorization: Bearer <FIRECRAWL_API_KEY>` header raises the limits and adds
+[Firecrawl Alexandria](https://alexandria.firecrawl.dev/?utm_source=smile&utm_medium=integration).
+See the [Firecrawl MCP server docs](https://docs.firecrawl.dev/mcp-server?utm_source=smile&utm_medium=integration)
+for setup details.
+
 > **`x-smile-provides` is a SMILE extension, not a standard MCP field.** It
 > declares the capabilities a server offers so Studio can omit its tools when
 > the provider already covers them natively. The `x-` prefix avoids a collision
