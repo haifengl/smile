@@ -16,7 +16,7 @@ We currently support security fixes for the latest stable release and selected L
 | 3.1.x   | Java 8 / 17   | :white_check_mark: | Supported for Java 8 / 11 / 17 LTS environments      |
 | < 3.1   | Java 8        | :x:                | End-of-Life (EoL) — upgrade to 3.1.x                 |
 
-**End-of-Life (EoL) & Commercial Support Notice:** With the release of SMILE 7.x, the 5.x and 6.x release lines have reached End-of-Life (EoL) and no longer receive public security patches or maintenance updates. Organizations requiring guaranteed 24-hour Critical/High CVE resolution SLAs, security backports, or commercial IP indemnification across supported or legacy versions can obtain a commercial license or OEM maintenance subscription at [https://www.aihalo.dev/licensing.html](https://www.aihalo.dev/licensing.html) or by contacting [sales@aihalo.dev](mailto:sales@aihalo.dev).
+**End-of-Life (EoL) & Commercial Support Notice:** With the release of SMILE 7.x, the 5.x and 6.x release lines have reached End-of-Life (EoL) and no longer receive public security patches or maintenance updates. Organizations requiring guaranteed CVE resolution SLAs, security backports, or commercial IP indemnification across supported or legacy versions can obtain commercial licensing and support at [https://www.aihalo.dev/licensing.html](https://www.aihalo.dev/licensing.html) or by contacting [sales@aihalo.dev](mailto:sales@aihalo.dev).
 
 ## Reporting a Vulnerability
 
