@@ -24,7 +24,7 @@ import { parseChatCompletionDelta, readSseStream } from './inferStream';
  * Requires zero database, zero authentication, and zero external SDK dependencies —
  * streams directly from {@code POST /v1/chat/completions} via SSE.
  */
-export default function StatelessChatBox({ modelId }) {
+export default function StatelessChatBox({ modelId, inferenceBase = '/v1' }) {
   const [messages, setMessages] = useState([]);
   const [input, setInput] = useState('');
   const [streaming, setStreaming] = useState(false);
@@ -68,8 +68,13 @@ export default function StatelessChatBox({ modelId }) {
     abortRef.current = controller;
 
     try {
-      const res = await fetch('/v1/chat/completions', {
+      const apiBase =
+        typeof inferenceBase === 'string' && inferenceBase.trim()
+          ? inferenceBase.trim().replace(/\/+$/, '') || '/v1'
+          : '/v1';
+      const res = await fetch(`${apiBase}/chat/completions`, {
         method: 'POST',
+        credentials: 'include',
         headers: {
           'Content-Type': 'application/json',
           Accept: 'text/event-stream',

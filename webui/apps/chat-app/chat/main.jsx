@@ -17,7 +17,7 @@ function ChatPage() {
   const [hasInferModels, setHasInferModels] = useState(false);
 
   useEffect(() => {
-    if (portalShell.clusterMode) return undefined;
+    if (!portalShell.loaded || portalShell.clusterMode) return undefined;
     let cancelled = false;
     fetch('/v1/models', { credentials: 'include' })
       .then((res) => (res.ok ? res.json() : { data: [] }))
@@ -35,7 +35,7 @@ function ChatPage() {
     return () => {
       cancelled = true;
     };
-  }, [portalShell.clusterMode]);
+  }, [portalShell.loaded, portalShell.clusterMode]);
 
   const localTabs = hasInferModels
     ? [
@@ -52,7 +52,9 @@ function ChatPage() {
         activeTab="chat"
         portalShell={portalShell}
       />
-      <ChatWorkbench />
+      <ChatWorkbench
+        inferenceBase={portalShell.loaded ? (portalShell.inferenceBase || '/v1') : null}
+      />
     </div>
   );
 }

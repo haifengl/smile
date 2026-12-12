@@ -37,7 +37,12 @@ import { normalizePrediction } from './predictionRows';
 import PredictionResults from './PredictionResults';
 import InferActionFooter from './InferActionFooter';
 
-export default function OnnxForm({ modelId, versions = [], defaultVersion = null }) {
+export default function OnnxForm({
+  modelId,
+  versions = [],
+  defaultVersion = null,
+  inferenceBase = '/v1',
+}) {
   const formIdPrefix = `onnx_${useId().replace(/[^a-zA-Z0-9_-]/g, '')}`;
   const [selectedVersion, setSelectedVersion] = useState('');
   const [info, setInfo] = useState(null);
@@ -61,9 +66,14 @@ export default function OnnxForm({ modelId, versions = [], defaultVersion = null
   const pendingRef = useRef([]);
   const flushRafRef = useRef(0);
 
+  const apiBase =
+    typeof inferenceBase === 'string' && inferenceBase.trim()
+      ? inferenceBase.trim().replace(/\/+$/, '') || '/v1'
+      : '/v1';
+
   const modelBasePath = selectedVersion
-    ? `/v1/onnx/${modelId}/versions/${encodeURIComponent(selectedVersion)}`
-    : `/v1/onnx/${modelId}`;
+    ? `${apiBase}/onnx/${modelId}/versions/${encodeURIComponent(selectedVersion)}`
+    : `${apiBase}/onnx/${modelId}`;
 
   useEffect(() => {
     setSelectedVersion('');

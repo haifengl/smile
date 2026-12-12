@@ -89,6 +89,7 @@ export default function SmileForm({
   versions = [],
   defaultVersion = null,
   readOnlyOnlineUpdate = false,
+  inferenceBase = '/v1',
 }) {
   const formIdPrefix = `smile_${useId().replace(/[^a-zA-Z0-9_-]/g, '')}`;
   const [selectedVersion, setSelectedVersion] = useState('');
@@ -114,9 +115,14 @@ export default function SmileForm({
   const pendingRef = useRef([]);
   const flushRafRef = useRef(0);
 
+  const apiBase =
+    typeof inferenceBase === 'string' && inferenceBase.trim()
+      ? inferenceBase.trim().replace(/\/+$/, '') || '/v1'
+      : '/v1';
+
   const modelBasePath = selectedVersion
-    ? `/v1/smile/${modelId}/versions/${encodeURIComponent(selectedVersion)}`
-    : `/v1/smile/${modelId}`;
+    ? `${apiBase}/smile/${modelId}/versions/${encodeURIComponent(selectedVersion)}`
+    : `${apiBase}/smile/${modelId}`;
 
   useEffect(() => {
     setSelectedVersion('');

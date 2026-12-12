@@ -36,6 +36,7 @@ export default function InferWorkbench({
   allowedKinds = ['SMILE', 'ONNX'],
   statelessChat = false,
   readOnlyOnlineUpdate = false,
+  inferenceBase = '/v1',
   models: externalModels = null,
 }) {
   const [models, setModels] = useState(externalModels || []);
@@ -44,14 +45,20 @@ export default function InferWorkbench({
   const [mobileDrawerOpen, setMobileDrawerOpen] = useState(false);
   const [refreshing, setRefreshing] = useState(false);
   const requestIdRef = useRef(0);
+  const queryModelAppliedRef = useRef(false);
 
   const kindsKey = allowedKinds.join(',');
+  const apiBase =
+    typeof inferenceBase === 'string' && inferenceBase.trim()
+      ? inferenceBase.trim().replace(/\/+$/, '') || '/v1'
+      : null;
 
   const fetchModels = useCallback(() => {
+    if (!apiBase) return;
     const requestId = ++requestIdRef.current;
     const kinds = kindsKey ? kindsKey.split(',') : ['SMILE', 'ONNX'];
     setRefreshing(true);
-    fetch('/v1/models', { credentials: 'include' })
+    fetch(`${apiBase}/models`, { credentials: 'include' })
       .then((res) => (res.ok ? res.json() : { data: [] }))
       .catch(() => ({ data: [] }))
       .then((catalog) => {
@@ -69,7 +76,7 @@ export default function InferWorkbench({
           setRefreshing(false);
         }
       });
-  }, [kindsKey]);
+  }, [kindsKey, apiBase]);
 
   useEffect(() => {
     if (Array.isArray(externalModels)) {
@@ -84,11 +91,12 @@ export default function InferWorkbench({
       return undefined;
     }
 
+    if (!apiBase) return undefined;
     fetchModels();
     return () => {
       requestIdRef.current += 1;
     };
-  }, [kindsKey, externalModels, fetchModels]);
+  }, [kindsKey, externalModels, apiBase, fetchModels]);
 
   const selectModel = useCallback((model) => {
     setSelectedModel(model);
@@ -104,13 +112,16 @@ export default function InferWorkbench({
 
   useEffect(() => {
     if (!models.length) return;
-    const params = new URLSearchParams(window.location.search);
-    const queryModelId = params.get('model');
-    if (queryModelId) {
-      const match = models.find((m) => m.id === queryModelId);
-      if (match) {
-        selectModel(match);
-        return;
+    if (!queryModelAppliedRef.current) {
+      const params = new URLSearchParams(window.location.search);
+      const queryModelId = params.get('model');
+      if (queryModelId) {
+        const match = models.find((m) => m.id === queryModelId);
+        if (match) {
+          queryModelAppliedRef.current = true;
+          selectModel(match);
+          return;
+        }
       }
     }
     if (!selectedModel && models.length === 1) {
@@ -209,11 +220,15 @@ export default function InferWorkbench({
                 style={{ display: active ? 'block' : 'none' }}
               >
                 {model.type === 'chat' && statelessChat ? (
-                  <StatelessChatBox modelId={model.id} />
+                  <StatelessChatBox
+                    modelId={model.id}
+                    inferenceBase={apiBase || '/v1'}
+                  />
                 ) : (
                   <InferenceForm
                     model={model}
                     readOnlyOnlineUpdate={readOnlyOnlineUpdate}
+                    inferenceBase={apiBase || '/v1'}
                   />
                 )}
               </div>

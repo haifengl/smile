@@ -19,7 +19,11 @@ import React from 'react';
 import SmileForm from './SmileForm';
 import OnnxForm from './OnnxForm';
 
-export default function InferenceForm({ model, readOnlyOnlineUpdate = false }) {
+export default function InferenceForm({
+  model,
+  readOnlyOnlineUpdate = false,
+  inferenceBase = '/v1',
+}) {
   if (!model) {
     return (
       <div className="flex h-full items-center justify-center p-8 text-sm text-ink-muted">
@@ -33,6 +37,7 @@ export default function InferenceForm({ model, readOnlyOnlineUpdate = false }) {
         modelId={model.id}
         versions={model.versions}
         defaultVersion={model.version}
+        inferenceBase={inferenceBase}
       />
     );
   }
@@ -42,6 +47,7 @@ export default function InferenceForm({ model, readOnlyOnlineUpdate = false }) {
       versions={model.versions}
       defaultVersion={model.version}
       readOnlyOnlineUpdate={readOnlyOnlineUpdate}
+      inferenceBase={inferenceBase}
     />
   );
 }

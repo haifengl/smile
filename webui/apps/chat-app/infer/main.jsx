@@ -50,6 +50,7 @@ function InferPageInner() {
           allowedKinds={['SMILE', 'ONNX']}
           statelessChat={false}
           readOnlyOnlineUpdate={portalShell.readOnlyOnlineUpdate}
+          inferenceBase={portalShell.loaded ? (portalShell.inferenceBase || '/v1') : null}
         />
       )}
     </div>

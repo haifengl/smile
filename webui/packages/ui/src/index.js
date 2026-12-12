@@ -17,7 +17,12 @@
  */
 export { useTheme, readTheme, applyTheme, THEME_STORAGE_KEY, THEME_EVENT } from './theme/useTheme';
 export { default as ThemeToggle } from './theme/ThemeToggle';
-export { usePortalShell } from './shell/usePortalShell';
+export {
+  DEFAULT_SHELL,
+  normalizeInferenceBase,
+  normalizePortalShell,
+  usePortalShell,
+} from './shell/usePortalShell';
 export { default as AppHeader } from './shell/AppHeader';
 export { default as CollapsiblePanel } from './components/CollapsiblePanel';
 export { useCollapsibleSidebar } from './components/useCollapsibleSidebar';

@@ -16,7 +16,7 @@ import ChatHeader from './components/ChatHeader';
 import ChatNavSidebar from './nav/ChatNavSidebar';
 import { createConversation } from './api';
 
-function ChatWorkbenchInner({ defaultModel = null, tools }) {
+function ChatWorkbenchInner({ defaultModel = null, tools, inferenceBase = '/v1' }) {
   const {
     loggedIn,
     agentMode,
@@ -47,11 +47,15 @@ function ChatWorkbenchInner({ defaultModel = null, tools }) {
   }, [selectedModel]);
 
   const blockedBySso = Boolean(!authLoading && (authError || (ssoRequired && !loggedIn)));
+  const apiBase =
+    typeof inferenceBase === 'string' && inferenceBase.trim()
+      ? inferenceBase.trim().replace(/\/+$/, '') || '/v1'
+      : null;
 
   useEffect(() => {
-    if (authLoading || blockedBySso) return undefined;
+    if (authLoading || blockedBySso || !apiBase) return undefined;
     let cancelled = false;
-    fetch('/v1/models', { credentials: 'include' })
+    fetch(`${apiBase}/models`, { credentials: 'include' })
       .then((res) => (res.ok ? res.json() : { data: [] }))
       .catch(() => ({ data: [] }))
       .then((catalog) => {
@@ -72,7 +76,7 @@ function ChatWorkbenchInner({ defaultModel = null, tools }) {
     return () => {
       cancelled = true;
     };
-  }, [authLoading, blockedBySso, defaultModel]);
+  }, [authLoading, blockedBySso, apiBase, defaultModel]);
 
   useEffect(() => {
     if (authLoading || blockedBySso) return;
@@ -152,6 +156,7 @@ function ChatWorkbenchInner({ defaultModel = null, tools }) {
         <ChatApp
           model={selectedModel || undefined}
           tools={tools}
+          inferenceBase={apiBase || '/v1'}
           conversationId={conversationId}
           draftKey={draftKey}
           onEnsureConversation={ensureConversation}

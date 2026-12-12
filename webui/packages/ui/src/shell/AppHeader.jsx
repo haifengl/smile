@@ -42,15 +42,35 @@ export default function AppHeader({
 }) {
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
 
-  const badgeText = portalShell?.clusterMode
-    ? (portalShell.brandBadge || 'Cluster')
+  const rawBadge = portalShell?.clusterMode
+    ? (typeof portalShell.brandBadge === 'string'
+        ? portalShell.brandBadge
+        : (typeof portalShell.brand?.product === 'string' ? portalShell.brand.product : 'Cluster'))
     : productBadge;
+  const badgeText = typeof rawBadge === 'string' && rawBadge.trim() ? rawBadge.trim() : 'Serve';
 
-  const resolvedTabs = portalShell?.clusterMode
-    ? (portalShell.tabs || DEFAULT_CLUSTER_TABS)
+  const brandName =
+    portalShell?.clusterMode && typeof portalShell.brandName === 'string' && portalShell.brandName.trim()
+      ? portalShell.brandName.trim()
+      : 'SMILE';
+
+  const logoSrc =
+    portalShell?.clusterMode && typeof portalShell.logoUrl === 'string' && portalShell.logoUrl.trim()
+      ? portalShell.logoUrl.trim()
+      : '/smile.png';
+
+  const rawTabs = portalShell?.clusterMode
+    ? (Array.isArray(portalShell.tabs) ? portalShell.tabs : DEFAULT_CLUSTER_TABS)
     : tabs;
+  const resolvedTabs = Array.isArray(rawTabs)
+    ? rawTabs.filter((tab) => tab && typeof tab === 'object' && tab.enabled !== false)
+    : [];
 
   const portalUser = portalShell?.user;
+  const portalUserLabel = portalUser
+    ? (portalUser.displayName || portalUser.display_name || portalUser.email || portalUser.subject)
+    : '';
+  const portalUserIsAdmin = Boolean(portalUser?.isAdmin ?? portalUser?.admin);
 
   return (
     <>
@@ -62,13 +82,13 @@ export default function AppHeader({
             className="flex items-center gap-2 text-ink no-underline hover:text-ink"
           >
             <img
-              src="/smile.png"
-              alt="SMILE"
+              src={logoSrc}
+              alt={brandName}
               width="28"
               height="28"
               className="h-7 w-7 shrink-0 rounded-md object-contain"
             />
-            <span className="text-base font-bold tracking-[-0.04em] text-ink">SMILE</span>
+            <span className="text-base font-bold tracking-[-0.04em] text-ink">{brandName}</span>
             <span className="rounded-full bg-accent-soft px-2 py-0.5 text-[11px] font-bold uppercase tracking-[0.06em] text-accent">
               {badgeText}
             </span>
@@ -109,9 +129,9 @@ export default function AppHeader({
           {portalShell?.clusterMode && portalUser ? (
             <div className="hidden sm:flex items-center gap-2 rounded-lg border border-line bg-surface-elevated px-2.5 py-1 text-xs">
               <span className="max-w-[140px] truncate font-medium text-ink">
-                {portalUser.display_name || portalUser.email || portalUser.subject}
+                {portalUserLabel}
               </span>
-              {portalUser.admin ? (
+              {portalUserIsAdmin ? (
                 <span className="rounded-full bg-accent-soft px-1.5 py-0.5 text-[10px] font-bold uppercase tracking-wider text-accent">
                   Admin
                 </span>

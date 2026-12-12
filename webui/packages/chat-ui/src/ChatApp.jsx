@@ -33,12 +33,6 @@ const server = {
   avatar: InternetIcon,
 };
 
-const client = new OpenAI({
-  baseURL: `${window.location.origin}/v1`,
-  apiKey: 'not-needed',
-  dangerouslyAllowBrowser: true,
-});
-
 const WELCOME_TEXT =
   'Hello! How are you today? As a helpful, respectful and honest assistant, I am happy to serve you.';
 
@@ -117,12 +111,29 @@ async function* withStreamIdleTimeout(stream, controller, timeouts) {
 export default function ChatApp({
   model,
   tools,
+  inferenceBase = '/v1',
   conversationId,
   draftKey = 0,
   onEnsureConversation,
   onActivity,
 }) {
   const { user, loggedIn } = useAuth();
+
+  const apiBase =
+    typeof inferenceBase === 'string' && inferenceBase.trim()
+      ? inferenceBase.trim().replace(/\/+$/, '') || '/v1'
+      : '/v1';
+
+  const client = useMemo(
+    () =>
+      new OpenAI({
+        baseURL: `${window.location.origin}${apiBase}`,
+        apiKey: 'not-needed',
+        dangerouslyAllowBrowser: true,
+        fetch: (url, init) => fetch(url, { ...init, credentials: 'include' }),
+      }),
+    [apiBase]
+  );
 
   const userPersona = useMemo(
     () => ({
@@ -339,6 +350,7 @@ export default function ChatApp({
       }
     },
     [
+      client,
       conversationId,
       ensureActiveConversation,
       model,

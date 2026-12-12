@@ -15,7 +15,7 @@
     "dev:serve-infer": "npm --workspace=@smile/app-serve-infer run dev",
     "dev:serve-jvm": "npm --workspace=@smile/app-serve-jvm run dev",
     "dev:chat-app": "npm --workspace=@smile/app-chat-app run dev",
-    "test": "node --test packages/infer-ui/src/imagenetTopK.test.js packages/infer-ui/src/inferStream.test.js packages/infer-ui/src/modelCatalog.test.js packages/infer-ui/src/shap/shapUtils.test.js packages/chat-ui/src/thinkingUtils.test.js"
+    "test": "node --test packages/ui/src/shell/usePortalShell.test.js packages/infer-ui/src/imagenetTopK.test.js packages/infer-ui/src/inferStream.test.js packages/infer-ui/src/modelCatalog.test.js packages/infer-ui/src/shap/shapUtils.test.js packages/chat-ui/src/thinkingUtils.test.js"
   },
   "dependencies": {
     "@fontsource/ibm-plex-mono": "^5.3.2",
