@@ -27,9 +27,11 @@ import java.time.Instant;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionException;
+import java.util.concurrent.Future;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
 import jakarta.inject.Inject;
@@ -103,7 +105,7 @@ public class ChatProxyResource {
 
     /**
      * Internal HTTP header recognized alongside {@link InternalAgentAuth#HEADER_TOKEN}
-     * on loopback calls from {@code ioa.kirin.LocalChatCompletions}.
+     * on loopback calls from a server-side agent plugin.
      */
     public static final String INTERNAL_AGENT_HEADER = InternalAgentAuth.HEADER_INTERNAL_AGENT;
 
@@ -174,7 +176,9 @@ public class ChatProxyResource {
             String id = newCompletionId();
             long created = Instant.now().getEpochSecond();
             String modelName = request.model != null && !request.model.isBlank() ? request.model : "default";
-            ChatCompletion completion = agentBridge.complete(oauthUser, request, localPort, modelName, null);
+            ChatAgentBridge.AgentTurnContext turnContext = buildTurnContext(request, authContext, oauthUser);
+            ChatCompletion completion = agentBridge.complete(
+                    oauthUser, request, localPort, modelName, turnContext, null, null);
             if (completion != null && !internalHop) {
                 if (conversation != null) {
                     conversation.agentMode = true;
@@ -189,8 +193,9 @@ public class ChatProxyResource {
 
         Message[] resolvedMessages = resolveMediaForUpstream(request.messages, callerUserId, callerIp);
         byte[] payload = encodeUpstreamPayload(request, resolvedMessages, false);
+        String sessionId = resolveSessionId(request, headers);
         Map<String, String> extraHeaders = upstreamAuthSupplier.headers(
-                new UpstreamRequestContext("POST", "/v1/chat/completions", request.conversation, authContext, headers));
+                new UpstreamRequestContext("POST", "/v1/chat/completions", sessionId, authContext, headers));
 
         HttpResponse<byte[]> upstream = upstreamClient.forward(
                 "POST",
@@ -245,14 +250,16 @@ public class ChatProxyResource {
         String modelName = request.model != null && !request.model.isBlank() ? request.model : "default";
 
         if (useKirin && (initialUser != null || pendingPrincipal != null)) {
+            ChatAgentBridge.AgentTurnContext turnContext = buildTurnContext(request, authContext, initialUser);
             return streamKirinAgent(
-                    initialUser, pendingPrincipal, callerIp, userAgent,
+                    initialUser, pendingPrincipal, turnContext, callerIp, userAgent,
                     request, newCompletionId(), Instant.now().getEpochSecond(), modelName, localPort);
         }
 
         // Capture upstream auth headers on request thread (AuthContext is request-scoped).
+        String sessionId = resolveSessionId(request, headers);
         Map<String, String> capturedHeaders = upstreamAuthSupplier.headers(
-                new UpstreamRequestContext("POST", "/v1/chat/completions", request.conversation, authContext, headers));
+                new UpstreamRequestContext("POST", "/v1/chat/completions", sessionId, authContext, headers));
 
         return Multi.createFrom().emitter(emitter -> {
             AtomicReference<CompletableFuture<HttpResponse<InputStream>>> futureRef = new AtomicReference<>();
@@ -389,6 +396,7 @@ public class ChatProxyResource {
     private Multi<String> streamKirinAgent(
             User initialUser,
             OidcPrincipal pendingPrincipal,
+            ChatAgentBridge.AgentTurnContext initialTurnContext,
             String callerIp,
             String userAgent,
             CompletionRequest request,
@@ -399,7 +407,15 @@ public class ChatProxyResource {
     ) {
         return Multi.createFrom().emitter(emitter -> {
             AtomicBoolean isFirst = new AtomicBoolean(true);
-            executor.supplyAsync(() -> {
+            AtomicReference<Future<?>> taskRef = new AtomicReference<>();
+            emitter.onTermination(() -> {
+                Future<?> task = taskRef.getAndSet(null);
+                if (task != null && !task.isDone()) {
+                    task.cancel(true);
+                }
+            });
+
+            Future<?> submitted = executor.submit(() -> {
                 try {
                     User oauthUser = initialUser;
                     if (oauthUser == null && pendingPrincipal != null && userService != null) {
@@ -408,11 +424,14 @@ public class ChatProxyResource {
                     Long callerUserId = oauthUser != null ? oauthUser.id : null;
                     Conversation conversation = newConversation(
                             callerIp, userAgent, callerUserId, request.model, true);
+                    ChatAgentBridge.AgentTurnContext effectiveContext = enrichTurnContext(
+                            initialTurnContext, oauthUser);
                     ChatCompletion completion = agentBridge.complete(
                             oauthUser,
                             request,
                             localPort,
                             modelName,
+                            effectiveContext,
                             chunk -> {
                                 if (emitter.isCancelled() || chunk == null || chunk.isEmpty()) {
                                     return;
@@ -421,6 +440,16 @@ public class ChatProxyResource {
                                 var delta = first
                                         ? new ChatCompletionChunk.Delta("assistant", chunk)
                                         : new ChatCompletionChunk.Delta(null, chunk);
+                                var choice = new ChatCompletionChunk.Choice(0, delta, null, null);
+                                var event = new ChatCompletionChunk(
+                                        id, "chat.completion.chunk", created, modelName, List.of(choice));
+                                emitter.emit(toJson(event));
+                            },
+                            status -> {
+                                if (emitter.isCancelled() || status == null || status.isBlank()) {
+                                    return;
+                                }
+                                var delta = ChatCompletionChunk.Delta.status(status.trim());
                                 var choice = new ChatCompletionChunk.Choice(0, delta, null, null);
                                 var event = new ChatCompletionChunk(
                                         id, "chat.completion.chunk", created, modelName, List.of(choice));
@@ -447,14 +476,18 @@ public class ChatProxyResource {
                         emitter.emit("[DONE]");
                         emitter.complete();
                     }
-                    return completion;
                 } catch (Throwable t) {
                     if (!emitter.isCancelled()) {
                         emitter.fail(t);
                     }
-                    return null;
+                } finally {
+                    taskRef.set(null);
                 }
             });
+            taskRef.set(submitted);
+            if (emitter.isCancelled()) {
+                submitted.cancel(true);
+            }
         });
     }
 
@@ -888,12 +921,68 @@ public class ChatProxyResource {
             item.conversationId = conversationId;
             item.role = Role.assistant.toString();
             item.content = assistantContent;
+            if (modelId != null && !modelId.isBlank()) {
+                item.modelId = modelId.trim();
+            }
+            item.agentMode = agentMode;
             item.persist();
         }
 
         if (userMessageText != null) {
             conversationService.touchAfterMessage(conversation, userMessageText);
         }
+    }
+
+    /**
+     * Builds an immutable {@link ChatAgentBridge.AgentTurnContext} from the incoming
+     * request and caller authentication context.
+     */
+    public static ChatAgentBridge.AgentTurnContext buildTurnContext(
+            CompletionRequest request, AuthContext authContext, User resolvedUser) {
+        String convId = (request != null && request.conversation != null && !request.conversation.isBlank())
+                ? request.conversation.trim()
+                : null;
+        OidcPrincipal principal = authContext != null ? authContext.oidcPrincipal() : null;
+        String subject = principal != null && principal.subject() != null && !principal.subject().isBlank()
+                ? principal.subject()
+                : (resolvedUser != null ? resolvedUser.externalId : null);
+        String email = principal != null && principal.email() != null && !principal.email().isBlank()
+                ? principal.email()
+                : (resolvedUser != null ? resolvedUser.email : null);
+        Set<String> roles = principal != null ? principal.roles() : Set.of();
+        return new ChatAgentBridge.AgentTurnContext(convId, subject, email, roles);
+    }
+
+    private static ChatAgentBridge.AgentTurnContext enrichTurnContext(
+            ChatAgentBridge.AgentTurnContext base, User resolvedUser) {
+        if (base == null) {
+            return new ChatAgentBridge.AgentTurnContext(
+                    null,
+                    resolvedUser != null ? resolvedUser.externalId : null,
+                    resolvedUser != null ? resolvedUser.email : null,
+                    Set.of());
+        }
+        if ((base.subject() != null && base.email() != null) || resolvedUser == null) {
+            return base;
+        }
+        return new ChatAgentBridge.AgentTurnContext(
+                base.conversationId(),
+                base.subject() != null ? base.subject() : resolvedUser.externalId,
+                base.email() != null ? base.email() : resolvedUser.email,
+                base.roles());
+    }
+
+    private static String resolveSessionId(CompletionRequest request, HttpHeaders headers) {
+        if (request != null && request.conversation != null && !request.conversation.isBlank()) {
+            return request.conversation.trim();
+        }
+        if (headers != null) {
+            String headerSession = headers.getHeaderString("x-session-id");
+            if (headerSession != null && !headerSession.isBlank()) {
+                return headerSession.trim();
+            }
+        }
+        return null;
     }
 
     private String toJson(Object value) {

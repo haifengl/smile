@@ -17,8 +17,14 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.Consumer;
 import java.util.function.Predicate;
+import io.smallrye.mutiny.subscription.Cancellable;
 import io.vertx.core.http.HttpServerRequest;
 import io.vertx.core.net.SocketAddress;
 import io.vertx.ext.web.RoutingContext;
@@ -27,6 +33,7 @@ import jakarta.ws.rs.core.HttpHeaders;
 import jakarta.ws.rs.core.MediaType;
 import jakarta.ws.rs.core.MultivaluedHashMap;
 import jakarta.ws.rs.core.MultivaluedMap;
+import org.eclipse.microprofile.context.ManagedExecutor;
 import tools.jackson.databind.ObjectMapper;
 import org.junit.jupiter.api.Test;
 import smile.auth.AuthConfig;
@@ -124,6 +131,21 @@ public class OAuthAndAgentGateTest {
         assertTrue(ctx.isBearerTokenAuth());
         assertTrue(ctx.hasAdminRole());
         assertFalse(ctx.isOAuthUser());
+
+        // Cold-cache browser OIDC session (user == null pending lazy upsert) MUST still qualify
+        ctx.setOidcPrincipal(browserPrincipal, null);
+        assertTrue(ctx.isLoggedIn());
+        assertNull(ctx.user());
+        assertTrue(ctx.isOidcAuthenticated());
+        assertFalse(ctx.isBearerTokenAuth());
+        assertTrue(ctx.isOAuthUser());
+
+        // Cold-cache Bearer JWT caller (user == null, fromBearerToken == true) MUST NOT qualify
+        ctx.setOidcPrincipal(bearerPrincipal, null);
+        assertTrue(ctx.isLoggedIn());
+        assertNull(ctx.user());
+        assertTrue(ctx.isBearerTokenAuth());
+        assertFalse(ctx.isOAuthUser());
     }
 
     @Test
@@ -207,7 +229,26 @@ public class OAuthAndAgentGateTest {
         authContext.setUser(msUser, false);
         assertTrue(resource.shouldRouteToKirinAgent(normalHeaders, plainRequest));
 
-        // 5b. Runtime kill-switch (smile.chat.agent.enabled=false) -> false even for OAuth user
+        // 5b. Cold-cache cluster OIDC browser session (user == null, fromBearerToken == false) -> true
+        OidcPrincipal coldBrowserPrincipal = new OidcPrincipal(
+                "https://idp.corp.example", "dave", "oidc:idp:dave",
+                "dave@corp.example", "Dave", null, Set.of("analyst"),
+                false, null, Instant.now().plusSeconds(3600), false);
+        authContext.setOidcPrincipal(coldBrowserPrincipal, null);
+        assertTrue(resource.shouldRouteToKirinAgent(normalHeaders, plainRequest));
+
+        // 5c. Cold-cache M2M Bearer JWT (user == null, fromBearerToken == true) -> false
+        OidcPrincipal coldBearerPrincipal = new OidcPrincipal(
+                "https://idp.corp.example", "svc-api", "oidc:idp:svc-api",
+                null, "svc-api", null, Set.of("smile-admin"),
+                true, null, Instant.now().plusSeconds(3600), true);
+        authContext.setOidcPrincipal(coldBearerPrincipal, null);
+        assertFalse(resource.shouldRouteToKirinAgent(normalHeaders, plainRequest));
+
+        // Restore OAuth user for kill-switch and NoOp checks
+        authContext.setUser(msUser, false);
+
+        // 5d. Runtime kill-switch (smile.chat.agent.enabled=false) -> false even for OAuth user
         resource.agentEnabled = false;
         assertFalse(resource.shouldRouteToKirinAgent(normalHeaders, plainRequest));
         resource.agentEnabled = true;
@@ -215,6 +256,87 @@ public class OAuthAndAgentGateTest {
         // 6. Non-GPU build (NoOpChatAgentBridge) -> false even for OAuth user
         resource.agentBridge = new NoOpChatAgentBridge();
         assertFalse(resource.shouldRouteToKirinAgent(normalHeaders, plainRequest));
+    }
+
+    @Test
+    public void testStreamKirinAgentCancelsInFlightWorkerOnClientDisconnect() throws Exception {
+        ChatProxyResource resource = new ChatProxyResource();
+        AuthContext authContext = new AuthContext();
+        OidcPrincipal browserPrincipal = new OidcPrincipal(
+                "https://idp.corp.example", "erin", "oidc:idp:erin",
+                "erin@corp.example", "Erin", null, Set.of("analyst"),
+                false, null, Instant.now().plusSeconds(3600), false);
+        authContext.setOidcPrincipal(browserPrincipal, null);
+        resource.authContext = authContext;
+        resource.routingContext = mockRoutingContext("127.0.0.1");
+
+        CountDownLatch started = new CountDownLatch(1);
+        CountDownLatch interrupted = new CountDownLatch(1);
+        AtomicBoolean sawInterruptedException = new AtomicBoolean(false);
+
+        resource.agentBridge = new ChatAgentBridge() {
+            @Override
+            public boolean isAvailable() {
+                return true;
+            }
+
+            @Override
+            public Optional<OAuthAppCredentials> resolveOAuthCredentials(
+                    AuthProviderKind provider, String id, String secret, String tenant) {
+                return Optional.empty();
+            }
+
+            @Override
+            public void onOAuthLogin(User user, OAuthLoginPayload payload) {
+            }
+
+            @Override
+            public ChatCompletion complete(
+                    User user, CompletionRequest req, int port, String model, Consumer<String> sink) {
+                return complete(user, req, port, model, null, sink, null);
+            }
+
+            @Override
+            public ChatCompletion complete(
+                    User user, CompletionRequest req, int port, String model,
+                    AgentTurnContext context, Consumer<String> chunkSink, Consumer<String> statusSink) {
+                started.countDown();
+                try {
+                    Thread.sleep(30_000L);
+                } catch (InterruptedException e) {
+                    sawInterruptedException.set(true);
+                    Thread.currentThread().interrupt();
+                    interrupted.countDown();
+                }
+                return null;
+            }
+        };
+
+        ExecutorService pool = Executors.newSingleThreadExecutor();
+        try {
+            ManagedExecutor managedExecutor = (ManagedExecutor) Proxy.newProxyInstance(
+                    ManagedExecutor.class.getClassLoader(),
+                    new Class<?>[] { ManagedExecutor.class },
+                    (proxy, method, args) -> method.invoke(pool, args));
+            setField(resource, "executor", managedExecutor);
+            setField(resource, "objectMapper", new ObjectMapper());
+
+            CompletionRequest req = new CompletionRequest();
+            req.model = "test-model";
+            req.stream = true;
+            req.messages = new Message[] { new Message(Role.user, "Long running tool call") };
+
+            Cancellable sub = resource.completeStream(stubHeaders(null), req)
+                    .subscribe().with(item -> { }, err -> { });
+
+            assertTrue(started.await(5, TimeUnit.SECONDS), "Agent worker should have started");
+            sub.cancel();
+            assertTrue(interrupted.await(5, TimeUnit.SECONDS),
+                    "Cancelling SSE stream must interrupt the in-flight agent worker thread");
+            assertTrue(sawInterruptedException.get());
+        } finally {
+            pool.shutdownNow();
+        }
     }
 
     @Test
@@ -385,6 +507,57 @@ public class OAuthAndAgentGateTest {
         assertEquals(Boolean.TRUE, resp.googleEnabled());
         assertEquals(Boolean.TRUE, resp.microsoftEnabled());
         assertEquals("google", resp.user().authProvider());
+    }
+
+    @Test
+    public void testAgentTurnContextAndStatusDeltaSerialization() throws Exception {
+        AuthContext authContext = new AuthContext();
+        User oidcUser = new User();
+        oidcUser.id = 77L;
+        oidcUser.externalId = "oidc:abcd1234abcd1234:alice";
+        oidcUser.email = "alice@corp.example";
+        oidcUser.displayName = "Alice";
+        oidcUser.authProvider = AuthProviderKind.OIDC;
+        OidcPrincipal principal = new OidcPrincipal(
+                "https://idp.corp.example", "sub-alice", oidcUser.externalId,
+                oidcUser.email, oidcUser.displayName, null, Set.of("smile-admin", "analyst"),
+                true, 77L, Instant.now().plusSeconds(3600), false);
+        authContext.setOidcPrincipal(principal, oidcUser);
+
+        CompletionRequest req = new CompletionRequest();
+        req.conversation = "conv_42";
+        req.messages = new Message[] { new Message(Role.user, "Hello") };
+
+        ChatAgentBridge.AgentTurnContext ctx = ChatProxyResource.buildTurnContext(req, authContext, oidcUser);
+        assertEquals("conv_42", ctx.conversationId());
+        assertEquals("sub-alice", ctx.subject());
+        assertEquals("alice@corp.example", ctx.email());
+        assertEquals(Set.of("smile-admin", "analyst"), ctx.roles());
+
+        // Backward-compatible default overload delegates cleanly to the 5-arg complete(...)
+        java.util.concurrent.atomic.AtomicBoolean fiveArgCalled = new java.util.concurrent.atomic.AtomicBoolean(false);
+        ChatAgentBridge legacyBridge = new ChatAgentBridge() {
+            @Override public boolean isAvailable() { return true; }
+            @Override public Optional<OAuthAppCredentials> resolveOAuthCredentials(
+                    AuthProviderKind provider, String id, String secret, String tenant) { return Optional.empty(); }
+            @Override public void onOAuthLogin(User user, OAuthLoginPayload payload) { }
+            @Override public ChatCompletion complete(
+                    User user, CompletionRequest r, int port, String model, Consumer<String> sink) {
+                fiveArgCalled.set(true);
+                return null;
+            }
+        };
+        legacyBridge.complete(oidcUser, req, 8080, "demo", ctx, s -> {}, s -> {});
+        assertTrue(fiveArgCalled.get());
+
+        // Status delta serializes cleanly without null fields
+        ObjectMapper mapper = new ObjectMapper();
+        ChatCompletionChunk statusChunk = new ChatCompletionChunk(
+                "chatcmpl-1", "chat.completion.chunk", 1L, "demo",
+                List.of(new ChatCompletionChunk.Choice(0, ChatCompletionChunk.Delta.status("Searching web…"), null, null)));
+        String json = mapper.writeValueAsString(statusChunk);
+        assertTrue(json.contains("\"status\":\"Searching web…\""), json);
+        assertFalse(json.contains("\"content\""), json);
     }
 
     private static HttpHeaders stubHeaders(String internalAgentHeader) {

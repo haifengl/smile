@@ -51,4 +51,12 @@ public class ConversationItem extends PanacheEntityBase {
     /** The message body: plain text, or OpenAI-style content-parts JSON. */
     @Column(nullable = false, columnDefinition = "TEXT")
     public String content;
+
+    /** Optional model id that produced this message turn. */
+    @Column(name = "model_id", length = 256)
+    public String modelId;
+
+    /** Whether server-side agent mode produced this message turn. */
+    @Column(name = "agent_mode", nullable = false)
+    public boolean agentMode = false;
 }

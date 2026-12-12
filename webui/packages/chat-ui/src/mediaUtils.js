@@ -102,6 +102,8 @@ export async function uploadMedia(conversationId, file) {
   form.append('role', 'user')
   const response = await fetch(`/api/v1/conversations/${conversationId}/content`, {
     method: 'POST',
+    credentials: 'include',
+    headers: { 'X-Smile-Requested-With': 'fetch' },
     body: form,
   })
   if (!response.ok) {

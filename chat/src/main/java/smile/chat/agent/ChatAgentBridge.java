@@ -18,6 +18,7 @@
 package smile.chat.agent;
 
 import java.util.Optional;
+import java.util.Set;
 import java.util.function.Consumer;
 import smile.auth.AuthProviderKind;
 import smile.auth.User;
@@ -113,13 +114,40 @@ public interface ChatAgentBridge {
     void onOAuthLogin(User user, OAuthLoginPayload payload);
 
     /**
+     * Per-turn caller and conversation context passed into {@link #complete}
+     * so agent plugins can propagate session stickiness ({@code x-session-id})
+     * and caller identity across multi-round tool execution.
+     *
+     * @param conversationId optional external conversation id ({@code conv_<id>}).
+     * @param subject        authenticated caller subject / external id (may be {@code null}).
+     * @param email          authenticated caller email address (may be {@code null}).
+     * @param roles          immutable set of caller role names (never {@code null}).
+     */
+    record AgentTurnContext(
+            String conversationId,
+            String subject,
+            String email,
+            Set<String> roles
+    ) {
+        /** Empty context when no conversation or caller metadata is present. */
+        public static final AgentTurnContext EMPTY = new AgentTurnContext(null, null, null, Set.of());
+
+        public AgentTurnContext {
+            conversationId = (conversationId != null && !conversationId.isBlank()) ? conversationId.trim() : null;
+            subject = (subject != null && !subject.isBlank()) ? subject.trim() : null;
+            email = (email != null && !email.isBlank()) ? email.trim() : null;
+            roles = roles == null ? Set.of() : Set.copyOf(roles);
+        }
+    }
+
+    /**
      * Executes a multi-turn {@code kirin} agent completion for the authenticated
      * OAuth user, streaming assistant text chunks to {@code chunkSink} when non-null.
      *
-     * @param user        authenticated OAuth user ({@code GOOGLE} or {@code MICROSOFT}).
+     * @param user        authenticated OAuth user ({@code GOOGLE}, {@code MICROSOFT}, or {@code OIDC}).
      * @param request     incoming chat completion request.
-     * @param localPort   local HTTP port of {@code smile-serve} for LLM loopback.
-     * @param loadedModel loaded model ID from {@code ChatService}.
+     * @param localPort   local HTTP port of {@code smile-chat} for LLM loopback.
+     * @param loadedModel loaded model ID.
      * @param chunkSink   optional consumer receiving streamed text chunks.
      * @return completed {@link ChatCompletion}.
      */
@@ -130,4 +158,51 @@ public interface ChatAgentBridge {
             String loadedModel,
             Consumer<String> chunkSink
     );
+
+    /**
+     * Executes a multi-turn agent completion with caller and conversation context.
+     *
+     * @param user        authenticated OAuth user.
+     * @param request     incoming chat completion request.
+     * @param localPort   local HTTP port of {@code smile-chat} for LLM loopback.
+     * @param loadedModel loaded model ID.
+     * @param context     caller and conversation metadata (may be {@code null}).
+     * @param chunkSink   optional consumer receiving streamed text chunks.
+     * @return completed {@link ChatCompletion}.
+     */
+    default ChatCompletion complete(
+            User user,
+            CompletionRequest request,
+            int localPort,
+            String loadedModel,
+            AgentTurnContext context,
+            Consumer<String> chunkSink
+    ) {
+        return complete(user, request, localPort, loadedModel, context, chunkSink, null);
+    }
+
+    /**
+     * Executes a multi-turn agent completion with caller and conversation context,
+     * streaming both assistant text chunks and concise tool progress status messages.
+     *
+     * @param user        authenticated OAuth user.
+     * @param request     incoming chat completion request.
+     * @param localPort   local HTTP port of {@code smile-chat} for LLM loopback.
+     * @param loadedModel loaded model ID.
+     * @param context     caller and conversation metadata (may be {@code null}).
+     * @param chunkSink   optional consumer receiving streamed text chunks.
+     * @param statusSink  optional consumer receiving concise live tool progress indicators.
+     * @return completed {@link ChatCompletion}.
+     */
+    default ChatCompletion complete(
+            User user,
+            CompletionRequest request,
+            int localPort,
+            String loadedModel,
+            AgentTurnContext context,
+            Consumer<String> chunkSink,
+            Consumer<String> statusSink
+    ) {
+        return complete(user, request, localPort, loadedModel, chunkSink);
+    }
 }

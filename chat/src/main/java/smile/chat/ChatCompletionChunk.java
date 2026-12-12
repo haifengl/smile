@@ -89,29 +89,44 @@ public record ChatCompletionChunk(
      * @param toolCalls incremental tool-call deltas.
      * @param reasoningContent a fragment of the model's reasoning ({@code reasoning_content}, as vLLM and DeepSeek send it),
      *                  {@code null} when the chunk carries answer text.
+     * @param status    optional concise tool-execution progress indicator emitted during server-side agent turns.
      */
     @JsonInclude(JsonInclude.Include.NON_NULL)
     @JsonNaming(PropertyNamingStrategies.SnakeCaseStrategy.class)
-    public record Delta(String role, String content, List<ToolCallDelta> toolCalls, String reasoningContent) {
+    public record Delta(String role, String content, List<ToolCallDelta> toolCalls, String reasoningContent, String status) {
         /**
-         * Delta without reasoning.
+         * Delta without status.
+         */
+        public Delta(String role, String content, List<ToolCallDelta> toolCalls, String reasoningContent) {
+            this(role, content, toolCalls, reasoningContent, null);
+        }
+
+        /**
+         * Delta without reasoning or status.
          */
         public Delta(String role, String content, List<ToolCallDelta> toolCalls) {
-            this(role, content, toolCalls, null);
+            this(role, content, toolCalls, null, null);
         }
 
         /**
          * Text-only delta (no tool calls).
          */
         public Delta(String role, String content) {
-            this(role, content, null, null);
+            this(role, content, null, null, null);
         }
 
         /**
          * A fragment of reasoning.
          */
         public static Delta reasoning(String role, String text) {
-            return new Delta(role, null, null, text);
+            return new Delta(role, null, null, text, null);
+        }
+
+        /**
+         * A concise live status update from a server-side agent tool step.
+         */
+        public static Delta status(String status) {
+            return new Delta(null, null, null, null, status);
         }
     }
 }

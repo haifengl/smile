@@ -79,11 +79,18 @@ public class AuthContext {
      * {@code true} strictly when authenticated via browser Google, Microsoft, or OIDC
      * SSO session (never {@code true} for unauthenticated guests, localhost auto-login
      * {@code me}, or M2M {@code Authorization: Bearer} API callers).
+     *
+     * <p>A verified non-bearer {@link OidcPrincipal} qualifies even while {@code user}
+     * is still {@code null} pending lazy database upsert on a cold cache.
      */
     public boolean isOAuthUser() {
+        if (localMeAuto || isBearerTokenAuth()) {
+            return false;
+        }
+        if (oidcPrincipal != null) {
+            return true;
+        }
         return user != null
-                && !localMeAuto
-                && !isBearerTokenAuth()
                 && (user.authProvider == AuthProviderKind.GOOGLE
                     || user.authProvider == AuthProviderKind.MICROSOFT
                     || user.authProvider == AuthProviderKind.OIDC);

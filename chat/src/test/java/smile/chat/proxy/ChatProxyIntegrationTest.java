@@ -182,18 +182,10 @@ public class ChatProxyIntegrationTest {
     @Test
     public void testChatAgentBridgeWiredCleanly() {
         assertNotNull(agentBridge);
-        boolean kirinPresent;
-        try {
-            Class.forName("ioa.kirin.KirinAgentBridge");
-            kirinPresent = true;
-        } catch (ClassNotFoundException e) {
-            kirinPresent = false;
-        }
-        if (kirinPresent) {
-            assertTrue(agentBridge.isAvailable());
-            assertFalse(agentBridge instanceof NoOpChatAgentBridge);
-        } else {
+        if (agentBridge instanceof NoOpChatAgentBridge) {
             assertFalse(agentBridge.isAvailable());
+        } else {
+            assertTrue(agentBridge.isAvailable());
         }
     }
 
