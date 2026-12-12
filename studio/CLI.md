@@ -13,6 +13,7 @@ the launcher routes to one of:
 | `smile predict …` | **Predict** on a file using a saved model             |
 | `smile serve …` | **Serve** a saved model as an HTTP prediction service |
 | `smile hub …` | Start the always-on **Agent Hub & Bot** service ([BOT.md](BOT.md)) |
+| `smile sso …` | Manage **Enterprise OIDC SSO** sessions (`login`, `status`, `logout`, `test`) |
 
 ---
 
@@ -105,9 +106,34 @@ args[0]   →  destination
 "train"   →  smile.shell.Train   (picocli)
 "predict" →  smile.shell.Predict (picocli)
 "serve"   →  smile.shell.Serve   (picocli)
+"hub"     →  smile.shell.Hub     (picocli)
+"plugin"  →  smile.shell.PluginCommand (picocli)
+"sso"     →  smile.shell.Sso     (picocli)
 "scala"   →  smile.shell.ScalaREPL.start()
 "shell"   →  smile.shell.JShell.start()
 (other)   →  smile.studio.SmileStudio.start()
+```
+
+### Enterprise SSO (`smile sso`)
+
+Manage Enterprise OIDC SSO sessions configured in `~/.smile/sso.json` (requires a commercial license):
+
+```bash
+# Interactive PKCE loopback sign-in (opens system browser)
+smile sso login corp-okta
+
+# RFC 8628 Device Authorization Grant for headless / SSH environments
+smile sso login corp-okta --device --timeout 180
+
+# Show session status for one or all configured profiles
+smile sso status
+smile sso status corp-okta
+
+# Verify OIDC discovery and token acquisition
+smile sso test corp-okta
+
+# Clear persisted tokens and sign out
+smile sso logout corp-okta
 ```
 
 The system property `smile.home` points to the distribution root and

@@ -148,19 +148,101 @@ public final class StudioConfig {
      * @param port            the HTTP port (default {@value #DEFAULT_HUB_PORT}).
      * @param adminToken      the bearer token for {@code /v1/admin/*} endpoints.
      * @param keepAliveOnExit whether to leave the local Agent Hub running when Studio closes.
+     * @param baseUrl         optional explicit HTTP/HTTPS base URL for a remote Agent Hub.
+     * @param ssoProfile      optional Enterprise OIDC SSO profile ID from {@code sso.json}.
+     * @param oidcResource    optional RFC 8707 OIDC resource URI for Agent Hub audience scoping.
      */
-    public record AgentHub(boolean autoStart, String host, int port, String adminToken, boolean keepAliveOnExit) {
+    public record AgentHub(
+            boolean autoStart,
+            String host,
+            int port,
+            String adminToken,
+            boolean keepAliveOnExit,
+            String baseUrl,
+            String ssoProfile,
+            String oidcResource
+    ) {
+        /** Normalizes optional HTTPS/OIDC fields. */
+        public AgentHub {
+            baseUrl = (baseUrl == null || baseUrl.isBlank()) ? null : baseUrl.trim().replaceAll("/+$", "");
+            ssoProfile = (ssoProfile == null || ssoProfile.isBlank()) ? null : ssoProfile.trim();
+            oidcResource = (oidcResource == null || oidcResource.isBlank()) ? null : oidcResource.trim();
+        }
+
+        /** Backwards-compatible 5-arg constructor without explicit {@code baseUrl} or OIDC SSO fields. */
+        public AgentHub(boolean autoStart, String host, int port, String adminToken, boolean keepAliveOnExit) {
+            this(autoStart, host, port, adminToken, keepAliveOnExit, null, null, null);
+        }
+
+        /** Returns {@code true} when this Agent Hub configuration authenticates via Enterprise OIDC SSO. */
+        public boolean usesOidc() {
+            return ssoProfile != null && !ssoProfile.isBlank();
+        }
+
+        /** Returns the effective Hub base URL (explicit {@code baseUrl}, or {@code http://<host>:<port>}). */
+        public String effectiveBaseUrl() {
+            if (baseUrl != null && !baseUrl.isBlank()) {
+                return baseUrl;
+            }
+            String h = (host == null || host.isBlank() || "0.0.0.0".equals(host.trim()))
+                    ? "127.0.0.1"
+                    : host.trim();
+            int p = port > 0 ? port : DEFAULT_HUB_PORT;
+            return "http://" + h + ":" + p;
+        }
+
+        /** Returns {@code true} when the effective Hub URL uses HTTPS. */
+        public boolean usesHttps() {
+            return effectiveBaseUrl().toLowerCase(Locale.ROOT).startsWith("https://");
+        }
+
+        /** Returns the target host extracted from {@code baseUrl} when set, or {@code host}. */
+        public String effectiveHost() {
+            if (baseUrl != null && !baseUrl.isBlank()) {
+                try {
+                    String parsedHost = java.net.URI.create(baseUrl).getHost();
+                    if (parsedHost != null && !parsedHost.isBlank()) {
+                        return parsedHost;
+                    }
+                } catch (IllegalArgumentException ignored) {
+                }
+            }
+            return (host == null || host.isBlank()) ? DEFAULT_HOST : host.trim();
+        }
     }
 
     /**
      * A named Agent Hub instance configured in {@code studio.json}'s {@code instances}
      * map (for example {@code "instances": { "lab-server": "http://lab:8890" }}).
      *
-     * @param label      concrete instance label (lowercase {@code [a-z][a-z0-9-]{0,31}}, not reserved).
-     * @param baseUrl    Hub HTTP base URL without a trailing slash.
-     * @param adminToken bearer token for this instance (from {@link SecretStore} or fallback).
+     * @param label        concrete instance label (lowercase {@code [a-z][a-z0-9-]{0,31}}, not reserved).
+     * @param baseUrl      Hub HTTP/HTTPS base URL without a trailing slash.
+     * @param adminToken   bearer token for this instance (from {@link SecretStore} or fallback).
+     * @param ssoProfile   optional Enterprise OIDC SSO profile ID from {@code sso.json}.
+     * @param oidcResource optional RFC 8707 OIDC resource URI.
      */
-    public record HubInstance(String label, String baseUrl, String adminToken) {
+    public record HubInstance(
+            String label,
+            String baseUrl,
+            String adminToken,
+            String ssoProfile,
+            String oidcResource
+    ) {
+        /** Normalizes optional OIDC SSO fields. */
+        public HubInstance {
+            ssoProfile = (ssoProfile == null || ssoProfile.isBlank()) ? null : ssoProfile.trim();
+            oidcResource = (oidcResource == null || oidcResource.isBlank()) ? null : oidcResource.trim();
+        }
+
+        /** Backwards-compatible 3-arg constructor without OIDC SSO fields. */
+        public HubInstance(String label, String baseUrl, String adminToken) {
+            this(label, baseUrl, adminToken, null, null);
+        }
+
+        /** Returns {@code true} when this Hub instance authenticates via Enterprise OIDC SSO. */
+        public boolean usesOidc() {
+            return ssoProfile != null && !ssoProfile.isBlank();
+        }
     }
 
     /**
@@ -410,6 +492,12 @@ public final class StudioConfig {
                 ? node.get("host").asString().trim() : DEFAULT_HOST;
         int port = node.has("port") ? node.get("port").asInt() : DEFAULT_HUB_PORT;
         boolean keepAliveOnExit = node.has("keepAliveOnExit") && node.get("keepAliveOnExit").asBoolean();
+        String baseUrl = node.hasNonNull("baseUrl") && !node.get("baseUrl").asString().isBlank()
+                ? node.get("baseUrl").asString().trim() : null;
+        String ssoProfile = node.hasNonNull("ssoProfile") && !node.get("ssoProfile").asString().isBlank()
+                ? node.get("ssoProfile").asString().trim() : null;
+        String oidcResource = node.hasNonNull("oidcResource") && !node.get("oidcResource").asString().isBlank()
+                ? node.get("oidcResource").asString().trim() : null;
 
         String legacyJsonToken = node.has("adminToken") && !node.get("adminToken").asString().isBlank()
                 ? node.get("adminToken").asString().trim()
@@ -424,7 +512,7 @@ public final class StudioConfig {
 
         String effectiveToken = fromSecretStore.filter(s -> !s.isBlank())
                 .orElse(!legacyJsonToken.isEmpty() ? legacyJsonToken : DEFAULT_HUB_ADMIN_TOKEN);
-        return new AgentHub(autoStart, host, port, effectiveToken, keepAliveOnExit);
+        return new AgentHub(autoStart, host, port, effectiveToken, keepAliveOnExit, baseUrl, ssoProfile, oidcResource);
     }
 
     /** Default local time for the once-a-morning Bot Portal auto-open ({@code 08:00}). */
@@ -608,6 +696,8 @@ public final class StudioConfig {
             JsonNode val = entry.getValue();
             String rawUrl = "";
             String inlineToken = "";
+            String instSsoProfile = null;
+            String instOidcResource = null;
             if (val != null && val.isString()) {
                 rawUrl = val.asString().trim();
             } else if (val != null && val.isObject()) {
@@ -618,6 +708,14 @@ public final class StudioConfig {
                 }
                 if (val.has("adminToken") && val.get("adminToken").isString()) {
                     inlineToken = val.get("adminToken").asString().trim();
+                }
+                if (val.hasNonNull("ssoProfile") && val.get("ssoProfile").isString()
+                        && !val.get("ssoProfile").asString().isBlank()) {
+                    instSsoProfile = val.get("ssoProfile").asString().trim();
+                }
+                if (val.hasNonNull("oidcResource") && val.get("oidcResource").isString()
+                        && !val.get("oidcResource").asString().isBlank()) {
+                    instOidcResource = val.get("oidcResource").asString().trim();
                 }
             }
             if (rawUrl.isEmpty()) {
@@ -631,7 +729,7 @@ public final class StudioConfig {
             }
             String token = fromSecrets.filter(s -> !s.isBlank())
                     .orElse(!inlineToken.isEmpty() ? inlineToken : fallbackToken);
-            result.put(label, new HubInstance(label, baseUrl, token));
+            result.put(label, new HubInstance(label, baseUrl, token, instSsoProfile, instOidcResource));
         }
         return Collections.unmodifiableMap(result);
     }
@@ -773,6 +871,15 @@ public final class StudioConfig {
                         ? DEFAULT_HOST : agentHub.host().trim());
                 hubNode.put("port", agentHub.port() > 0 ? agentHub.port() : DEFAULT_HUB_PORT);
                 hubNode.put("keepAliveOnExit", agentHub.keepAliveOnExit());
+                if (agentHub.baseUrl() != null && !agentHub.baseUrl().isBlank()) {
+                    hubNode.put("baseUrl", agentHub.baseUrl());
+                }
+                if (agentHub.ssoProfile() != null && !agentHub.ssoProfile().isBlank()) {
+                    hubNode.put("ssoProfile", agentHub.ssoProfile());
+                }
+                if (agentHub.oidcResource() != null && !agentHub.oidcResource().isBlank()) {
+                    hubNode.put("oidcResource", agentHub.oidcResource());
+                }
                 if (existingHub != null && existingHub.has("portalAutoOpenTime")) {
                     hubNode.set("portalAutoOpenTime", existingHub.get("portalAutoOpenTime"));
                 }

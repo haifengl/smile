@@ -44,6 +44,7 @@ import ioa.agent.email.EmailServices;
 import ioa.agent.email.OAuthClientVault;
 import ioa.agent.email.OAuthFlow;
 import ioa.agent.email.SharedSecrets;
+import ioa.agent.identity.EnterpriseEntitlement;
 import photos.sluice.secrets.SecretStore;
 
 import java.util.Locale;
@@ -72,6 +73,7 @@ class EmailOAuthAndSettingsTest {
 
     @AfterEach
     void tearDown() {
+        EnterpriseEntitlement.setTestOverride(null);
         if (providerServer != null) {
             providerServer.stop(0);
         }
@@ -89,6 +91,7 @@ class EmailOAuthAndSettingsTest {
 
     @Test
     void pkceLoopbackFlowExchangesCodeAndVerifierForRefreshToken() throws Exception {
+        EnterpriseEntitlement.setTestOverride(() -> true);
         AtomicReference<String> tokenFormReceived = new AtomicReference<>();
 
         providerServer.createContext("/oauth2/v2.0/token", ex -> {
@@ -149,6 +152,7 @@ class EmailOAuthAndSettingsTest {
 
     @Test
     void pkceLoopbackFlowRejectsMismatchedStateParameter() {
+        EnterpriseEntitlement.setTestOverride(() -> true);
         EmailConfig.AccountSpec account = EmailConfig.AccountSpec.msGraph(
                 "user@outlook.com", "Work Outlook", "ms-client-id", "common");
         HttpClient httpClient = HttpClient.newHttpClient();
@@ -183,6 +187,7 @@ class EmailOAuthAndSettingsTest {
 
     @Test
     void savesAndResolvesEmailAccountSecretsInStudioSecretStore() {
+        EnterpriseEntitlement.setTestOverride(() -> true);
         Path emailConfigPath = tempDir.resolve("conf").resolve("email.json");
         System.setProperty("ioa.email.config", emailConfigPath.toString());
         SecretStore secrets = newTestSecretStore();

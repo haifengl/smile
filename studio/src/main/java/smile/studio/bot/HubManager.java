@@ -22,6 +22,7 @@ import java.nio.file.Path;
 import java.time.Duration;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.atomic.AtomicReference;
@@ -32,6 +33,9 @@ import ioa.agent.AgentLookup;
 import ioa.agent.AgentRequest;
 import ioa.agent.LocalAgentDirectory;
 import ioa.agent.bot.ProjectsConfig;
+import ioa.agent.identity.EnterpriseEntitlement;
+import ioa.agent.identity.RequestCredentialProvider;
+import ioa.agent.identity.oidc.OidcTokenManager;
 import smile.shell.Hub;
 import smile.shell.Serve;
 import smile.studio.ProcessPanel;
@@ -70,6 +74,10 @@ public final class HubManager {
     private String host;
     private int port;
     private String adminToken;
+    private String baseUrl;
+    private String ssoProfile;
+    private String oidcResource;
+    private boolean remoteOrHttps;
     private HubClient client;
     private volatile boolean attached;
     private volatile boolean stoppedByUser;
@@ -110,18 +118,14 @@ public final class HubManager {
      */
     public synchronized HubClient client() {
         if (client == null) {
-            var cfg = StudioConfig.agentHub();
-            this.host = cfg.host();
-            this.port = cfg.port();
-            this.adminToken = cfg.adminToken();
-            this.client = new HubClient(cfg.host(), cfg.port(), cfg.adminToken());
+            applyConfigLocked(StudioConfig.agentHub());
         }
         return client;
     }
 
     /**
-     * Refreshes the {@link HubClient} target host, port, and admin token from
-     * the given {@link StudioConfig.AgentHub} configuration.
+     * Refreshes the {@link HubClient} target host, port, admin token, and optional
+     * HTTPS/OIDC settings from the given {@link StudioConfig.AgentHub} configuration.
      *
      * @param cfg the updated Agent Hub settings.
      */
@@ -129,12 +133,38 @@ public final class HubManager {
         if (cfg == null) {
             return;
         }
-        this.host = (cfg.host() == null || cfg.host().isBlank()) ? StudioConfig.DEFAULT_HOST : cfg.host().trim();
-        this.port = cfg.port() > 0 ? cfg.port() : StudioConfig.DEFAULT_HUB_PORT;
-        this.adminToken = (cfg.adminToken() == null || cfg.adminToken().isBlank())
+        applyConfigLocked(cfg);
+    }
+
+    private void applyConfigLocked(StudioConfig.AgentHub cfg) {
+        StudioConfig.AgentHub effective = cfg == null ? StudioConfig.DEFAULT_AGENT_HUB : cfg;
+        this.host = (effective.host() == null || effective.host().isBlank())
+                ? StudioConfig.DEFAULT_HOST
+                : effective.host().trim();
+        this.port = effective.port() > 0 ? effective.port() : StudioConfig.DEFAULT_HUB_PORT;
+        this.adminToken = (effective.adminToken() == null || effective.adminToken().isBlank())
                 ? StudioConfig.DEFAULT_HUB_ADMIN_TOKEN
-                : cfg.adminToken().trim();
-        this.client = new HubClient(this.host, this.port, this.adminToken);
+                : effective.adminToken().trim();
+        this.baseUrl = effective.effectiveBaseUrl();
+        this.ssoProfile = effective.ssoProfile();
+        this.oidcResource = effective.oidcResource();
+        this.remoteOrHttps = !isLocalHost(effective.effectiveHost()) || effective.usesHttps();
+        this.client = createClient(effective);
+    }
+
+    static HubClient createClient(StudioConfig.AgentHub cfg) {
+        StudioConfig.AgentHub effective = cfg == null ? StudioConfig.DEFAULT_AGENT_HUB : cfg;
+        String targetBaseUrl = effective.effectiveBaseUrl();
+        if (effective.usesOidc()) {
+            EnterpriseEntitlement.requireCommercial("Enterprise OIDC SSO for Agent Hub");
+            RequestCredentialProvider provider = OidcTokenManager.getInstance()
+                    .credentialProvider(effective.ssoProfile(), effective.oidcResource(), null);
+            return new HubClient(targetBaseUrl, provider);
+        }
+        String token = (effective.adminToken() == null || effective.adminToken().isBlank())
+                ? StudioConfig.DEFAULT_HUB_ADMIN_TOKEN
+                : effective.adminToken().trim();
+        return new HubClient(targetBaseUrl, token);
     }
 
     /**
@@ -405,15 +435,11 @@ public final class HubManager {
      * Starts or attaches to the Agent Hub using the settings in {@code studio.json}.
      */
     public boolean start() {
-        var cfg = StudioConfig.agentHub();
-        return start(cfg.host(), cfg.port(), cfg.adminToken());
+        return start(StudioConfig.agentHub());
     }
 
     /**
      * Starts the local Agent Hub (or attaches if one is already running on {@code host:port}).
-     *
-     * <p>Never holds the manager monitor across network probes or {@link #awaitReady} so
-     * concurrent {@link #stop()} calls take effect immediately.
      *
      * @param host       the bind or target host.
      * @param port       the HTTP port.
@@ -421,12 +447,31 @@ public final class HubManager {
      * @return {@code true} when the service is running and ready.
      */
     public boolean start(String host, int port, String adminToken) {
-        String targetHost = (host == null || host.isBlank()) ? StudioConfig.DEFAULT_HOST : host.trim();
-        int targetPort = port > 0 ? port : StudioConfig.DEFAULT_HUB_PORT;
-        String targetToken = (adminToken == null || adminToken.isBlank())
+        return start(new StudioConfig.AgentHub(true, host, port, adminToken, false));
+    }
+
+    /**
+     * Starts a local Agent Hub or attaches to an already-running local/remote Agent Hub
+     * described by {@code cfg}.
+     *
+     * <p>Never spawns a local {@code quarkus-run.jar} child process when targeting a
+     * non-loopback hostname or an HTTPS {@code baseUrl}, and never holds the manager
+     * monitor across network probes or {@link #awaitReady} so concurrent {@link #stop()}
+     * calls take effect immediately.
+     *
+     * @param cfg the Agent Hub configuration.
+     * @return {@code true} when the service is running and ready.
+     */
+    public boolean start(StudioConfig.AgentHub cfg) {
+        StudioConfig.AgentHub effective = cfg == null ? StudioConfig.DEFAULT_AGENT_HUB : cfg;
+        String targetHost = effective.effectiveHost();
+        int targetPort = effective.port() > 0 ? effective.port() : StudioConfig.DEFAULT_HUB_PORT;
+        String targetToken = (effective.adminToken() == null || effective.adminToken().isBlank())
                 ? StudioConfig.DEFAULT_HUB_ADMIN_TOKEN
-                : adminToken.trim();
-        HubClient probe = new HubClient(targetHost, targetPort, targetToken);
+                : effective.adminToken().trim();
+        String targetBaseUrl = effective.effectiveBaseUrl();
+        boolean canSpawnLocal = isLocalHost(targetHost) && !effective.usesHttps();
+        HubClient probe = createClient(effective);
 
         boolean sameRunningChild;
         boolean mustStopExisting;
@@ -434,22 +479,27 @@ public final class HubManager {
         synchronized (this) {
             boolean childAlive = process != null && process.isAlive();
             sameRunningChild = childAlive
-                    && targetHost.equals(this.host)
-                    && targetPort == this.port
-                    && targetToken.equals(this.adminToken);
+                    && targetBaseUrl.equals(this.baseUrl)
+                    && Objects.equals(targetToken, this.adminToken)
+                    && Objects.equals(effective.ssoProfile(), this.ssoProfile)
+                    && Objects.equals(effective.oidcResource(), this.oidcResource);
             mustStopExisting = childAlive && !sameRunningChild;
             this.stoppedByUser = false;
-            this.host = targetHost;
+            this.host = (effective.host() == null || effective.host().isBlank()) ? StudioConfig.DEFAULT_HOST : effective.host().trim();
             this.port = targetPort;
             this.adminToken = targetToken;
+            this.baseUrl = targetBaseUrl;
+            this.ssoProfile = effective.ssoProfile();
+            this.oidcResource = effective.oidcResource();
+            this.remoteOrHttps = !canSpawnLocal;
             this.client = probe;
             ticket = ++generation;
         }
 
         // If our own managed local child process is already running on a different
         // host/port/token, stop and restart it; otherwise, if an external Agent Hub
-        // is already reachable on host:port (e.g., started via `smile hub` or running
-        // on a remote host), attach to it directly.
+        // is already reachable (e.g., started via `smile hub` or running remotely),
+        // attach to it directly.
         if (sameRunningChild && probe.isReady()) {
             notifyStarted();
             syncTrackedProjects();
@@ -459,13 +509,18 @@ public final class HubManager {
             stop();
             synchronized (this) {
                 this.stoppedByUser = false;
-                this.host = targetHost;
+                this.host = (effective.host() == null || effective.host().isBlank()) ? StudioConfig.DEFAULT_HOST : effective.host().trim();
                 this.port = targetPort;
                 this.adminToken = targetToken;
+                this.baseUrl = targetBaseUrl;
+                this.ssoProfile = effective.ssoProfile();
+                this.oidcResource = effective.oidcResource();
+                this.remoteOrHttps = !canSpawnLocal;
                 this.client = probe;
                 ticket = ++generation;
             }
-        } else if (!sameRunningChild && probe.isReady()) {
+        }
+        if (!sameRunningChild && probe.isReady()) {
             synchronized (this) {
                 if (ticket != generation || stoppedByUser) {
                     return false;
@@ -478,6 +533,12 @@ public final class HubManager {
             syncTrackedProjects();
             ensureEventStreamRunning();
             return true;
+        }
+
+        if (!canSpawnLocal) {
+            logger.warn("Remote or HTTPS Agent Hub at {} is not reachable; skipping local process launch.",
+                    targetBaseUrl);
+            return false;
         }
 
         String home = System.getProperty("smile.home", ".");
@@ -618,6 +679,7 @@ public final class HubManager {
         Process child;
         String stopHost;
         int stopPort;
+        boolean stopRemoteOrHttps;
         boolean wasRunning;
         synchronized (this) {
             stoppedByUser = true;
@@ -628,16 +690,17 @@ public final class HubManager {
             process = null;
             stopHost = this.host;
             stopPort = this.port;
+            stopRemoteOrHttps = this.remoteOrHttps;
         }
         stopEventStream();
         panel.stop();
         if (child != null) {
             child.descendants().forEach(ProcessHandle::destroy);
             child.destroy();
-        } else if (isLocalHost(stopHost) && stopPort > 0) {
+        } else if (!stopRemoteOrHttps && isLocalHost(stopHost) && stopPort > 0) {
             wasRunning |= stopLocalHubProcess(stopPort, wasRunning);
         }
-        if (child != null || (isLocalHost(stopHost) && wasRunning)) {
+        if (child != null || (!stopRemoteOrHttps && isLocalHost(stopHost) && wasRunning)) {
             deletePidFile();
         }
         if (wasRunning) {

@@ -22,8 +22,17 @@ import ioa.agent.calendar.CalendarConfig;
 import ioa.agent.calendar.CalendarServices;
 import ioa.agent.email.EmailConfig;
 import ioa.agent.email.EmailServices;
+import ioa.agent.email.OAuthClientVault;
 import ioa.agent.email.OAuthFlow;
 import ioa.agent.email.SharedSecrets;
+import ioa.agent.identity.EnterpriseEntitlement;
+import ioa.agent.identity.TlsContext;
+import ioa.agent.identity.oidc.EnterpriseOidcFlow;
+import ioa.agent.identity.oidc.OidcDiscovery;
+import ioa.agent.identity.oidc.OidcSession;
+import ioa.agent.identity.oidc.OidcTlsSupport;
+import ioa.agent.identity.oidc.OidcTokenManager;
+import ioa.agent.identity.oidc.SsoConfig;
 import ioa.llm.Model;
 import ioa.llm.client.LlmConfig;
 import photos.sluice.secrets.SecretId;
@@ -31,15 +40,21 @@ import photos.sluice.secrets.SecretStatus;
 import photos.sluice.secrets.SecretStore;
 import photos.sluice.secrets.SecretStoreException;
 import smile.studio.bot.HubManager;
+import smile.studio.license.LicenseDialog;
+import smile.studio.license.LicenseState;
+import smile.studio.license.LicenseStore;
 import javax.swing.*;
 import javax.swing.border.EmptyBorder;
 import java.awt.*;
 import java.awt.event.ActionEvent;
 import java.awt.event.ActionListener;
+import java.net.http.HttpClient;
+import java.nio.file.Path;
 import java.text.MessageFormat;
 import java.time.Duration;
 import java.util.*;
 import java.util.List;
+import java.util.function.BooleanSupplier;
 import java.util.prefs.Preferences;
 import java.util.stream.Stream;
 
@@ -111,17 +126,77 @@ public class SettingsDialog extends JDialog implements ActionListener {
     private final JLabel llmBaseUrlLabel = new JLabel(bundle.getString("BaseUrl"));
     private final JComboBox<String> llmBaseUrlField = new JComboBox<>();
     private final JComboBox<String> llmModelField = new JComboBox<>();
+    // AI Services Enterprise OIDC SSO controls (license-gated)
+    private final JLabel llmAuthModeLabel = new JLabel(bundle.getString("AuthMode"));
+    private final JComboBox<String> llmAuthModeCombo = new JComboBox<>(new String[]{
+            bundle.getString("AuthModeApiKey"),
+            bundle.getString("AuthModeOidc")
+    });
+    private final JLabel llmSsoProfileLabel = new JLabel(bundle.getString("OidcProfile"));
+    private final JComboBox<String> llmSsoProfileCombo = new JComboBox<>();
+    private final JLabel llmOidcResourceLabel = new JLabel(bundle.getString("OidcResource"));
+    private final JTextField llmOidcResourceField = new JTextField(22);
+    private final JLabel llmOidcScopesLabel = new JLabel(bundle.getString("OidcScopes"));
+    private final JTextField llmOidcScopesField = new JTextField(22);
     private final Preferences prefs;
     private final SecretStore secrets;
+    private final BooleanSupplier commercialEntitled;
+    private final Runnable licenseDialogOpener;
+    private final JTabbedPane tabs = new JTabbedPane();
+    private int enterpriseSsoTabIndex = -1;
 
     // Agent Hub tab fields
     private final JCheckBox hubAutoStartCheck = new JCheckBox(bundle.getString("HubAutoStart"), true);
     private final JTextField hubHostField = new JTextField(StudioConfig.DEFAULT_HOST, 20);
     private final JSpinner hubPortSpinner =
             new JSpinner(new SpinnerNumberModel(StudioConfig.DEFAULT_HUB_PORT, 1, 65535, 1));
+    private final JLabel hubBaseUrlLabel = new JLabel(bundle.getString("HubBaseUrl"));
+    private final JTextField hubBaseUrlField = new JTextField(24);
+    private final JLabel hubAuthModeLabel = new JLabel(bundle.getString("AuthMode"));
+    private final JComboBox<String> hubAuthModeCombo = new JComboBox<>(new String[]{
+            bundle.getString("AuthModeStaticToken"),
+            bundle.getString("AuthModeOidc")
+    });
+    private final JLabel hubSsoProfileLabel = new JLabel(bundle.getString("OidcProfile"));
+    private final JComboBox<String> hubSsoProfileCombo = new JComboBox<>();
+    private final JLabel hubOidcResourceLabel = new JLabel(bundle.getString("OidcResource"));
+    private final JTextField hubOidcResourceField = new JTextField(24);
+    private final JLabel hubAdminTokenLabel = new JLabel(bundle.getString("HubAdminToken"));
     private final JPasswordField hubAdminTokenField = new JPasswordField(24);
     private final JLabel hubAdminTokenStatusLabel = new JLabel();
     private final JCheckBox hubKeepAliveCheck = new JCheckBox(bundle.getString("HubKeepAliveOnExit"), false);
+    private StudioConfig.AgentHub initialAgentHubConfig;
+
+    // Enterprise SSO tab state & fields
+    private SsoConfig ssoConfig = SsoConfig.empty();
+    private final Map<String, String> pendingSsoClientSecrets = new LinkedHashMap<>();
+    private final Map<String, String> initialSsoClientSecrets = new LinkedHashMap<>();
+    private final Map<String, String> pendingSsoTruststorePasswords = new LinkedHashMap<>();
+    private final Map<String, String> initialSsoTruststorePasswords = new LinkedHashMap<>();
+    private boolean suppressSsoComboEvents = false;
+    private String currentSsoProfileId = "";
+    private final CardLayout ssoCardLayout = new CardLayout();
+    private final JPanel ssoTabCardHolder = new JPanel(ssoCardLayout);
+    private JPanel ssoLockedCard;
+    private JPanel ssoEditorCard;
+    private final JComboBox<String> ssoProfileCombo = new JComboBox<>();
+    private final JCheckBox ssoDefaultCheck = new JCheckBox(bundle.getString("SsoDefault"));
+    private final JTextField ssoProfileIdField = new JTextField(16);
+    private final JTextField ssoDisplayNameField = new JTextField(18);
+    private final JTextField ssoIssuerField = new JTextField(28);
+    private final JTextField ssoClientIdField = new JTextField(20);
+    private final JComboBox<SsoConfig.AuthMode> ssoAuthModeCombo = new JComboBox<>(SsoConfig.AuthMode.values());
+    private final JComboBox<SsoConfig.TokenType> ssoTokenTypeCombo = new JComboBox<>(SsoConfig.TokenType.values());
+    private final JTextField ssoScopesField = new JTextField(SsoConfig.DEFAULT_SCOPES, 24);
+    private final JTextField ssoAudienceField = new JTextField(20);
+    private final JTextField ssoResourceField = new JTextField(24);
+    private final JPasswordField ssoClientSecretField = new JPasswordField(24);
+    private final JTextField ssoTruststorePathField = new JTextField(22);
+    private final JPasswordField ssoTruststorePasswordField = new JPasswordField(18);
+    private final JLabel ssoSessionStatusLabel = new JLabel(bundle.getString("SsoStatusNotSignedIn"));
+    private final JButton ssoTestDiscoveryButton = new JButton(bundle.getString("SsoTestDiscovery"));
+    private final JButton ssoSignInButton = new JButton(bundle.getString("SsoSignIn"));
+    private final JButton ssoSignOutButton = new JButton(bundle.getString("SsoSignOut"));
 
     // Inference Server tab fields
     private final JCheckBox serveAutoStartCheck = new JCheckBox(bundle.getString("ServeAutoStart"), false);
@@ -164,6 +239,15 @@ public class SettingsDialog extends JDialog implements ActionListener {
     private final JButton emailLoginGoogleButton = new JButton(bundle.getString("OAuthLoginWithGoogle"));
     private final JButton emailLoginMicrosoftButton = new JButton(bundle.getString("OAuthLoginWithMicrosoft"));
     private final JButton emailTestButton = new JButton(bundle.getString("EmailTestConnection"));
+    // Email Enterprise BYOA OAuth controls (license-gated)
+    private final Map<String, String> pendingEmailClientSecrets = new LinkedHashMap<>();
+    private final Map<String, String> initialEmailClientSecrets = new LinkedHashMap<>();
+    private final JToggleButton emailByoaToggle = new JToggleButton(bundle.getString("ByoaToggleCollapsed"), false);
+    private final JPanel emailByoaFieldsPanel = new JPanel(new GridBagLayout());
+    private final JTextField emailByoaClientIdField = new JTextField(20);
+    private final JTextField emailByoaTenantIdField = new JTextField(16);
+    private final JPasswordField emailByoaClientSecretField = new JPasswordField(22);
+    private final JPanel emailByoaCalloutPanel = new JPanel(new FlowLayout(FlowLayout.LEFT, 4, 0));
 
     // Calendar Accounts tab state & fields
     private CalendarConfig calendarConfig;
@@ -190,6 +274,15 @@ public class SettingsDialog extends JDialog implements ActionListener {
     private final JButton calendarLoginGoogleButton = new JButton(bundle.getString("OAuthLoginWithGoogle"));
     private final JButton calendarLoginMicrosoftButton = new JButton(bundle.getString("OAuthLoginWithMicrosoft"));
     private final JButton calendarTestButton = new JButton(bundle.getString("CalendarTestConnection"));
+    // Calendar Enterprise BYOA OAuth controls (license-gated)
+    private final Map<String, String> pendingCalendarClientSecrets = new LinkedHashMap<>();
+    private final Map<String, String> initialCalendarClientSecrets = new LinkedHashMap<>();
+    private final JToggleButton calendarByoaToggle = new JToggleButton(bundle.getString("ByoaToggleCollapsed"), false);
+    private final JPanel calendarByoaFieldsPanel = new JPanel(new GridBagLayout());
+    private final JTextField calendarByoaClientIdField = new JTextField(20);
+    private final JTextField calendarByoaTenantIdField = new JTextField(16);
+    private final JPasswordField calendarByoaClientSecretField = new JPasswordField(22);
+    private final JPanel calendarByoaCalloutPanel = new JPanel(new FlowLayout(FlowLayout.LEFT, 4, 0));
 
     /**
      * Constructor using the default application secret store.
@@ -209,11 +302,76 @@ public class SettingsDialog extends JDialog implements ActionListener {
      * @param secrets the application credential store for API keys.
      */
     public SettingsDialog(Frame owner, Preferences prefs, SecretStore secrets) {
+        this(owner, prefs, secrets, EnterpriseEntitlement::isCommercialEntitled, null);
+    }
+
+    /**
+     * Constructor with explicit commercial entitlement supplier (for license-gated
+     * Enterprise SSO and BYOA OAuth controls).
+     *
+     * @param owner              the Frame from which the dialog is displayed (or null).
+     * @param prefs              the application preference and configuration data.
+     * @param secrets            the application credential store.
+     * @param commercialEntitled supplier returning {@code true} when commercial license is active.
+     */
+    public SettingsDialog(
+            Frame owner,
+            Preferences prefs,
+            SecretStore secrets,
+            BooleanSupplier commercialEntitled
+    ) {
+        this(owner, prefs, secrets, commercialEntitled, null);
+    }
+
+    /**
+     * Full constructor with commercial entitlement supplier and optional license dialog opener.
+     *
+     * @param owner               the Frame from which the dialog is displayed (or null).
+     * @param prefs               the application preference and configuration data.
+     * @param secrets             the application credential store.
+     * @param commercialEntitled  supplier returning {@code true} when commercial license is active.
+     * @param licenseDialogOpener optional callback to open {@link LicenseDialog}.
+     */
+    public SettingsDialog(
+            Frame owner,
+            Preferences prefs,
+            SecretStore secrets,
+            BooleanSupplier commercialEntitled,
+            Runnable licenseDialogOpener
+    ) {
         super(owner, bundle.getString("Title"), true);
         setDefaultCloseOperation(DISPOSE_ON_CLOSE);
         setLayout(new BorderLayout());
         this.prefs = prefs;
         this.secrets = secrets;
+        this.commercialEntitled = commercialEntitled != null
+                ? commercialEntitled
+                : EnterpriseEntitlement::isCommercialEntitled;
+        this.licenseDialogOpener = licenseDialogOpener != null
+                ? licenseDialogOpener
+                : () -> {
+                    if (owner instanceof SmileStudio studio) {
+                        studio.openLicenseDialog(false);
+                    } else {
+                        LicenseStore store = new LicenseStore(prefs, secrets);
+                        LicenseState current = store.load();
+                        LicenseDialog dlg = new LicenseDialog(owner, store, current, false);
+                        dlg.setVisible(true);
+                    }
+                };
+
+        this.ssoConfig = SsoConfig.load();
+        for (SsoConfig.OidcProfile profile : this.ssoConfig.profiles()) {
+            String key = secretKey(profile.id());
+            SharedSecrets.resolveSsoClientSecret(secrets, profile.id()).ifPresent(sec -> {
+                pendingSsoClientSecrets.put(key, sec);
+                initialSsoClientSecrets.put(key, sec);
+            });
+            SharedSecrets.resolveSsoTruststorePassword(secrets, profile.id()).ifPresent(pwd -> {
+                pendingSsoTruststorePasswords.put(key, pwd);
+                initialSsoTruststorePasswords.put(key, pwd);
+            });
+        }
 
         LlmServices.migratePreferencesSecrets(prefs, secrets);
         this.llmConfig = LlmServices.loadOrMigrateConfig(prefs);
@@ -231,11 +389,16 @@ public class SettingsDialog extends JDialog implements ActionListener {
         }
         this.emailConfig = EmailConfig.load();
         for (EmailConfig.AccountSpec acc : emailConfig.accounts()) {
+            String key = secretKey(acc.emailAddress());
             SharedSecrets.resolveEmailSecret(secrets, acc.emailAddress())
                     .ifPresent(sec -> {
-                        String key = secretKey(acc.emailAddress());
                         pendingEmailSecrets.put(key, sec);
                         initialEmailSecrets.put(key, sec);
+                    });
+            SharedSecrets.resolveEmailClientSecret(secrets, acc.emailAddress())
+                    .ifPresent(sec -> {
+                        pendingEmailClientSecrets.put(key, sec);
+                        initialEmailClientSecrets.put(key, sec);
                     });
         }
         this.calendarConfig = CalendarConfig.load();
@@ -247,26 +410,59 @@ public class SettingsDialog extends JDialog implements ActionListener {
             }
         }
         for (CalendarConfig.AccountSpec acc : calendarConfig.accounts()) {
+            String key = secretKey(acc.accountId());
             SharedSecrets.resolveCalendarSecret(secrets, acc.accountId(), false)
                     .ifPresent(sec -> {
-                        String key = secretKey(acc.accountId());
                         pendingCalendarSecrets.put(key, sec);
                         initialCalendarSecrets.put(key, sec);
                     });
+            SharedSecrets.resolveCalendarClientSecret(secrets, acc.accountId(), false)
+                    .ifPresent(sec -> {
+                        pendingCalendarClientSecrets.put(key, sec);
+                        initialCalendarClientSecrets.put(key, sec);
+                    });
         }
 
-        JTabbedPane tabs = new JTabbedPane();
         tabs.setBorder(new EmptyBorder(6, 6, 0, 6));
         tabs.addTab(bundle.getString("TabAIServices"), createAiServicesPane());
         tabs.addTab(bundle.getString("TabAgentHub"), createAgentHubPane());
         tabs.addTab(bundle.getString("TabInferenceServer"), createInferenceServerPane());
         tabs.addTab(bundle.getString("TabEmailAccounts"), createEmailAccountsPane());
         tabs.addTab(bundle.getString("TabCalendarAccounts"), createCalendarAccountsPane());
+        this.enterpriseSsoTabIndex = tabs.getTabCount();
+        tabs.addTab(bundle.getString("TabEnterpriseSso"), createEnterpriseSsoPane());
+        refreshEntitlementUi();
 
         add(tabs, BorderLayout.CENTER);
         add(createButtonPane(), BorderLayout.SOUTH);
         pack();
         setLocationRelativeTo(owner);
+    }
+
+    /** Selects the Enterprise SSO tab (e.g. when opened from a session-expired prompt). */
+    public void selectEnterpriseSsoTab() {
+        if (enterpriseSsoTabIndex >= 0 && enterpriseSsoTabIndex < tabs.getTabCount()) {
+            tabs.setSelectedIndex(enterpriseSsoTabIndex);
+        }
+    }
+
+    private boolean isCommercialEntitled() {
+        return commercialEntitled.getAsBoolean();
+    }
+
+    private void openLicenseDialogAndRefresh() {
+        licenseDialogOpener.run();
+        refreshEntitlementUi();
+    }
+
+    void refreshEntitlementUi() {
+        boolean entitled = isCommercialEntitled();
+        ssoCardLayout.show(ssoTabCardHolder, entitled ? "editor" : "locked");
+        refreshSsoProfileSelectors();
+        updateLlmProviderFieldStates(false);
+        updateAgentHubAuthFieldStates();
+        updateEmailProviderFieldStates();
+        updateCalendarProviderFieldStates();
     }
 
     private JPanel createAiServicesPane() {
@@ -309,6 +505,42 @@ public class SettingsDialog extends JDialog implements ActionListener {
         addEmailRow(form, gbc, r++,
                 bundle.getString("ServiceName"), llmServiceNameField,
                 bundle.getString("ServiceProvider"), llmProviderCombo);
+
+        // License-gated Auth Mode & OIDC Profile row
+        llmSsoProfileCombo.setEditable(true);
+        gbc.gridy = r++;
+        gbc.gridx = 0;
+        gbc.weightx = 0.0;
+        form.add(llmAuthModeLabel, gbc);
+        gbc.gridx = 1;
+        gbc.weightx = 0.5;
+        form.add(llmAuthModeCombo, gbc);
+        gbc.gridx = 2;
+        gbc.weightx = 0.0;
+        form.add(llmSsoProfileLabel, gbc);
+        gbc.gridx = 3;
+        gbc.weightx = 0.5;
+        form.add(llmSsoProfileCombo, gbc);
+
+        gbc.gridy = r++;
+        gbc.gridx = 0;
+        gbc.weightx = 0.0;
+        form.add(llmOidcResourceLabel, gbc);
+        gbc.gridx = 1;
+        gbc.weightx = 0.5;
+        form.add(llmOidcResourceField, gbc);
+        gbc.gridx = 2;
+        gbc.weightx = 0.0;
+        form.add(llmOidcScopesLabel, gbc);
+        gbc.gridx = 3;
+        gbc.weightx = 0.5;
+        form.add(llmOidcScopesField, gbc);
+
+        llmAuthModeCombo.addActionListener(e -> {
+            if (!suppressLlmComboEvents) {
+                updateLlmProviderFieldStates(false);
+            }
+        });
 
         llmApiKeyField.putClientProperty(FlatClientProperties.STYLE, "showRevealButton: true");
         llmCredentialHolder.add(llmApiKeyField, "secret");
@@ -517,13 +749,33 @@ public class SettingsDialog extends JDialog implements ActionListener {
         }
     }
 
+    private static boolean supportsLlmOidc(String provider) {
+        return "openai".equals(provider)
+                || "azureOpenAI".equals(provider)
+                || "anthropic".equals(provider)
+                || "chatCompletions".equals(provider);
+    }
+
     private void updateLlmProviderFieldStates(boolean applyDefaultBaseUrlWhenBlank) {
         String provider = selectedLlmProviderKey();
         boolean isVertex = "googleEnterprise".equals(provider);
+        boolean canUseOidc = isCommercialEntitled() && supportsLlmOidc(provider);
+        boolean oidcSelected = canUseOidc && llmAuthModeCombo.getSelectedIndex() == 1;
 
+        llmAuthModeLabel.setVisible(canUseOidc);
+        llmAuthModeCombo.setVisible(canUseOidc);
+        llmSsoProfileLabel.setVisible(oidcSelected);
+        llmSsoProfileCombo.setVisible(oidcSelected);
+        llmOidcResourceLabel.setVisible(oidcSelected);
+        llmOidcResourceField.setVisible(oidcSelected);
+        llmOidcScopesLabel.setVisible(oidcSelected);
+        llmOidcScopesField.setVisible(oidcSelected);
+
+        llmApiKeyLabel.setVisible(!oidcSelected);
+        llmCredentialHolder.setVisible(!oidcSelected);
         llmApiKeyLabel.setText(bundle.getString(isVertex ? "Project" : "APIKey"));
         llmCredentialCardLayout.show(llmCredentialHolder, isVertex ? "project" : "secret");
-        llmSecretStatusLabel.setVisible(!isVertex);
+        llmSecretStatusLabel.setVisible(!isVertex && !oidcSelected);
         llmBaseUrlLabel.setText(bundle.getString(isVertex ? "Location" : "BaseUrl"));
 
         String currentBaseUrl = comboText(llmBaseUrlField);
@@ -604,6 +856,10 @@ public class SettingsDialog extends JDialog implements ActionListener {
     private void clearLlmServiceForm() {
         llmServiceNameField.setText("");
         selectLlmProviderKey("chatCompletions");
+        llmAuthModeCombo.setSelectedIndex(0);
+        setComboOptionsAndValue(llmSsoProfileCombo, ssoProfileIds(), defaultSsoProfileId());
+        llmOidcResourceField.setText("");
+        llmOidcScopesField.setText("");
         llmApiKeyField.setText("");
         llmProjectField.setText("");
         llmDefaultCheck.setSelected(llmConfig.services().isEmpty());
@@ -631,6 +887,13 @@ public class SettingsDialog extends JDialog implements ActionListener {
             llmDefaultCheck.setSelected(svc.name().equalsIgnoreCase(resolvedDefault));
 
             boolean isVertex = "googleEnterprise".equals(svc.provider());
+            llmAuthModeCombo.setSelectedIndex(svc.usesOidc() && supportsLlmOidc(svc.provider()) ? 1 : 0);
+            String profileVal = (svc.ssoProfile() != null && !svc.ssoProfile().isBlank())
+                    ? svc.ssoProfile()
+                    : defaultSsoProfileId();
+            setComboOptionsAndValue(llmSsoProfileCombo, ssoProfileIds(), profileVal);
+            llmOidcResourceField.setText(svc.oidcResource() != null ? svc.oidcResource() : "");
+            llmOidcScopesField.setText(svc.oidcScopes() != null ? svc.oidcScopes() : "");
             if (isVertex) {
                 llmProjectField.setText(svc.project());
                 llmApiKeyField.setText("");
@@ -669,6 +932,27 @@ public class SettingsDialog extends JDialog implements ActionListener {
         if ("googleEnterprise".equals(provider)) {
             String project = llmProjectField.getText().trim();
             return new LlmConfig.ServiceEntry(name, provider, "", project, endpointText, models);
+        }
+        if (isCommercialEntitled() && supportsLlmOidc(provider) && llmAuthModeCombo.getSelectedIndex() == 1) {
+            String profile = comboText(llmSsoProfileCombo);
+            String resource = llmOidcResourceField.getText().trim();
+            String scopes = llmOidcScopesField.getText().trim();
+            return new LlmConfig.ServiceEntry(
+                    name, provider, endpointText, null, null, models,
+                    "oidc",
+                    profile.isEmpty() ? null : profile,
+                    resource.isEmpty() ? null : resource,
+                    scopes.isEmpty() ? null : scopes);
+        }
+        // When unlicensed, preserve any pre-existing OIDC metadata untouched rather than silently stripping it.
+        if (!isCommercialEntitled()) {
+            Optional<LlmConfig.ServiceEntry> existing = llmConfig.findService(name);
+            if (existing.isPresent() && existing.get().usesOidc()) {
+                LlmConfig.ServiceEntry prev = existing.get();
+                return new LlmConfig.ServiceEntry(
+                        name, provider, endpointText, null, null, models,
+                        prev.authMode(), prev.ssoProfile(), prev.oidcResource(), prev.oidcScopes());
+            }
         }
         return new LlmConfig.ServiceEntry(name, provider, endpointText, null, null, models);
     }
@@ -740,9 +1024,16 @@ public class SettingsDialog extends JDialog implements ActionListener {
 
     private JPanel createAgentHubPane() {
         StudioConfig.AgentHub cfg = StudioConfig.agentHub(secrets);
+        this.initialAgentHubConfig = cfg;
         hubAutoStartCheck.setSelected(cfg.autoStart());
         hubHostField.setText(cfg.host());
         hubPortSpinner.setValue(cfg.port());
+        hubBaseUrlField.setText(cfg.baseUrl() != null ? cfg.baseUrl() : "");
+        hubAuthModeCombo.setSelectedIndex(cfg.usesOidc() ? 1 : 0);
+        hubSsoProfileCombo.setEditable(true);
+        setComboOptionsAndValue(hubSsoProfileCombo, ssoProfileIds(),
+                cfg.ssoProfile() != null ? cfg.ssoProfile() : defaultSsoProfileId());
+        hubOidcResourceField.setText(cfg.oidcResource() != null ? cfg.oidcResource() : "");
         hubAdminTokenField.putClientProperty(FlatClientProperties.STYLE, "showRevealButton: true");
         hubAdminTokenField.setText(cfg.adminToken());
         hubAdminTokenStatusLabel.putClientProperty(FlatClientProperties.STYLE_CLASS, "small");
@@ -750,6 +1041,8 @@ public class SettingsDialog extends JDialog implements ActionListener {
         hubAdminTokenStatusLabel.setText(
                 formatSecretStatus(secrets, StudioConfig.AGENT_HUB_ADMIN_TOKEN_SECRET));
         hubKeepAliveCheck.setSelected(cfg.keepAliveOnExit());
+
+        hubAuthModeCombo.addActionListener(e -> updateAgentHubAuthFieldStates());
 
         JPanel form = new JPanel(new GridBagLayout());
         form.setBorder(new EmptyBorder(10, 10, 10, 10));
@@ -796,12 +1089,57 @@ public class SettingsDialog extends JDialog implements ActionListener {
         form.add(hubPortSpinner, gbc);
         row++;
 
-        // Row 3: Admin Token
+        // License-gated Remote HTTPS URL & OIDC Auth Mode rows
         gbc.gridx = 0;
         gbc.gridy = row;
         gbc.fill = GridBagConstraints.NONE;
         gbc.weightx = 0.0;
-        form.add(new JLabel(bundle.getString("HubAdminToken")), gbc);
+        form.add(hubBaseUrlLabel, gbc);
+        gbc.gridx = 1;
+        gbc.fill = GridBagConstraints.HORIZONTAL;
+        gbc.weightx = 1.0;
+        form.add(hubBaseUrlField, gbc);
+        row++;
+
+        gbc.gridx = 0;
+        gbc.gridy = row;
+        gbc.fill = GridBagConstraints.NONE;
+        gbc.weightx = 0.0;
+        form.add(hubAuthModeLabel, gbc);
+        gbc.gridx = 1;
+        gbc.fill = GridBagConstraints.HORIZONTAL;
+        gbc.weightx = 1.0;
+        form.add(hubAuthModeCombo, gbc);
+        row++;
+
+        gbc.gridx = 0;
+        gbc.gridy = row;
+        gbc.fill = GridBagConstraints.NONE;
+        gbc.weightx = 0.0;
+        form.add(hubSsoProfileLabel, gbc);
+        gbc.gridx = 1;
+        gbc.fill = GridBagConstraints.HORIZONTAL;
+        gbc.weightx = 1.0;
+        form.add(hubSsoProfileCombo, gbc);
+        row++;
+
+        gbc.gridx = 0;
+        gbc.gridy = row;
+        gbc.fill = GridBagConstraints.NONE;
+        gbc.weightx = 0.0;
+        form.add(hubOidcResourceLabel, gbc);
+        gbc.gridx = 1;
+        gbc.fill = GridBagConstraints.HORIZONTAL;
+        gbc.weightx = 1.0;
+        form.add(hubOidcResourceField, gbc);
+        row++;
+
+        // Admin Token
+        gbc.gridx = 0;
+        gbc.gridy = row;
+        gbc.fill = GridBagConstraints.NONE;
+        gbc.weightx = 0.0;
+        form.add(hubAdminTokenLabel, gbc);
 
         gbc.gridx = 1;
         gbc.fill = GridBagConstraints.HORIZONTAL;
@@ -809,14 +1147,14 @@ public class SettingsDialog extends JDialog implements ActionListener {
         form.add(hubAdminTokenField, gbc);
         row++;
 
-        // Row 4: Admin Token SecretStore status
+        // Admin Token SecretStore status
         gbc.gridx = 1;
         gbc.gridy = row++;
         gbc.insets = new Insets(0, 5, 5, 5);
         form.add(hubAdminTokenStatusLabel, gbc);
         gbc.insets = new Insets(5, 5, 5, 5);
 
-        // Row 5: Keep Alive On Exit
+        // Keep Alive On Exit
         gbc.gridx = 0;
         gbc.gridy = row;
         gbc.gridwidth = 2;
@@ -825,9 +1163,27 @@ public class SettingsDialog extends JDialog implements ActionListener {
         form.add(hubKeepAliveCheck, gbc);
         gbc.gridwidth = 1;
 
+        updateAgentHubAuthFieldStates();
+
         JPanel wrapper = new JPanel(new BorderLayout());
         wrapper.add(form, BorderLayout.NORTH);
         return wrapper;
+    }
+
+    private void updateAgentHubAuthFieldStates() {
+        boolean entitled = isCommercialEntitled();
+        boolean oidcSelected = entitled && hubAuthModeCombo.getSelectedIndex() == 1;
+        hubBaseUrlLabel.setVisible(entitled);
+        hubBaseUrlField.setVisible(entitled);
+        hubAuthModeLabel.setVisible(entitled);
+        hubAuthModeCombo.setVisible(entitled);
+        hubSsoProfileLabel.setVisible(oidcSelected);
+        hubSsoProfileCombo.setVisible(oidcSelected);
+        hubOidcResourceLabel.setVisible(oidcSelected);
+        hubOidcResourceField.setVisible(oidcSelected);
+        hubAdminTokenLabel.setVisible(!oidcSelected);
+        hubAdminTokenField.setVisible(!oidcSelected);
+        hubAdminTokenStatusLabel.setVisible(!oidcSelected);
     }
 
     private JPanel createInferenceServerPane() {
@@ -1037,16 +1393,41 @@ public class SettingsDialog extends JDialog implements ActionListener {
         String hubHost = hubHostField.getText().trim();
         int hubPort = ((Number) hubPortSpinner.getValue()).intValue();
         String hubToken = new String(hubAdminTokenField.getPassword()).strip();
+        String hubBaseUrl;
+        String hubSsoProfile;
+        String hubOidcResource;
+        if (isCommercialEntitled()) {
+            String rawBaseUrl = hubBaseUrlField.getText().trim();
+            hubBaseUrl = rawBaseUrl.isEmpty() ? null : rawBaseUrl;
+            if (hubAuthModeCombo.getSelectedIndex() == 1) {
+                String p = comboText(hubSsoProfileCombo);
+                String res = hubOidcResourceField.getText().trim();
+                hubSsoProfile = p.isEmpty() ? null : p;
+                hubOidcResource = res.isEmpty() ? null : res;
+            } else {
+                hubSsoProfile = null;
+                hubOidcResource = null;
+            }
+        } else {
+            hubBaseUrl = initialAgentHubConfig != null ? initialAgentHubConfig.baseUrl() : null;
+            hubSsoProfile = initialAgentHubConfig != null ? initialAgentHubConfig.ssoProfile() : null;
+            hubOidcResource = initialAgentHubConfig != null ? initialAgentHubConfig.oidcResource() : null;
+        }
         StudioConfig.AgentHub agentHub = new StudioConfig.AgentHub(
                 hubAutoStartCheck.isSelected(),
                 hubHost.isEmpty() ? StudioConfig.DEFAULT_HOST : hubHost,
                 hubPort > 0 ? hubPort : StudioConfig.DEFAULT_HUB_PORT,
                 hubToken.isEmpty() ? StudioConfig.DEFAULT_HUB_ADMIN_TOKEN : hubToken,
-                hubKeepAliveCheck.isSelected()
+                hubKeepAliveCheck.isSelected(),
+                hubBaseUrl,
+                hubSsoProfile,
+                hubOidcResource
         );
 
         StudioConfig.save(inferenceServer, agentHub, secrets);
-        HubManager.getInstance().refreshClient(agentHub);
+        if (!agentHub.usesOidc() || isCommercialEntitled()) {
+            HubManager.getInstance().refreshClient(agentHub);
+        }
     }
 
     private JPanel createEmailAccountsPane() {
@@ -1137,9 +1518,32 @@ public class SettingsDialog extends JDialog implements ActionListener {
         actionRow.add(emailTestButton);
 
         gbc.gridx = 1;
-        gbc.gridy = r;
+        gbc.gridy = r++;
         gbc.gridwidth = 3;
         form.add(actionRow, gbc);
+        gbc.gridwidth = 1;
+
+        // License-gated collapsible Enterprise OAuth App (BYOA) panel
+        configureByoaToggle(emailByoaToggle, emailByoaFieldsPanel);
+        buildByoaFieldsPanel(emailByoaFieldsPanel,
+                bundle.getString("EmailClientId"), emailByoaClientIdField,
+                bundle.getString("EmailTenantId"), emailByoaTenantIdField,
+                bundle.getString("ByoaClientSecret"), emailByoaClientSecretField);
+        buildByoaLicenseCallout(emailByoaCalloutPanel);
+
+        gbc.gridx = 1;
+        gbc.gridy = r++;
+        gbc.gridwidth = 3;
+        gbc.fill = GridBagConstraints.NONE;
+        form.add(emailByoaToggle, gbc);
+
+        gbc.gridy = r++;
+        gbc.fill = GridBagConstraints.HORIZONTAL;
+        form.add(emailByoaFieldsPanel, gbc);
+
+        gbc.gridy = r;
+        gbc.fill = GridBagConstraints.HORIZONTAL;
+        form.add(emailByoaCalloutPanel, gbc);
         gbc.gridwidth = 1;
 
         emailProviderCombo.addActionListener(e -> updateEmailProviderFieldStates());
@@ -1245,6 +1649,10 @@ public class SettingsDialog extends JDialog implements ActionListener {
         emailDefaultCheck.setSelected(emailConfig.accounts().isEmpty());
         emailEnabledCheck.setSelected(true);
         emailSecretField.setText("");
+        emailByoaClientIdField.setText("");
+        emailByoaTenantIdField.setText("");
+        emailByoaClientSecretField.setText("");
+        setByoaExpanded(emailByoaToggle, emailByoaFieldsPanel, false);
         emailSecretStatusLabel.setText(formatSecretStatus(secrets, SharedSecrets.emailSecretId("default")));
         updateEmailProviderFieldStates();
     }
@@ -1271,11 +1679,23 @@ public class SettingsDialog extends JDialog implements ActionListener {
         emailDefaultCheck.setSelected(acc.emailAddress().equalsIgnoreCase(emailConfig.defaultAccount()));
         emailEnabledCheck.setSelected(acc.enabled());
 
+        String key = secretKey(acc.emailAddress());
         String secret = pendingEmailSecrets.getOrDefault(
-                secretKey(acc.emailAddress()),
+                key,
                 SharedSecrets.resolveEmailSecret(secrets, acc.emailAddress()).orElse("")
         );
         emailSecretField.setText(secret);
+        emailByoaClientIdField.setText(acc.clientId() != null ? acc.clientId() : "");
+        String loadedTenant = acc.tenantId() != null && !"common".equalsIgnoreCase(acc.tenantId()) ? acc.tenantId() : "";
+        emailByoaTenantIdField.setText(loadedTenant);
+        String clientSecret = pendingEmailClientSecrets.getOrDefault(
+                key,
+                SharedSecrets.resolveEmailClientSecret(secrets, acc.emailAddress()).orElse("")
+        );
+        emailByoaClientSecretField.setText(clientSecret);
+        boolean hasByoa = OAuthClientVault.isByoaOverride(acc.provider(), acc.clientId(), acc.tenantId())
+                || !clientSecret.isEmpty();
+        setByoaExpanded(emailByoaToggle, emailByoaFieldsPanel, isCommercialEntitled() && hasByoa);
         emailSecretStatusLabel.setText(formatSecretStatus(secrets, SharedSecrets.emailSecretId(acc.emailAddress())));
         updateEmailProviderFieldStates();
     }
@@ -1283,12 +1703,19 @@ public class SettingsDialog extends JDialog implements ActionListener {
     private void updateEmailProviderFieldStates() {
         EmailConfig.Provider provider = (EmailConfig.Provider) emailProviderCombo.getSelectedItem();
         boolean isImap = provider == EmailConfig.Provider.IMAP;
+        boolean isOAuth = provider == EmailConfig.Provider.GMAIL || provider == EmailConfig.Provider.MSGRAPH;
+        boolean entitled = isCommercialEntitled();
 
         emailImapHostField.setEnabled(isImap);
         emailImapPortSpinner.setEnabled(isImap);
         emailSmtpHostField.setEnabled(isImap);
         emailSmtpPortSpinner.setEnabled(isImap);
         emailStartTlsCheck.setEnabled(isImap);
+
+        emailByoaToggle.setVisible(isOAuth && entitled);
+        emailByoaFieldsPanel.setVisible(isOAuth && entitled && emailByoaToggle.isSelected());
+        emailByoaTenantIdField.setEnabled(provider == EmailConfig.Provider.MSGRAPH);
+        emailByoaCalloutPanel.setVisible(isOAuth && !entitled);
     }
 
     private EmailConfig.AccountSpec buildSpecFromEmailForm() {
@@ -1303,9 +1730,20 @@ public class SettingsDialog extends JDialog implements ActionListener {
         String description = emailDescriptionField.getText().trim();
         int pollSec = ((Number) emailPollSpinner.getValue()).intValue();
         String folder = emailFolderField.getText().trim();
-        String clientId = existing.map(EmailConfig.AccountSpec::clientId).orElse(null);
-        String tenantId = existing.map(EmailConfig.AccountSpec::tenantId)
-                .orElse(provider == EmailConfig.Provider.MSGRAPH ? "common" : null);
+        String clientId;
+        String tenantId;
+        if (isCommercialEntitled() && (provider == EmailConfig.Provider.GMAIL || provider == EmailConfig.Provider.MSGRAPH)) {
+            String rawCid = emailByoaClientIdField.getText().trim();
+            String rawTid = emailByoaTenantIdField.getText().trim();
+            clientId = rawCid.isEmpty() ? null : rawCid;
+            tenantId = provider == EmailConfig.Provider.MSGRAPH
+                    ? (rawTid.isEmpty() ? "common" : rawTid)
+                    : null;
+        } else {
+            clientId = existing.map(EmailConfig.AccountSpec::clientId).orElse(null);
+            tenantId = existing.map(EmailConfig.AccountSpec::tenantId)
+                    .orElse(provider == EmailConfig.Provider.MSGRAPH ? "common" : null);
+        }
         String imapHost = emailImapHostField.getText().trim();
         int imapPort = ((Number) emailImapPortSpinner.getValue()).intValue();
         boolean imapSsl = imapPort != 143;
@@ -1342,6 +1780,7 @@ public class SettingsDialog extends JDialog implements ActionListener {
         if (!currentEmailAccountId.isEmpty() && !currentEmailAccountId.equalsIgnoreCase(spec.emailAddress())) {
             emailConfig = emailConfig.withoutAccount(currentEmailAccountId);
             pendingEmailSecrets.remove(secretKey(currentEmailAccountId));
+            pendingEmailClientSecrets.remove(secretKey(currentEmailAccountId));
         }
         emailConfig = emailConfig.withUpsertedAccount(spec);
         if (emailDefaultCheck.isSelected()) {
@@ -1349,6 +1788,10 @@ public class SettingsDialog extends JDialog implements ActionListener {
         }
         String secretVal = new String(emailSecretField.getPassword()).strip();
         pendingEmailSecrets.put(secretKey(spec.emailAddress()), secretVal);
+        if (isCommercialEntitled()) {
+            String byoaSec = new String(emailByoaClientSecretField.getPassword()).strip();
+            pendingEmailClientSecrets.put(secretKey(spec.emailAddress()), byoaSec);
+        }
         currentEmailAccountId = spec.emailAddress();
     }
 
@@ -1374,7 +1817,10 @@ public class SettingsDialog extends JDialog implements ActionListener {
         emailConfig = emailConfig.withoutAccount(id);
         pendingEmailSecrets.remove(secretKey(id));
         initialEmailSecrets.remove(secretKey(id));
+        pendingEmailClientSecrets.remove(secretKey(id));
+        initialEmailClientSecrets.remove(secretKey(id));
         SharedSecrets.deleteEmailSecret(secrets, id);
+        SharedSecrets.deleteEmailClientSecret(secrets, id);
         refreshEmailAccountCombo(emailConfig.defaultAccount());
     }
 
@@ -1449,12 +1895,42 @@ public class SettingsDialog extends JDialog implements ActionListener {
             );
         }
 
+        String byoaClientId = null;
+        String byoaClientSecret = null;
+        String byoaTenantId = null;
+        if (isCommercialEntitled()) {
+            String cid = (fromCalendarTab ? calendarByoaClientIdField : emailByoaClientIdField).getText().trim();
+            String sec = new String((fromCalendarTab ? calendarByoaClientSecretField : emailByoaClientSecretField).getPassword()).strip();
+            String tid = (fromCalendarTab ? calendarByoaTenantIdField : emailByoaTenantIdField).getText().trim();
+            if (!cid.isEmpty()) {
+                byoaClientId = cid;
+            }
+            if (!sec.isEmpty()) {
+                byoaClientSecret = sec;
+            }
+            if (provider == EmailConfig.Provider.MSGRAPH && !tid.isEmpty() && !"common".equalsIgnoreCase(tid)) {
+                byoaTenantId = tid;
+            }
+        }
+        final String effectiveByoaClientId = byoaClientId;
+        final String effectiveByoaClientSecret = byoaClientSecret;
+        final String effectiveByoaTenantId = byoaTenantId;
+
         setOAuthLoginButtonsEnabled(false);
         Thread.ofVirtual().name("studio-oneclick-oauth").start(() -> {
             try {
-                OAuthFlow.OAuthLoginResult login = provider == EmailConfig.Provider.GMAIL
-                        ? EmailOAuthFlow.loginWithGoogle(loginHint, Duration.ofMinutes(3))
-                        : EmailOAuthFlow.loginWithMicrosoft(loginHint, Duration.ofMinutes(3));
+                OAuthFlow.OAuthLoginResult login;
+                if (effectiveByoaClientId != null || effectiveByoaTenantId != null) {
+                    login = provider == EmailConfig.Provider.GMAIL
+                            ? EmailOAuthFlow.loginWithGoogle(
+                                    loginHint, effectiveByoaClientId, effectiveByoaClientSecret, Duration.ofMinutes(3))
+                            : EmailOAuthFlow.loginWithMicrosoft(
+                                    loginHint, effectiveByoaClientId, effectiveByoaClientSecret, effectiveByoaTenantId, Duration.ofMinutes(3));
+                } else {
+                    login = provider == EmailConfig.Provider.GMAIL
+                            ? EmailOAuthFlow.loginWithGoogle(loginHint, Duration.ofMinutes(3))
+                            : EmailOAuthFlow.loginWithMicrosoft(loginHint, Duration.ofMinutes(3));
+                }
                 SwingUtilities.invokeLater(() -> {
                     OAuthFlow.ProvisionedAccounts provisioned = OAuthFlow.provisionAccounts(
                             login, emailConfig, calendarConfig, secrets);
@@ -1480,6 +1956,17 @@ public class SettingsDialog extends JDialog implements ActionListener {
                     calendarConfig = provisioned.calendarConfig();
                     String normalizedKey = secretKey(login.emailAddress());
                     pendingEmailSecrets.put(normalizedKey, login.refreshToken());
+                    if (login.customClientSecret() != null && !login.customClientSecret().isBlank()) {
+                        pendingEmailClientSecrets.put(normalizedKey, login.customClientSecret());
+                        initialEmailClientSecrets.put(normalizedKey, login.customClientSecret());
+                    } else {
+                        pendingEmailClientSecrets.remove(normalizedKey);
+                        initialEmailClientSecrets.remove(normalizedKey);
+                    }
+                    // provisionAccounts always links the calendar account (useEmailAccount=true) and
+                    // deletes any standalone calendarClientSecret; clear stale in-memory state too.
+                    pendingCalendarClientSecrets.remove(normalizedKey);
+                    initialCalendarClientSecrets.remove(normalizedKey);
                     Optional<String> persisted = SharedSecrets.resolveEmailSecret(secrets, login.emailAddress());
                     if (persisted.map(login.refreshToken()::equals).orElse(false)) {
                         initialEmailSecrets.put(normalizedKey, login.refreshToken());
@@ -1613,6 +2100,14 @@ public class SettingsDialog extends JDialog implements ActionListener {
                         bundle.getString("Title"),
                         JOptionPane.ERROR_MESSAGE);
             }
+            if (isCommercialEntitled()) {
+                syncByoaClientSecret(
+                        secrets,
+                        acc.emailAddress(),
+                        pendingEmailClientSecrets.getOrDefault(key, ""),
+                        initialEmailClientSecrets.getOrDefault(key, ""),
+                        true);
+            }
         }
         EmailServices.getInstance().reload(emailConfig, secrets);
         if (HubManager.getInstance().isRunning()) {
@@ -1708,9 +2203,32 @@ public class SettingsDialog extends JDialog implements ActionListener {
         actionRow.add(calendarTestButton);
 
         gbc.gridx = 1;
-        gbc.gridy = r;
+        gbc.gridy = r++;
         gbc.gridwidth = 3;
         form.add(actionRow, gbc);
+        gbc.gridwidth = 1;
+
+        // License-gated collapsible Enterprise OAuth App (BYOA) panel
+        configureByoaToggle(calendarByoaToggle, calendarByoaFieldsPanel);
+        buildByoaFieldsPanel(calendarByoaFieldsPanel,
+                bundle.getString("CalendarClientId"), calendarByoaClientIdField,
+                bundle.getString("CalendarTenantId"), calendarByoaTenantIdField,
+                bundle.getString("ByoaClientSecret"), calendarByoaClientSecretField);
+        buildByoaLicenseCallout(calendarByoaCalloutPanel);
+
+        gbc.gridx = 1;
+        gbc.gridy = r++;
+        gbc.gridwidth = 3;
+        gbc.fill = GridBagConstraints.NONE;
+        form.add(calendarByoaToggle, gbc);
+
+        gbc.gridy = r++;
+        gbc.fill = GridBagConstraints.HORIZONTAL;
+        form.add(calendarByoaFieldsPanel, gbc);
+
+        gbc.gridy = r;
+        gbc.fill = GridBagConstraints.HORIZONTAL;
+        form.add(calendarByoaCalloutPanel, gbc);
         gbc.gridwidth = 1;
 
         calendarProviderCombo.addActionListener(e -> updateCalendarProviderFieldStates());
@@ -1758,6 +2276,10 @@ public class SettingsDialog extends JDialog implements ActionListener {
         calendarDefaultCheck.setSelected(calendarConfig.accounts().isEmpty());
         calendarEnabledCheck.setSelected(true);
         calendarSecretField.setText("");
+        calendarByoaClientIdField.setText("");
+        calendarByoaTenantIdField.setText("");
+        calendarByoaClientSecretField.setText("");
+        setByoaExpanded(calendarByoaToggle, calendarByoaFieldsPanel, false);
         calendarSecretStatusLabel.setText(formatSecretStatus(secrets, SharedSecrets.calendarSecretId("default")));
         updateCalendarProviderFieldStates();
     }
@@ -1779,11 +2301,26 @@ public class SettingsDialog extends JDialog implements ActionListener {
         calendarDefaultCheck.setSelected(acc.accountId().equalsIgnoreCase(calendarConfig.defaultAccount()));
         calendarEnabledCheck.setSelected(acc.enabled());
 
+        String key = secretKey(acc.accountId());
         String secret = pendingCalendarSecrets.getOrDefault(
-                secretKey(acc.accountId()),
+                key,
                 SharedSecrets.resolveCalendarSecret(secrets, acc.accountId(), false).orElse("")
         );
         calendarSecretField.setText(secret);
+        calendarByoaClientIdField.setText(acc.clientId() != null ? acc.clientId() : "");
+        String loadedTenant = acc.tenantId() != null && !"common".equalsIgnoreCase(acc.tenantId()) ? acc.tenantId() : "";
+        calendarByoaTenantIdField.setText(loadedTenant);
+        String clientSecret = pendingCalendarClientSecrets.getOrDefault(
+                key,
+                SharedSecrets.resolveCalendarClientSecret(secrets, acc.accountId(), false).orElse("")
+        );
+        calendarByoaClientSecretField.setText(clientSecret);
+        EmailConfig.Provider mappedProvider = acc.provider() == CalendarConfig.Provider.GOOGLE
+                ? EmailConfig.Provider.GMAIL
+                : (acc.provider() == CalendarConfig.Provider.MSGRAPH ? EmailConfig.Provider.MSGRAPH : EmailConfig.Provider.IMAP);
+        boolean hasByoa = (acc.provider() == CalendarConfig.Provider.GOOGLE || acc.provider() == CalendarConfig.Provider.MSGRAPH)
+                && (OAuthClientVault.isByoaOverride(mappedProvider, acc.clientId(), acc.tenantId()) || !clientSecret.isEmpty());
+        setByoaExpanded(calendarByoaToggle, calendarByoaFieldsPanel, isCommercialEntitled() && hasByoa);
         SecretId statusId = (secret.isEmpty() && acc.useEmailAccount() && emailConfig.findAccount(acc.accountId()).isPresent())
                 ? SharedSecrets.emailSecretId(acc.accountId())
                 : SharedSecrets.calendarSecretId(acc.accountId());
@@ -1794,9 +2331,14 @@ public class SettingsDialog extends JDialog implements ActionListener {
     private void updateCalendarProviderFieldStates() {
         CalendarConfig.Provider provider = (CalendarConfig.Provider) calendarProviderCombo.getSelectedItem();
         boolean isOAuth = provider == CalendarConfig.Provider.GOOGLE || provider == CalendarConfig.Provider.MSGRAPH;
+        boolean entitled = isCommercialEntitled();
 
         calendarUseEmailCheck.setEnabled(isOAuth);
         calendarSecretField.setEnabled(isOAuth);
+        calendarByoaToggle.setVisible(isOAuth && entitled);
+        calendarByoaFieldsPanel.setVisible(isOAuth && entitled && calendarByoaToggle.isSelected());
+        calendarByoaTenantIdField.setEnabled(provider == CalendarConfig.Provider.MSGRAPH);
+        calendarByoaCalloutPanel.setVisible(isOAuth && !entitled);
     }
 
     private CalendarConfig.AccountSpec buildSpecFromCalendarForm() {
@@ -1811,9 +2353,21 @@ public class SettingsDialog extends JDialog implements ActionListener {
         String description = calendarDescriptionField.getText().trim();
         int pollSec = ((Number) calendarPollSpinner.getValue()).intValue();
         boolean useEmail = calendarUseEmailCheck.isSelected();
-        String clientId = existing.map(CalendarConfig.AccountSpec::clientId).orElse(null);
-        String tenantId = existing.map(CalendarConfig.AccountSpec::tenantId)
-                .orElse(provider == CalendarConfig.Provider.MSGRAPH ? "common" : null);
+        String clientId;
+        String tenantId;
+        if (isCommercialEntitled()
+                && (provider == CalendarConfig.Provider.GOOGLE || provider == CalendarConfig.Provider.MSGRAPH)) {
+            String rawCid = calendarByoaClientIdField.getText().trim();
+            String rawTid = calendarByoaTenantIdField.getText().trim();
+            clientId = rawCid.isEmpty() ? null : rawCid;
+            tenantId = provider == CalendarConfig.Provider.MSGRAPH
+                    ? (rawTid.isEmpty() ? "common" : rawTid)
+                    : null;
+        } else {
+            clientId = existing.map(CalendarConfig.AccountSpec::clientId).orElse(null);
+            tenantId = existing.map(CalendarConfig.AccountSpec::tenantId)
+                    .orElse(provider == CalendarConfig.Provider.MSGRAPH ? "common" : null);
+        }
         boolean enabled = calendarEnabledCheck.isSelected();
 
         return new CalendarConfig.AccountSpec(
@@ -1837,6 +2391,7 @@ public class SettingsDialog extends JDialog implements ActionListener {
         if (!currentCalendarAccountId.isEmpty() && !currentCalendarAccountId.equalsIgnoreCase(spec.accountId())) {
             calendarConfig = calendarConfig.withoutAccount(currentCalendarAccountId);
             pendingCalendarSecrets.remove(secretKey(currentCalendarAccountId));
+            pendingCalendarClientSecrets.remove(secretKey(currentCalendarAccountId));
         }
         calendarConfig = calendarConfig.withUpsertedAccount(spec);
         if (calendarDefaultCheck.isSelected()) {
@@ -1844,6 +2399,10 @@ public class SettingsDialog extends JDialog implements ActionListener {
         }
         String secretVal = new String(calendarSecretField.getPassword()).strip();
         pendingCalendarSecrets.put(secretKey(spec.accountId()), secretVal);
+        if (isCommercialEntitled()) {
+            String byoaSec = new String(calendarByoaClientSecretField.getPassword()).strip();
+            pendingCalendarClientSecrets.put(secretKey(spec.accountId()), byoaSec);
+        }
         currentCalendarAccountId = spec.accountId();
     }
 
@@ -1869,7 +2428,10 @@ public class SettingsDialog extends JDialog implements ActionListener {
         calendarConfig = calendarConfig.withoutAccount(id);
         pendingCalendarSecrets.remove(secretKey(id));
         initialCalendarSecrets.remove(secretKey(id));
+        pendingCalendarClientSecrets.remove(secretKey(id));
+        initialCalendarClientSecrets.remove(secretKey(id));
         SharedSecrets.deleteCalendarSecret(secrets, id);
+        SharedSecrets.deleteCalendarClientSecret(secrets, id);
         refreshCalendarAccountCombo(calendarConfig.defaultAccount());
     }
 
@@ -1932,8 +2494,692 @@ public class SettingsDialog extends JDialog implements ActionListener {
                         bundle.getString("Title"),
                         JOptionPane.ERROR_MESSAGE);
             }
+            if (isCommercialEntitled()) {
+                syncByoaClientSecret(
+                        secrets,
+                        acc.accountId(),
+                        pendingCalendarClientSecrets.getOrDefault(key, ""),
+                        initialCalendarClientSecrets.getOrDefault(key, ""),
+                        false);
+            }
         }
         CalendarServices.getInstance().reload(calendarConfig, secrets);
+    }
+
+    // ---- BYOA Disclosure Helpers ----
+
+    private void configureByoaToggle(JToggleButton toggle, JPanel fieldsPanel) {
+        toggle.setBorderPainted(false);
+        toggle.setContentAreaFilled(false);
+        toggle.setFocusPainted(false);
+        toggle.setHorizontalAlignment(SwingConstants.LEFT);
+        toggle.setCursor(Cursor.getPredefinedCursor(Cursor.HAND_CURSOR));
+        toggle.addActionListener(e -> {
+            setByoaExpanded(toggle, fieldsPanel, toggle.isSelected());
+            pack();
+        });
+    }
+
+    private void setByoaExpanded(JToggleButton toggle, JPanel fieldsPanel, boolean expanded) {
+        toggle.setSelected(expanded);
+        toggle.setText(bundle.getString(expanded ? "ByoaToggleExpanded" : "ByoaToggleCollapsed"));
+        fieldsPanel.setVisible(expanded && toggle.isVisible());
+    }
+
+    private static void buildByoaFieldsPanel(
+            JPanel panel,
+            String clientIdLabel,
+            JTextField clientIdField,
+            String tenantIdLabel,
+            JTextField tenantIdField,
+            String clientSecretLabel,
+            JPasswordField clientSecretField
+    ) {
+        panel.setBorder(BorderFactory.createCompoundBorder(
+                BorderFactory.createMatteBorder(1, 0, 0, 0, UIManager.getColor("Separator.foreground")),
+                new EmptyBorder(6, 6, 4, 6)));
+        clientSecretField.putClientProperty(FlatClientProperties.STYLE, "showRevealButton: true");
+        GridBagConstraints gbc = new GridBagConstraints();
+        gbc.insets = new Insets(3, 4, 3, 4);
+        gbc.anchor = GridBagConstraints.WEST;
+        gbc.fill = GridBagConstraints.HORIZONTAL;
+        addEmailRow(panel, gbc, 0, clientIdLabel, clientIdField, tenantIdLabel, tenantIdField);
+        addEmailSingleRow(panel, gbc, 1, clientSecretLabel, clientSecretField);
+    }
+
+    private void buildByoaLicenseCallout(JPanel panel) {
+        JLabel callout = new JLabel(bundle.getString("ByoaLicenseCallout"));
+        callout.putClientProperty(FlatClientProperties.STYLE_CLASS, "small");
+        callout.setForeground(UIManager.getColor("Label.disabledForeground"));
+        JButton activateLink = new JButton(bundle.getString("SsoActivateLicense"));
+        activateLink.putClientProperty(FlatClientProperties.BUTTON_TYPE, FlatClientProperties.BUTTON_TYPE_BORDERLESS);
+        activateLink.putClientProperty(FlatClientProperties.STYLE_CLASS, "small");
+        activateLink.setCursor(Cursor.getPredefinedCursor(Cursor.HAND_CURSOR));
+        activateLink.addActionListener(e -> openLicenseDialogAndRefresh());
+        panel.add(callout);
+        panel.add(activateLink);
+    }
+
+    private static void syncByoaClientSecret(
+            SecretStore secrets,
+            String accountId,
+            String pendingSecret,
+            String initialSecret,
+            boolean email
+    ) {
+        if (secrets == null || accountId == null || accountId.isBlank()) {
+            return;
+        }
+        String pending = pendingSecret == null ? "" : pendingSecret.strip();
+        String initial = initialSecret == null ? "" : initialSecret.strip();
+        if (pending.isEmpty()) {
+            if (!initial.isEmpty()) {
+                if (email) {
+                    SharedSecrets.deleteEmailClientSecret(secrets, accountId);
+                } else {
+                    SharedSecrets.deleteCalendarClientSecret(secrets, accountId);
+                }
+            }
+            return;
+        }
+        if (pending.equals(initial)) {
+            return;
+        }
+        if (email) {
+            SharedSecrets.saveEmailClientSecret(secrets, accountId, pending);
+        } else {
+            SharedSecrets.saveCalendarClientSecret(secrets, accountId, pending);
+        }
+    }
+
+    // ---- Enterprise SSO Tab ----
+
+    private JPanel createEnterpriseSsoPane() {
+        // Card 1: Locked upgrade panel (unlicensed)
+        JPanel lockedCard = new JPanel(new GridBagLayout());
+        lockedCard.setBorder(new EmptyBorder(24, 24, 24, 24));
+        JPanel lockedInner = new JPanel();
+        lockedInner.setLayout(new BoxLayout(lockedInner, BoxLayout.Y_AXIS));
+        JLabel lockedTitle = new JLabel(bundle.getString("SsoLockedTitle"));
+        lockedTitle.putClientProperty(FlatClientProperties.STYLE_CLASS, "h3");
+        lockedTitle.setAlignmentX(Component.LEFT_ALIGNMENT);
+        JTextArea lockedBody = new JTextArea(bundle.getString("SsoLockedBody"));
+        lockedBody.setEditable(false);
+        lockedBody.setFocusable(false);
+        lockedBody.setOpaque(false);
+        lockedBody.setLineWrap(true);
+        lockedBody.setWrapStyleWord(true);
+        lockedBody.setColumns(44);
+        lockedBody.setAlignmentX(Component.LEFT_ALIGNMENT);
+        JButton activateBtn = new JButton(bundle.getString("SsoActivateLicense"));
+        activateBtn.setAlignmentX(Component.LEFT_ALIGNMENT);
+        activateBtn.addActionListener(e -> openLicenseDialogAndRefresh());
+        lockedInner.add(lockedTitle);
+        lockedInner.add(Box.createVerticalStrut(8));
+        lockedInner.add(lockedBody);
+        lockedInner.add(Box.createVerticalStrut(14));
+        lockedInner.add(activateBtn);
+        lockedCard.add(lockedInner);
+
+        // Card 2: Full Enterprise SSO Profile Editor (licensed)
+        JPanel editorCard = new JPanel(new BorderLayout(6, 6));
+        editorCard.setBorder(new EmptyBorder(8, 10, 8, 10));
+
+        JPanel topBar = new JPanel(new FlowLayout(FlowLayout.LEFT, 6, 0));
+        topBar.add(new JLabel(bundle.getString("SsoProfile")));
+        ssoProfileCombo.setPreferredSize(new Dimension(190, 26));
+        ssoProfileCombo.addActionListener(e -> {
+            if (!suppressSsoComboEvents) {
+                commitCurrentSsoProfileForm();
+                String selected = (String) ssoProfileCombo.getSelectedItem();
+                if (selected != null) {
+                    loadSsoProfileForm(selected);
+                }
+            }
+        });
+        topBar.add(ssoProfileCombo);
+
+        JButton addSsoBtn = new JButton(bundle.getString("SsoAdd"));
+        addSsoBtn.addActionListener(e -> addNewSsoProfile());
+        JButton removeSsoBtn = new JButton(bundle.getString("SsoRemove"));
+        removeSsoBtn.addActionListener(e -> removeSelectedSsoProfile());
+        topBar.add(addSsoBtn);
+        topBar.add(removeSsoBtn);
+        topBar.add(ssoDefaultCheck);
+        editorCard.add(topBar, BorderLayout.NORTH);
+
+        JPanel form = new JPanel(new GridBagLayout());
+        GridBagConstraints gbc = new GridBagConstraints();
+        gbc.insets = new Insets(4, 4, 4, 4);
+        gbc.anchor = GridBagConstraints.WEST;
+        gbc.fill = GridBagConstraints.HORIZONTAL;
+
+        int r = 0;
+        addEmailRow(form, gbc, r++,
+                bundle.getString("SsoProfileId"), ssoProfileIdField,
+                bundle.getString("SsoDisplayName"), ssoDisplayNameField);
+        addEmailSingleRow(form, gbc, r++, bundle.getString("SsoIssuer"), ssoIssuerField);
+        addEmailRow(form, gbc, r++,
+                bundle.getString("SsoClientId"), ssoClientIdField,
+                bundle.getString("SsoAuthMode"), ssoAuthModeCombo);
+        addEmailRow(form, gbc, r++,
+                bundle.getString("SsoTokenType"), ssoTokenTypeCombo,
+                bundle.getString("SsoAudience"), ssoAudienceField);
+        addEmailSingleRow(form, gbc, r++, bundle.getString("SsoResource"), ssoResourceField);
+        addEmailSingleRow(form, gbc, r++, bundle.getString("SsoScopes"), ssoScopesField);
+
+        ssoClientSecretField.putClientProperty(FlatClientProperties.STYLE, "showRevealButton: true");
+        addEmailSingleRow(form, gbc, r++, bundle.getString("SsoClientSecret"), ssoClientSecretField);
+
+        JPanel trustRow = new JPanel(new BorderLayout(6, 0));
+        trustRow.add(ssoTruststorePathField, BorderLayout.CENTER);
+        JButton browseTrustBtn = new JButton(bundle.getString("SsoBrowse"));
+        browseTrustBtn.addActionListener(e -> {
+            JFileChooser chooser = new JFileChooser(ssoTruststorePathField.getText().trim());
+            chooser.setFileSelectionMode(JFileChooser.FILES_ONLY);
+            if (chooser.showOpenDialog(this) == JFileChooser.APPROVE_OPTION
+                    && chooser.getSelectedFile() != null) {
+                ssoTruststorePathField.setText(chooser.getSelectedFile().getPath());
+            }
+        });
+        trustRow.add(browseTrustBtn, BorderLayout.EAST);
+        ssoTruststorePasswordField.putClientProperty(FlatClientProperties.STYLE, "showRevealButton: true");
+        addEmailRow(form, gbc, r++,
+                bundle.getString("SsoTruststorePath"), trustRow,
+                bundle.getString("SsoTruststorePassword"), ssoTruststorePasswordField);
+
+        ssoSessionStatusLabel.putClientProperty(FlatClientProperties.STYLE_CLASS, "small");
+        ssoSessionStatusLabel.setForeground(UIManager.getColor("Label.disabledForeground"));
+        gbc.gridx = 1;
+        gbc.gridy = r++;
+        gbc.gridwidth = 3;
+        form.add(ssoSessionStatusLabel, gbc);
+        gbc.gridwidth = 1;
+
+        JPanel actionRow = new JPanel(new FlowLayout(FlowLayout.LEFT, 6, 0));
+        ssoTestDiscoveryButton.addActionListener(e -> testCurrentSsoDiscovery());
+        ssoSignInButton.addActionListener(e -> signInCurrentSsoProfile());
+        ssoSignOutButton.addActionListener(e -> signOutCurrentSsoProfile());
+        actionRow.add(ssoTestDiscoveryButton);
+        actionRow.add(ssoSignInButton);
+        actionRow.add(ssoSignOutButton);
+        gbc.gridx = 1;
+        gbc.gridy = r;
+        gbc.gridwidth = 3;
+        form.add(actionRow, gbc);
+        gbc.gridwidth = 1;
+
+        JPanel editorWrapper = new JPanel(new BorderLayout());
+        editorWrapper.add(form, BorderLayout.NORTH);
+        editorCard.add(editorWrapper, BorderLayout.CENTER);
+
+        this.ssoLockedCard = lockedCard;
+        this.ssoEditorCard = editorCard;
+        ssoTabCardHolder.add(lockedCard, "locked");
+        ssoTabCardHolder.add(editorCard, "editor");
+        refreshSsoProfileCombo(ssoConfig.defaultProfile());
+        return ssoTabCardHolder;
+    }
+
+    private String[] ssoProfileIds() {
+        List<String> ids = new ArrayList<>();
+        ids.add("");
+        for (SsoConfig.OidcProfile p : ssoConfig.profiles()) {
+            ids.add(p.id());
+        }
+        return ids.toArray(String[]::new);
+    }
+
+    private String defaultSsoProfileId() {
+        return ssoConfig.defaultProfile() != null ? ssoConfig.defaultProfile() : "";
+    }
+
+    private void refreshSsoProfileSelectors() {
+        String[] ids = ssoProfileIds();
+        String llmCur = comboText(llmSsoProfileCombo);
+        String hubCur = comboText(hubSsoProfileCombo);
+        setComboOptionsAndValue(llmSsoProfileCombo, ids, llmCur.isEmpty() ? defaultSsoProfileId() : llmCur);
+        setComboOptionsAndValue(hubSsoProfileCombo, ids, hubCur.isEmpty() ? defaultSsoProfileId() : hubCur);
+    }
+
+    private void refreshSsoProfileCombo(String selectId) {
+        suppressSsoComboEvents = true;
+        try {
+            ssoProfileCombo.removeAllItems();
+            for (SsoConfig.OidcProfile p : ssoConfig.profiles()) {
+                ssoProfileCombo.addItem(p.id());
+            }
+            if (!ssoConfig.profiles().isEmpty()) {
+                String target = (selectId != null && !selectId.isBlank())
+                        ? selectId
+                        : ssoConfig.profiles().getFirst().id();
+                String resolved = ssoConfig.findProfile(target)
+                        .map(SsoConfig.OidcProfile::id)
+                        .orElseGet(() -> ssoConfig.profiles().getFirst().id());
+                ssoProfileCombo.setSelectedItem(resolved);
+                loadSsoProfileForm(resolved);
+            } else {
+                currentSsoProfileId = "";
+                clearSsoProfileForm();
+            }
+            refreshSsoProfileSelectors();
+        } finally {
+            suppressSsoComboEvents = false;
+        }
+    }
+
+    private void clearSsoProfileForm() {
+        ssoProfileIdField.setText("");
+        ssoDisplayNameField.setText("");
+        ssoIssuerField.setText("");
+        ssoClientIdField.setText("");
+        ssoAuthModeCombo.setSelectedItem(SsoConfig.AuthMode.INTERACTIVE_PKCE);
+        ssoTokenTypeCombo.setSelectedItem(SsoConfig.TokenType.ACCESS_TOKEN);
+        ssoScopesField.setText(SsoConfig.DEFAULT_SCOPES);
+        ssoAudienceField.setText("");
+        ssoResourceField.setText("");
+        ssoClientSecretField.setText("");
+        ssoTruststorePathField.setText("");
+        ssoTruststorePasswordField.setText("");
+        ssoDefaultCheck.setSelected(ssoConfig.profiles().isEmpty());
+        ssoSessionStatusLabel.setText(bundle.getString("SsoStatusNotSignedIn"));
+    }
+
+    private void loadSsoProfileForm(String profileId) {
+        Optional<SsoConfig.OidcProfile> opt = ssoConfig.findProfile(profileId);
+        if (opt.isEmpty()) {
+            clearSsoProfileForm();
+            return;
+        }
+        SsoConfig.OidcProfile p = opt.get();
+        currentSsoProfileId = p.id();
+        ssoProfileIdField.setText(p.id());
+        ssoDisplayNameField.setText(p.displayName() != null ? p.displayName() : "");
+        ssoIssuerField.setText(p.issuer() != null ? p.issuer() : "");
+        ssoClientIdField.setText(p.clientId() != null ? p.clientId() : "");
+        ssoAuthModeCombo.setSelectedItem(p.authMode());
+        ssoTokenTypeCombo.setSelectedItem(p.tokenType());
+        ssoScopesField.setText(p.scopes() != null ? p.scopes() : SsoConfig.DEFAULT_SCOPES);
+        ssoAudienceField.setText(p.audience() != null ? p.audience() : "");
+        ssoResourceField.setText(p.resource() != null ? p.resource() : "");
+        ssoTruststorePathField.setText(p.truststorePath() != null ? p.truststorePath() : "");
+        ssoDefaultCheck.setSelected(p.id().equalsIgnoreCase(ssoConfig.defaultProfile()));
+
+        String key = secretKey(p.id());
+        ssoClientSecretField.setText(pendingSsoClientSecrets.getOrDefault(
+                key, SharedSecrets.resolveSsoClientSecret(secrets, p.id()).orElse("")));
+        ssoTruststorePasswordField.setText(pendingSsoTruststorePasswords.getOrDefault(
+                key, SharedSecrets.resolveSsoTruststorePassword(secrets, p.id()).orElse("")));
+        updateSsoSessionStatusLabel(p.id());
+    }
+
+    private void updateSsoSessionStatusLabel(String profileId) {
+        if (profileId == null || profileId.isBlank()) {
+            ssoSessionStatusLabel.setText(bundle.getString("SsoStatusNotSignedIn"));
+            return;
+        }
+        Optional<OidcSession> session = SharedSecrets.resolveSsoSession(secrets, profileId)
+                .flatMap(OidcSession::fromJson);
+        if (session.isPresent()) {
+            OidcSession s = session.get();
+            String who = (s.email() != null && !s.email().isBlank()) ? s.email() : s.subject();
+            ssoSessionStatusLabel.setText(MessageFormat.format(bundle.getString("SsoStatusSignedIn"), who));
+        } else {
+            ssoSessionStatusLabel.setText(bundle.getString("SsoStatusNotSignedIn"));
+        }
+    }
+
+    private SsoConfig.OidcProfile buildSpecFromSsoForm() {
+        String idText = ssoProfileIdField.getText().trim();
+        String id = !idText.isEmpty() ? idText : currentSsoProfileId;
+        if (id.isEmpty()) {
+            return null;
+        }
+        Optional<SsoConfig.OidcProfile> existing = ssoConfig.findProfile(id);
+        String displayName = ssoDisplayNameField.getText().trim();
+        String issuer = ssoIssuerField.getText().trim();
+        String clientId = ssoClientIdField.getText().trim();
+        SsoConfig.AuthMode authMode = (SsoConfig.AuthMode) ssoAuthModeCombo.getSelectedItem();
+        SsoConfig.TokenType tokenType = (SsoConfig.TokenType) ssoTokenTypeCombo.getSelectedItem();
+        String scopes = ssoScopesField.getText().trim();
+        String audience = ssoAudienceField.getText().trim();
+        String resource = ssoResourceField.getText().trim();
+        String truststorePath = ssoTruststorePathField.getText().trim();
+
+        return new SsoConfig.OidcProfile(
+                id,
+                displayName.isEmpty() ? id : displayName,
+                issuer.isEmpty() ? null : issuer,
+                clientId.isEmpty() ? null : clientId,
+                scopes.isEmpty() ? SsoConfig.DEFAULT_SCOPES : scopes,
+                audience.isEmpty() ? null : audience,
+                resource.isEmpty() ? null : resource,
+                authMode != null ? authMode : SsoConfig.AuthMode.INTERACTIVE_PKCE,
+                tokenType != null ? tokenType : SsoConfig.TokenType.ACCESS_TOKEN,
+                existing.map(SsoConfig.OidcProfile::redirectHost).orElse(SsoConfig.DEFAULT_REDIRECT_HOST),
+                existing.map(SsoConfig.OidcProfile::redirectPort).orElse(0),
+                existing.map(SsoConfig.OidcProfile::redirectPath).orElse(SsoConfig.DEFAULT_REDIRECT_PATH),
+                truststorePath.isEmpty() ? null : truststorePath,
+                existing.map(SsoConfig.OidcProfile::allowInsecureHttp).orElse(false),
+                existing.map(SsoConfig.OidcProfile::authorizationEndpoint).orElse(null),
+                existing.map(SsoConfig.OidcProfile::tokenEndpoint).orElse(null),
+                existing.map(SsoConfig.OidcProfile::userinfoEndpoint).orElse(null),
+                existing.map(SsoConfig.OidcProfile::jwksUri).orElse(null),
+                existing.map(SsoConfig.OidcProfile::endSessionEndpoint).orElse(null),
+                existing.map(SsoConfig.OidcProfile::deviceAuthorizationEndpoint).orElse(null),
+                existing.map(SsoConfig.OidcProfile::extraAuthParams).orElse(Map.of())
+        );
+    }
+
+    private void commitCurrentSsoProfileForm() {
+        if (!isCommercialEntitled()) {
+            return;
+        }
+        SsoConfig.OidcProfile spec = buildSpecFromSsoForm();
+        if (spec == null) {
+            return;
+        }
+        if (!currentSsoProfileId.isEmpty() && !currentSsoProfileId.equalsIgnoreCase(spec.id())) {
+            ssoConfig = ssoConfig.withoutProfile(currentSsoProfileId);
+            pendingSsoClientSecrets.remove(secretKey(currentSsoProfileId));
+            pendingSsoTruststorePasswords.remove(secretKey(currentSsoProfileId));
+        }
+        ssoConfig = ssoConfig.withUpsertedProfile(spec);
+        if (ssoDefaultCheck.isSelected()) {
+            ssoConfig = ssoConfig.withDefaultProfile(spec.id());
+        }
+        String key = secretKey(spec.id());
+        pendingSsoClientSecrets.put(key, new String(ssoClientSecretField.getPassword()).strip());
+        pendingSsoTruststorePasswords.put(key, new String(ssoTruststorePasswordField.getPassword()).strip());
+        currentSsoProfileId = spec.id();
+        refreshSsoProfileSelectors();
+    }
+
+    private void addNewSsoProfile() {
+        commitCurrentSsoProfileForm();
+        suppressSsoComboEvents = true;
+        try {
+            currentSsoProfileId = "";
+            clearSsoProfileForm();
+            ssoProfileIdField.requestFocusInWindow();
+        } finally {
+            suppressSsoComboEvents = false;
+        }
+    }
+
+    private void removeSelectedSsoProfile() {
+        String id = !ssoProfileIdField.getText().trim().isEmpty()
+                ? ssoProfileIdField.getText().trim()
+                : currentSsoProfileId;
+        if (id.isEmpty()) {
+            return;
+        }
+        ssoConfig = ssoConfig.withoutProfile(id);
+        String key = secretKey(id);
+        pendingSsoClientSecrets.remove(key);
+        initialSsoClientSecrets.remove(key);
+        pendingSsoTruststorePasswords.remove(key);
+        initialSsoTruststorePasswords.remove(key);
+        SharedSecrets.deleteSsoClientSecret(secrets, id);
+        SharedSecrets.deleteSsoTruststorePassword(secrets, id);
+        OidcTokenManager.getInstance().signOut(id);
+        refreshSsoProfileCombo(ssoConfig.defaultProfile());
+    }
+
+    private void testCurrentSsoDiscovery() {
+        commitCurrentSsoProfileForm();
+        SsoConfig.OidcProfile profile = buildSpecFromSsoForm();
+        if (profile == null || profile.issuer() == null) {
+            return;
+        }
+        String trustPwd = new String(ssoTruststorePasswordField.getPassword()).strip();
+        ssoTestDiscoveryButton.setEnabled(false);
+        Thread.ofVirtual().name("studio-sso-discovery").start(() -> {
+            try {
+                TlsContext tls = profile.truststorePath() != null
+                        ? OidcTlsSupport.buildMergedTls(Path.of(profile.truststorePath()), trustPwd.isEmpty() ? null : trustPwd)
+                        : null;
+                try (HttpClient http = OidcTlsSupport.newHttpClientBuilder(tls).build()) {
+                    OidcDiscovery.Metadata meta = new OidcDiscovery().resolve(profile, http);
+                    SwingUtilities.invokeLater(() -> {
+                        ssoTestDiscoveryButton.setEnabled(true);
+                        JOptionPane.showMessageDialog(
+                                this,
+                                MessageFormat.format(bundle.getString("SsoDiscoverySuccess"), meta.issuer()),
+                                bundle.getString("Title"),
+                                JOptionPane.INFORMATION_MESSAGE);
+                    });
+                }
+            } catch (Exception ex) {
+                SwingUtilities.invokeLater(() -> {
+                    ssoTestDiscoveryButton.setEnabled(true);
+                    JOptionPane.showMessageDialog(
+                            this,
+                            MessageFormat.format(bundle.getString("SsoDiscoveryFailure"), ex.getMessage()),
+                            bundle.getString("Title"),
+                            JOptionPane.ERROR_MESSAGE);
+                });
+            }
+        });
+    }
+
+    private void signInCurrentSsoProfile() {
+        commitCurrentSsoProfileForm();
+        SsoConfig.OidcProfile profile = buildSpecFromSsoForm();
+        if (profile == null) {
+            return;
+        }
+        String clientSecret = new String(ssoClientSecretField.getPassword()).strip();
+        String trustPwd = new String(ssoTruststorePasswordField.getPassword()).strip();
+        ssoSignInButton.setEnabled(false);
+        Thread.ofVirtual().name("studio-sso-signin").start(() -> {
+            try {
+                TlsContext tls = profile.truststorePath() != null
+                        ? OidcTlsSupport.buildMergedTls(
+                                Path.of(profile.truststorePath()),
+                                trustPwd.isEmpty() ? null : trustPwd)
+                        : null;
+                OidcDiscovery discovery = new OidcDiscovery();
+                OidcSession session;
+                try (HttpClient http = OidcTlsSupport.newHttpClientBuilder(tls).build()) {
+                    session = switch (profile.authMode()) {
+                        case CLIENT_CREDENTIALS -> EnterpriseOidcFlow.acquireClientCredentials(
+                                profile, clientSecret.isEmpty() ? null : clientSecret,
+                                profile.resource(), profile.scopes(), discovery, http);
+                        case DEVICE_CODE -> EnterpriseOidcFlow.loginDeviceCode(
+                                profile,
+                                clientSecret.isEmpty() ? null : clientSecret,
+                                discovery,
+                                http,
+                                prompt -> SwingUtilities.invokeLater(() -> JOptionPane.showMessageDialog(
+                                        this,
+                                        "Open " + prompt.verificationUri() + "\nEnter code: " + prompt.userCode(),
+                                        bundle.getString("TabEnterpriseSso"),
+                                        JOptionPane.INFORMATION_MESSAGE)),
+                                Duration.ofMinutes(3));
+                        default -> EnterpriseOidcFlow.loginPkce(
+                                profile, clientSecret.isEmpty() ? null : clientSecret,
+                                discovery, http, null, Duration.ofMinutes(3));
+                    };
+                }
+                OidcTokenManager.getInstance().saveSession(session);
+                String who = (session.email() != null && !session.email().isBlank())
+                        ? session.email() : session.subject();
+                SwingUtilities.invokeLater(() -> {
+                    ssoSignInButton.setEnabled(true);
+                    updateSsoSessionStatusLabel(profile.id());
+                    JOptionPane.showMessageDialog(
+                            this,
+                            MessageFormat.format(bundle.getString("SsoSignInSuccess"), who),
+                            bundle.getString("Title"),
+                            JOptionPane.INFORMATION_MESSAGE);
+                });
+            } catch (Exception ex) {
+                SwingUtilities.invokeLater(() -> {
+                    ssoSignInButton.setEnabled(true);
+                    JOptionPane.showMessageDialog(
+                            this,
+                            MessageFormat.format(bundle.getString("SsoSignInFailure"), ex.getMessage()),
+                            bundle.getString("Title"),
+                            JOptionPane.ERROR_MESSAGE);
+                });
+            }
+        });
+    }
+
+    private void signOutCurrentSsoProfile() {
+        String id = !ssoProfileIdField.getText().trim().isEmpty()
+                ? ssoProfileIdField.getText().trim()
+                : currentSsoProfileId;
+        if (id.isEmpty()) {
+            return;
+        }
+        OidcTokenManager.getInstance().signOut(id);
+        updateSsoSessionStatusLabel(id);
+        JOptionPane.showMessageDialog(
+                this,
+                MessageFormat.format(bundle.getString("SsoSignedOut"), id),
+                bundle.getString("Title"),
+                JOptionPane.INFORMATION_MESSAGE);
+    }
+
+    private void saveSsoConfiguration() {
+        if (!isCommercialEntitled()) {
+            return;
+        }
+        commitCurrentSsoProfileForm();
+        ssoConfig.save();
+        for (SsoConfig.OidcProfile p : ssoConfig.profiles()) {
+            String key = secretKey(p.id());
+            String clientSecret = pendingSsoClientSecrets.getOrDefault(key, "").strip();
+            String initClientSecret = initialSsoClientSecrets.getOrDefault(key, "").strip();
+            if (clientSecret.isEmpty()) {
+                if (!initClientSecret.isEmpty()) {
+                    SharedSecrets.deleteSsoClientSecret(secrets, p.id());
+                }
+            } else if (!clientSecret.equals(initClientSecret)) {
+                SharedSecrets.saveSsoClientSecret(secrets, p.id(), clientSecret);
+            }
+
+            String trustPwd = pendingSsoTruststorePasswords.getOrDefault(key, "").strip();
+            String initTrustPwd = initialSsoTruststorePasswords.getOrDefault(key, "").strip();
+            if (trustPwd.isEmpty()) {
+                if (!initTrustPwd.isEmpty()) {
+                    SharedSecrets.deleteSsoTruststorePassword(secrets, p.id());
+                }
+            } else if (!trustPwd.equals(initTrustPwd)) {
+                SharedSecrets.saveSsoTruststorePassword(secrets, p.id(), trustPwd);
+            }
+        }
+        OidcTokenManager.getInstance().reload(ssoConfig, secrets);
+    }
+
+    // ---- Package-private test inspection hooks ----
+
+    boolean isSsoEditorUnlockedForTest() {
+        return ssoEditorCard != null && ssoEditorCard.isVisible()
+                && (ssoLockedCard == null || !ssoLockedCard.isVisible());
+    }
+
+    boolean isLlmSsoVisibleForTest() {
+        return llmAuthModeCombo.isVisible();
+    }
+
+    boolean isHubSsoVisibleForTest() {
+        return hubAuthModeCombo.isVisible() && hubBaseUrlField.isVisible();
+    }
+
+    boolean isEmailByoaVisibleForTest() {
+        return emailByoaToggle.isVisible();
+    }
+
+    boolean isEmailByoaCalloutVisibleForTest() {
+        return emailByoaCalloutPanel.isVisible();
+    }
+
+    boolean isCalendarByoaVisibleForTest() {
+        return calendarByoaToggle.isVisible();
+    }
+
+    boolean isCalendarByoaCalloutVisibleForTest() {
+        return calendarByoaCalloutPanel.isVisible();
+    }
+
+    void configureSsoProfileForTest(
+            String id,
+            String displayName,
+            String issuer,
+            String clientId,
+            String clientSecret,
+            String truststorePath,
+            String truststorePassword
+    ) {
+        configureSsoProfileForTest(id, displayName, issuer, clientId, null, null,
+                clientSecret, truststorePath, truststorePassword);
+    }
+
+    void configureSsoProfileForTest(
+            String id,
+            String displayName,
+            String issuer,
+            String clientId,
+            String audience,
+            String resource,
+            String clientSecret,
+            String truststorePath,
+            String truststorePassword
+    ) {
+        addNewSsoProfile();
+        ssoProfileIdField.setText(id);
+        ssoDisplayNameField.setText(displayName);
+        ssoIssuerField.setText(issuer);
+        ssoClientIdField.setText(clientId);
+        ssoAudienceField.setText(audience == null ? "" : audience);
+        ssoResourceField.setText(resource == null ? "" : resource);
+        ssoClientSecretField.setText(clientSecret == null ? "" : clientSecret);
+        ssoTruststorePathField.setText(truststorePath == null ? "" : truststorePath);
+        ssoTruststorePasswordField.setText(truststorePassword == null ? "" : truststorePassword);
+        ssoDefaultCheck.setSelected(true);
+        commitCurrentSsoProfileForm();
+    }
+
+    void updateSsoAudienceAndResourceForTest(String profileId, String audience, String resource) {
+        loadSsoProfileForm(profileId);
+        ssoAudienceField.setText(audience == null ? "" : audience);
+        ssoResourceField.setText(resource == null ? "" : resource);
+        commitCurrentSsoProfileForm();
+    }
+
+    String ssoAudienceTextForTest() {
+        return ssoAudienceField.getText();
+    }
+
+    String ssoResourceTextForTest() {
+        return ssoResourceField.getText();
+    }
+
+    void configureEmailByoaForTest(
+            String emailAddress,
+            EmailConfig.Provider provider,
+            String clientId,
+            String tenantId,
+            String clientSecret
+    ) {
+        addNewEmailAccount();
+        emailAddressField.setText(emailAddress);
+        emailProviderCombo.setSelectedItem(provider);
+        emailByoaClientIdField.setText(clientId == null ? "" : clientId);
+        emailByoaTenantIdField.setText(tenantId == null ? "" : tenantId);
+        emailByoaClientSecretField.setText(clientSecret == null ? "" : clientSecret);
+        commitCurrentEmailAccountForm();
+    }
+
+    void saveAllConfigurationsForTest() {
+        saveSsoConfiguration();
+        saveLlmConfiguration();
+        saveStudioConfiguration();
+        saveEmailConfiguration();
+        saveCalendarConfiguration();
     }
 
     /**
@@ -1981,6 +3227,7 @@ public class SettingsDialog extends JDialog implements ActionListener {
         getRootPane().setDefaultButton(okButton);
 
         okButton.addActionListener((e) -> {
+            saveSsoConfiguration();
             saveLlmConfiguration();
             saveStudioConfiguration();
             saveEmailConfiguration();

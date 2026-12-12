@@ -32,11 +32,16 @@ import java.text.MessageFormat;
 import java.time.LocalDate;
 import java.util.*;
 import java.util.List;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.function.Consumer;
 import java.util.prefs.Preferences;
 
 import com.formdev.flatlaf.*;
 import com.formdev.flatlaf.fonts.jetbrains_mono.FlatJetBrainsMonoFont;
 import com.formdev.flatlaf.util.SystemInfo;
+import ioa.agent.identity.CommercialEntitlementException;
+import ioa.agent.identity.EnterpriseEntitlement;
+import ioa.agent.identity.oidc.OidcTokenManager;
 import ioa.llm.client.LLM;
 import ioa.llm.mcp.MCP;
 import photos.sluice.secrets.SecretStore;
@@ -97,6 +102,9 @@ public class SmileStudio extends JFrame implements SearchListener {
     private final StudioShutdown shutdown = new StudioShutdown();
     private final javax.swing.Timer serveProbeTimer;
     private final javax.swing.Timer hubBadgeTimer;
+    /** Tracks Enterprise SSO profiles with an open non-modal re-authentication prompt. */
+    private final Set<String> activeSsoReauthPrompts = ConcurrentHashMap.newKeySet();
+    private final Consumer<OidcTokenManager.SessionStatusEvent> ssoStatusListener = this::onOidcSessionStatus;
     /** Re-entry guard for {@link #requestExit()} on the Swing EDT. */
     private boolean exiting;
 
@@ -110,6 +118,10 @@ public class SmileStudio extends JFrame implements SearchListener {
         // Tie the properties of the two dialogs together (match case, regex, etc.).
         SearchContext context = findDialog.getSearchContext();
         replaceDialog.setSearchContext(context);
+
+        // Register the commercial entitlement host bridge before initializing OIDC-capable services.
+        EnterpriseEntitlement.registerHostProvider(() -> licenseStore.load().isCommercialEntitled());
+        OidcTokenManager.getInstance().addStatusListener(ssoStatusListener);
 
         // Initialize LLM clients on the EDT so error dialogs run on the right thread.
         llmServices.reload(prefs, secrets);
@@ -161,6 +173,7 @@ public class SmileStudio extends JFrame implements SearchListener {
                 HubManager.getInstance().stop();
             }
         });
+        shutdown.register("sso", () -> OidcTokenManager.getInstance().removeStatusListener(ssoStatusListener));
         shutdown.register("lsp", LanguageService::closeAll);
         shutdown.register("mcp", MCP::close);
         shutdown.installJvmHook(StudioShutdown.DEFAULT_TIMEOUT);
@@ -287,10 +300,15 @@ public class SmileStudio extends JFrame implements SearchListener {
             shutdown.trackStarter(Thread.ofPlatform().name("hub-autostart").daemon(true).start(() -> {
                 if (shutdown.isShuttingDown()) return;
                 var manager = HubManager.getInstance();
-                if (!manager.start(hubCfg.host(), hubCfg.port(), hubCfg.adminToken())) {
-                    if (!shutdown.isShuttingDown()) {
-                        logger.error("Failed to auto-start Agent Hub");
+                try {
+                    if (!manager.start(hubCfg)) {
+                        if (!shutdown.isShuttingDown()) {
+                            logger.error("Failed to auto-start Agent Hub");
+                        }
                     }
+                } catch (CommercialEntitlementException ex) {
+                    logger.warn("Agent Hub Enterprise OIDC auto-start skipped: {}", ex.getMessage());
+                    return;
                 }
                 if (!shutdown.isShuttingDown()) {
                     SwingUtilities.invokeLater(() -> {
@@ -322,18 +340,33 @@ public class SmileStudio extends JFrame implements SearchListener {
         Runnable updateHubBadge = () -> Thread.ofPlatform().name("hub-badge-poll").daemon(true).start(() -> {
             if (shutdown.isShuttingDown()) return;
             var manager = HubManager.getInstance();
-            var client = manager.client();
-            boolean running = client.isReady();
-            if (running && !shutdown.isShuttingDown()) {
-                manager.attachIfRunning();
-                client.maybeAutoOpenMorningPortal(SmileStudio.this);
+            final boolean running;
+            final int pending;
+            try {
+                var client = manager.client();
+                running = client.isReady();
+                if (running && !shutdown.isShuttingDown()) {
+                    manager.attachIfRunning();
+                    client.maybeAutoOpenMorningPortal(SmileStudio.this);
+                }
+                pending = running ? client.getOverview().pendingApprovalCount() : 0;
+            } catch (CommercialEntitlementException ex) {
+                logger.warn("Agent Hub Enterprise OIDC polling skipped: {}", ex.getMessage());
+                if (!shutdown.isShuttingDown()) {
+                    SwingUtilities.invokeLater(() -> statusBar.updateBotBadge(false, 0));
+                }
+                return;
             }
-            int pending = running ? client.getOverview().pendingApprovalCount() : 0;
             if (!shutdown.isShuttingDown()) {
                 SwingUtilities.invokeLater(() -> statusBar.updateBotBadge(running, pending));
             }
         });
-        HubManager.getInstance().addEventListener(ev -> updateHubBadge.run());
+        HubManager.getInstance().addEventListener(ev -> {
+            updateHubBadge.run();
+            if (ev != null && "SSO_REAUTH_REQUIRED".equals(ev.type())) {
+                promptSsoReauth(ev.botId());
+            }
+        });
         hubBadgeTimer = new javax.swing.Timer(10000, e -> updateHubBadge.run());
         hubBadgeTimer.setInitialDelay(3000);
         hubBadgeTimer.start();
@@ -1319,9 +1352,70 @@ public class SmileStudio extends JFrame implements SearchListener {
 
         @Override
         public void actionPerformed(ActionEvent e) {
-            SettingsDialog dialog = new SettingsDialog(SmileStudio.this, prefs, secrets);
-            dialog.setVisible(true);
+            openSettingsDialog(false);
         }
+    }
+
+    private void openSettingsDialog(boolean selectSsoTab) {
+        SettingsDialog dialog = new SettingsDialog(
+                SmileStudio.this,
+                prefs,
+                secrets,
+                () -> licenseStore.load().isCommercialEntitled(),
+                () -> openLicenseDialog(false));
+        if (selectSsoTab) {
+            dialog.selectEnterpriseSsoTab();
+        }
+        dialog.setVisible(true);
+    }
+
+    private void onOidcSessionStatus(OidcTokenManager.SessionStatusEvent event) {
+        if (event != null && event.state() == OidcTokenManager.SessionState.REAUTH_REQUIRED) {
+            promptSsoReauth(event.profileId());
+        }
+    }
+
+    private void promptSsoReauth(String profileId) {
+        String cleanProfile = (profileId == null || profileId.isBlank()) ? "default" : profileId.trim();
+        if (shutdown.isShuttingDown() || !activeSsoReauthPrompts.add(cleanProfile)) {
+            return;
+        }
+        SwingUtilities.invokeLater(() -> {
+            if (shutdown.isShuttingDown() || !isDisplayable()) {
+                activeSsoReauthPrompts.remove(cleanProfile);
+                return;
+            }
+            ResourceBundle settingsBundle = ResourceBundle.getBundle(SettingsDialog.class.getName(), Locale.getDefault());
+            JDialog prompt = new JDialog(SmileStudio.this, settingsBundle.getString("SsoReauthTitle"), false);
+            prompt.setDefaultCloseOperation(JDialog.DISPOSE_ON_CLOSE);
+            prompt.addWindowListener(new WindowAdapter() {
+                @Override
+                public void windowClosed(WindowEvent e) {
+                    activeSsoReauthPrompts.remove(cleanProfile);
+                }
+            });
+            JPanel body = new JPanel(new BorderLayout(10, 10));
+            body.setBorder(BorderFactory.createEmptyBorder(14, 16, 12, 16));
+            body.add(new JLabel(MessageFormat.format(settingsBundle.getString("SsoReauthBody"), cleanProfile)),
+                    BorderLayout.CENTER);
+
+            JPanel buttons = new JPanel(new FlowLayout(FlowLayout.RIGHT, 8, 0));
+            JButton signInBtn = new JButton(settingsBundle.getString("SsoReauthOpenSettings"));
+            signInBtn.addActionListener(e -> {
+                prompt.dispose();
+                openSettingsDialog(true);
+            });
+            JButton dismissBtn = new JButton(settingsBundle.getString("SsoReauthDismiss"));
+            dismissBtn.addActionListener(e -> prompt.dispose());
+            buttons.add(signInBtn);
+            buttons.add(dismissBtn);
+            body.add(buttons, BorderLayout.SOUTH);
+
+            prompt.setContentPane(body);
+            prompt.pack();
+            prompt.setLocationRelativeTo(SmileStudio.this);
+            prompt.setVisible(true);
+        });
     }
 
     private static class ExitAction extends AbstractAction {

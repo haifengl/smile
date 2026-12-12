@@ -36,13 +36,16 @@ import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Optional;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.Supplier;
 import java.util.stream.Stream;
 import javax.swing.JOptionPane;
 import javax.swing.SwingUtilities;
 import ioa.agent.bot.BotsConfig;
 import ioa.agent.bot.ProjectsConfig;
+import ioa.agent.identity.RequestCredentialProvider;
 import smile.studio.StudioConfig;
 import tools.jackson.databind.DeserializationFeature;
 import tools.jackson.databind.JsonNode;
@@ -159,7 +162,7 @@ public final class HubClient {
 
     private final HttpClient client;
     private final String baseUrl;
-    private final String adminToken;
+    private final RequestCredentialProvider credentials;
     private final AtomicReference<LocalDate> lastMorningPortalCheckDate = new AtomicReference<>();
 
     /**
@@ -185,20 +188,38 @@ public final class HubClient {
     }
 
     /**
-     * Constructor targeting an explicit Hub HTTP base URL.
+     * Constructor targeting an explicit Hub HTTP/HTTPS base URL with a static bearer token.
      *
-     * @param baseUrl    the hub HTTP base URL (e.g. {@code "http://lab:8890"}).
+     * @param baseUrl    the hub HTTP/HTTPS base URL (e.g. {@code "http://lab:8890"}).
      * @param adminToken the admin bearer token.
      */
     public HubClient(String baseUrl, String adminToken) {
+        this(baseUrl, RequestCredentialProvider.staticBearer(
+                adminToken == null || adminToken.isBlank() ? "dev-admin-token" : adminToken.trim()));
+    }
+
+    /**
+     * Constructor targeting an explicit Hub HTTP/HTTPS base URL backed by a dynamic
+     * {@link RequestCredentialProvider} (for example Enterprise OIDC SSO).
+     *
+     * <p>Binds any custom private-CA {@link ioa.agent.identity.TlsContext} onto the
+     * underlying {@link HttpClient}, evaluates {@link RequestCredentialProvider#bearerToken()}
+     * fresh on every REST request and SSE reconnect, and performs a single
+     * {@link RequestCredentialProvider#onUnauthorized()} refresh-and-retry on HTTP {@code 401}.
+     *
+     * @param baseUrl     the hub HTTP/HTTPS base URL.
+     * @param credentials dynamic outbound credential provider.
+     */
+    public HubClient(String baseUrl, RequestCredentialProvider credentials) {
         String url = (baseUrl == null || baseUrl.isBlank())
                 ? "http://127.0.0.1:8890"
                 : baseUrl.trim().replaceAll("/+$", "");
         this.baseUrl = url;
-        this.adminToken = adminToken == null || adminToken.isBlank() ? "dev-admin-token" : adminToken.trim();
-        this.client = HttpClient.newBuilder()
-                .connectTimeout(Duration.ofSeconds(4))
-                .build();
+        this.credentials = Objects.requireNonNull(credentials, "credentials");
+        HttpClient.Builder builder = HttpClient.newBuilder()
+                .connectTimeout(Duration.ofSeconds(4));
+        credentials.tlsContext().ifPresent(tls -> builder.sslContext(tls.sslContext()));
+        this.client = builder.build();
     }
 
     /** Returns the base URL of the Agent Hub. */
@@ -379,17 +400,19 @@ public final class HubClient {
                 payload.put("expires_at", expiresAt.trim());
             }
             String body = mapper.writeValueAsString(payload);
-            var builder = HttpRequest.newBuilder(URI.create(baseUrl + "/v1/admin/requests"))
-                    .timeout(Duration.ofSeconds(15))
-                    .header("Content-Type", "application/json")
-                    .POST(HttpRequest.BodyPublishers.ofString(body));
-            if (!adminToken.isEmpty()) {
-                builder.header("Authorization", "Bearer " + adminToken);
-            }
-            if (idempotencyKey != null && !idempotencyKey.isBlank()) {
-                builder.header("Idempotency-Key", idempotencyKey.trim());
-            }
-            var response = client.send(builder.build(), HttpResponse.BodyHandlers.ofString());
+            String trimmedIdempotency = (idempotencyKey != null && !idempotencyKey.isBlank())
+                    ? idempotencyKey.trim()
+                    : null;
+            var response = sendWithAuthRetry(() -> {
+                var builder = HttpRequest.newBuilder(URI.create(baseUrl + "/v1/admin/requests"))
+                        .timeout(Duration.ofSeconds(15))
+                        .header("Content-Type", "application/json")
+                        .POST(HttpRequest.BodyPublishers.ofString(body));
+                if (trimmedIdempotency != null) {
+                    builder.header("Idempotency-Key", trimmedIdempotency);
+                }
+                return builder;
+            }, true);
             int status = response.statusCode();
             if (status == 202 || status == 200) {
                 JsonNode root = mapper.readTree(response.body());
@@ -483,7 +506,7 @@ public final class HubClient {
      */
     public List<BotPageSummary> listPages() {
         try {
-            var response = get("/v1/pages", false);
+            var response = get("/v1/pages", true);
             if (response.statusCode() == 200) {
                 JsonNode arr = mapper.readTree(response.body());
                 if (arr != null && arr.isArray()) {
@@ -883,7 +906,7 @@ public final class HubClient {
      * Fetches the HTML content of a Bot Page (`GET /v1/pages/{slug}`).
      */
     public String getPageHtml(String slug) throws IOException, InterruptedException {
-        var response = get("/v1/pages/" + encode(slug), false);
+        var response = get("/v1/pages/" + encode(slug), true);
         if (response.statusCode() != 200) {
             throw new IOException("Failed to load Bot Page '" + slug + "' (HTTP " + response.statusCode() + ")");
         }
@@ -904,14 +927,18 @@ public final class HubClient {
         if (consumer == null) {
             return;
         }
-        var builder = HttpRequest.newBuilder(URI.create(baseUrl + "/v1/admin/events/stream"))
-                .header("Accept", "text/event-stream")
-                .GET();
-        if (!adminToken.isEmpty()) {
-            builder.header("Authorization", "Bearer " + adminToken);
+        var response = openEventStreamRequest();
+        if (response.statusCode() == 401) {
+            try (Stream<String> ignored = response.body()) {
+                // Close rejected response body stream before retrying once with a refreshed token.
+            }
+            credentials.onUnauthorized();
+            response = openEventStreamRequest();
         }
-        var response = client.send(builder.build(), HttpResponse.BodyHandlers.ofLines());
         if (response.statusCode() != 200) {
+            try (Stream<String> ignored = response.body()) {
+                // Drain/close non-200 stream cleanly.
+            }
             throw new IOException("SSE connection failed (HTTP " + response.statusCode() + ")");
         }
         try (Stream<String> lines = response.body()) {
@@ -939,6 +966,14 @@ public final class HubClient {
                 }
             }
         }
+    }
+
+    private HttpResponse<Stream<String>> openEventStreamRequest() throws IOException, InterruptedException {
+        var builder = HttpRequest.newBuilder(URI.create(baseUrl + "/v1/admin/events/stream"))
+                .header("Accept", "text/event-stream")
+                .GET();
+        applyAuthorization(builder);
+        return client.send(builder.build(), HttpResponse.BodyHandlers.ofLines());
     }
 
     static BotStreamEvent parseStreamEvent(String eventName, String data) {
@@ -970,35 +1005,47 @@ public final class HubClient {
     }
 
     public HttpResponse<String> get(String path, boolean auth) throws IOException, InterruptedException {
-        var builder = HttpRequest.newBuilder(URI.create(baseUrl + path))
+        return sendWithAuthRetry(() -> HttpRequest.newBuilder(URI.create(baseUrl + path))
                 .timeout(Duration.ofSeconds(15))
-                .GET();
-        if (auth && !adminToken.isEmpty()) {
-            builder.header("Authorization", "Bearer " + adminToken);
-        }
-        return client.send(builder.build(), HttpResponse.BodyHandlers.ofString());
+                .GET(), auth);
     }
 
     public HttpResponse<String> postJson(String path, String jsonBody) throws IOException, InterruptedException {
-        var builder = HttpRequest.newBuilder(URI.create(baseUrl + path))
+        String payload = jsonBody == null ? "{}" : jsonBody;
+        return sendWithAuthRetry(() -> HttpRequest.newBuilder(URI.create(baseUrl + path))
                 .timeout(Duration.ofSeconds(30))
                 .header("Content-Type", "application/json")
-                .POST(HttpRequest.BodyPublishers.ofString(jsonBody == null ? "{}" : jsonBody));
-        if (!adminToken.isEmpty()) {
-            builder.header("Authorization", "Bearer " + adminToken);
-        }
-        return client.send(builder.build(), HttpResponse.BodyHandlers.ofString());
+                .POST(HttpRequest.BodyPublishers.ofString(payload)), true);
     }
 
     public HttpResponse<String> putJson(String path, String jsonBody) throws IOException, InterruptedException {
-        var builder = HttpRequest.newBuilder(URI.create(baseUrl + path))
+        String payload = jsonBody == null ? "{}" : jsonBody;
+        return sendWithAuthRetry(() -> HttpRequest.newBuilder(URI.create(baseUrl + path))
                 .timeout(Duration.ofSeconds(30))
                 .header("Content-Type", "application/json")
-                .PUT(HttpRequest.BodyPublishers.ofString(jsonBody == null ? "{}" : jsonBody));
-        if (!adminToken.isEmpty()) {
-            builder.header("Authorization", "Bearer " + adminToken);
+                .PUT(HttpRequest.BodyPublishers.ofString(payload)), true);
+    }
+
+    private HttpResponse<String> sendWithAuthRetry(Supplier<HttpRequest.Builder> factory, boolean auth)
+            throws IOException, InterruptedException {
+        HttpRequest.Builder first = factory.get();
+        if (auth) {
+            applyAuthorization(first);
         }
-        return client.send(builder.build(), HttpResponse.BodyHandlers.ofString());
+        HttpResponse<String> response = client.send(first.build(), HttpResponse.BodyHandlers.ofString());
+        if (auth && response.statusCode() == 401) {
+            credentials.onUnauthorized();
+            HttpRequest.Builder retry = factory.get();
+            applyAuthorization(retry);
+            return client.send(retry.build(), HttpResponse.BodyHandlers.ofString());
+        }
+        return response;
+    }
+
+    private void applyAuthorization(HttpRequest.Builder builder) {
+        credentials.bearerToken()
+                .filter(tok -> !tok.isBlank())
+                .ifPresent(tok -> builder.setHeader("Authorization", "Bearer " + tok));
     }
 
     private static BotsOverview parseOverview(String body) throws IOException {

@@ -32,6 +32,8 @@ import ioa.agent.AgentEndpoint;
 import ioa.agent.AgentNames;
 import ioa.agent.AgentRequest;
 import ioa.agent.Capability;
+import ioa.agent.identity.RequestCredentialProvider;
+import ioa.agent.identity.oidc.OidcTokenManager;
 import smile.studio.StudioConfig;
 
 /**
@@ -198,7 +200,7 @@ public final class HubAgentEndpoint implements AgentEndpoint {
                     if (inst == null || !AgentNames.isInstanceLabel(inst.label())) {
                         continue;
                     }
-                    HubClient namedClient = new HubClient(inst.baseUrl(), inst.adminToken());
+                    HubClient namedClient = createInstanceClient(inst);
                     directory.register(new HubAgentEndpoint(
                             callName,
                             inst.label(),
@@ -210,6 +212,15 @@ public final class HubAgentEndpoint implements AgentEndpoint {
                 }
             }
         }
+    }
+
+    static HubClient createInstanceClient(StudioConfig.HubInstance inst) {
+        if (inst.usesOidc()) {
+            RequestCredentialProvider creds = OidcTokenManager.getInstance()
+                    .credentialProvider(inst.ssoProfile(), inst.oidcResource(), null);
+            return new HubClient(inst.baseUrl(), creds);
+        }
+        return new HubClient(inst.baseUrl(), inst.adminToken());
     }
 
     /**

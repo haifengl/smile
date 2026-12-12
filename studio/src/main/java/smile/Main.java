@@ -44,6 +44,7 @@ public class Main {
             case "chat" -> new CommandLine(new Chat()).execute(options);
             case "hub" -> new CommandLine(new Hub()).execute(options);
             case "plugin" -> new CommandLine(new PluginCommand()).execute(options);
+            case "sso" -> new CommandLine(new Sso()).execute(options);
             case "scala" -> ScalaREPL.start(options);
             case "shell" -> JShell.start(options);
             default -> SmileStudio.start(args);

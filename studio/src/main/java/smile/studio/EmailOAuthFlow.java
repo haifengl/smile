@@ -79,6 +79,33 @@ public final class EmailOAuthFlow {
     }
 
     /**
+     * Runs the {@code "Login with Google"} flow with optional Enterprise BYOA OAuth
+     * application credentials ({@code customClientId} and {@code customClientSecret}).
+     *
+     * @param loginHintEmail     optional email address hint (may be null or empty).
+     * @param customClientId     optional Enterprise BYOA OAuth client ID (null/blank for built-in 1-click).
+     * @param customClientSecret optional Enterprise BYOA OAuth client secret.
+     * @param timeout            max wait duration for the user to complete sign-in in the browser.
+     * @return the acquired {@link OAuthFlow.OAuthLoginResult}.
+     * @throws Exception if authorization fails, times out, or BYOA entitlement is missing.
+     */
+    public static OAuthFlow.OAuthLoginResult loginWithGoogle(
+            String loginHintEmail,
+            String customClientId,
+            String customClientSecret,
+            Duration timeout
+    ) throws Exception {
+        return OAuthFlow.loginWithProvider(
+                EmailConfig.Provider.GMAIL,
+                loginHintEmail,
+                customClientId,
+                customClientSecret,
+                null,
+                timeout
+        );
+    }
+
+    /**
      * Runs the one-click {@code "Login with Microsoft"} flow and returns the discovered
      * user profile and tokens.
      *
@@ -101,6 +128,66 @@ public final class EmailOAuthFlow {
      */
     public static OAuthFlow.OAuthLoginResult loginWithMicrosoft(String loginHintEmail, Duration timeout) throws Exception {
         return OAuthFlow.loginWithMicrosoft(loginHintEmail, timeout);
+    }
+
+    /**
+     * Runs the {@code "Login with Microsoft"} flow with optional Enterprise BYOA OAuth
+     * application credentials ({@code customClientId}, {@code customClientSecret}, {@code customTenantId}).
+     *
+     * @param loginHintEmail     optional email address hint (may be null or empty).
+     * @param customClientId     optional Enterprise BYOA OAuth client ID (null/blank for built-in 1-click).
+     * @param customClientSecret optional Enterprise BYOA OAuth client secret (null for public-client PKCE).
+     * @param customTenantId     optional single-tenant Microsoft Entra ID tenant (null/blank for {@code "common"}).
+     * @param timeout            max wait duration for the user to complete sign-in in the browser.
+     * @return the acquired {@link OAuthFlow.OAuthLoginResult}.
+     * @throws Exception if authorization fails, times out, or BYOA entitlement is missing.
+     */
+    public static OAuthFlow.OAuthLoginResult loginWithMicrosoft(
+            String loginHintEmail,
+            String customClientId,
+            String customClientSecret,
+            String customTenantId,
+            Duration timeout
+    ) throws Exception {
+        return OAuthFlow.loginWithProvider(
+                EmailConfig.Provider.MSGRAPH,
+                loginHintEmail,
+                customClientId,
+                customClientSecret,
+                customTenantId,
+                timeout
+        );
+    }
+
+    /**
+     * Runs the OAuth 2.0 PKCE loopback sign-in flow for the given {@code provider},
+     * optionally using Enterprise BYOA OAuth overrides.
+     *
+     * @param provider           {@link EmailConfig.Provider#GMAIL} or {@link EmailConfig.Provider#MSGRAPH}.
+     * @param loginHintEmail     optional email address hint.
+     * @param customClientId     optional Enterprise BYOA OAuth client ID.
+     * @param customClientSecret optional Enterprise BYOA OAuth client secret.
+     * @param customTenantId     optional Enterprise BYOA Microsoft Entra tenant ID.
+     * @param timeout            max wait duration for the user to complete sign-in in the browser.
+     * @return the acquired {@link OAuthFlow.OAuthLoginResult}.
+     * @throws Exception if authorization fails, times out, or BYOA entitlement is missing.
+     */
+    public static OAuthFlow.OAuthLoginResult loginWithProvider(
+            EmailConfig.Provider provider,
+            String loginHintEmail,
+            String customClientId,
+            String customClientSecret,
+            String customTenantId,
+            Duration timeout
+    ) throws Exception {
+        return OAuthFlow.loginWithProvider(
+                provider,
+                loginHintEmail,
+                customClientId,
+                customClientSecret,
+                customTenantId,
+                timeout
+        );
     }
 
     /**
