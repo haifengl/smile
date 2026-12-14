@@ -13,6 +13,7 @@ import InternetIcon from './assets/internet.svg';
 import LlamaIcon from './assets/llama.svg';
 import { useAuth } from './auth/AuthProvider';
 import { fetchConversationItems } from './api';
+import { createThinkingAccumulator } from './thinkingUtils';
 import {
   buildApiContent,
   buildChatHistory,
@@ -255,6 +256,8 @@ export default function ChatApp({
           signal: controller.signal,
         });
 
+        // Thinking may arrive as reasoning_content deltas or inline in content, in any number of chunks.
+        const thinking = createThinkingAccumulator();
         let assistantText = '';
         let assistantAdded = false;
         const toolCallMap = new Map();
@@ -266,17 +269,7 @@ export default function ChatApp({
           const delta = chunk?.choices?.[0]?.delta;
           if (!delta) continue;
 
-          if (delta.reasoning_content) {
-            assistantText = assistantText
-              ? `${assistantText}${delta.reasoning_content}`
-              : `<think>${delta.reasoning_content}`;
-          }
-          if (delta.content) {
-            if (assistantText.startsWith('<think>') && !assistantText.includes('</think>')) {
-              assistantText += '</think>';
-            }
-            assistantText += delta.content;
-          }
+          assistantText = thinking.push(delta);
           if (Array.isArray(delta.tool_calls)) {
             for (const tc of delta.tool_calls) {
               const idx = tc.index ?? 0;
@@ -315,9 +308,7 @@ export default function ChatApp({
           }
         }
 
-        if (assistantText.startsWith('<think>') && !assistantText.includes('</think>')) {
-          assistantText += '</think>';
-        }
+        assistantText = thinking.finish();
         const finalToolCalls = toolCallMap.size ? Array.from(toolCallMap.values()) : undefined;
         if (assistantAdded) {
           setMessages((prev) => {

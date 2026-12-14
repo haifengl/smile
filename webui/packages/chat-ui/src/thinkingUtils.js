@@ -28,29 +28,106 @@ const THINK_CLOSE = '</' + 'think>'
  */
 export function splitThinking(rawText) {
   const text = rawText ?? ''
-  const start = text.indexOf(THINK_OPEN)
-  if (start === -1) {
+  if (text.indexOf(THINK_OPEN) === -1) {
     return { thinking: '', answer: text }
   }
 
-  const end = text.indexOf(THINK_CLOSE, start + THINK_OPEN.length)
-  let thinking = ''
+  // A reply may hold several thinking spans (reasoning that resumes after some
+  // answer text, or after a tool call); collect all of them. Text outside the
+  // spans, including any before the first opening tag, is the answer.
+  const spans = []
   let answer = ''
-  if (end !== -1) {
-    thinking = text.substring(start + THINK_OPEN.length, end)
-    answer = text.substring(end + THINK_CLOSE.length)
-  } else {
-    // Still streaming the thinking span.
-    thinking = text.substring(start + THINK_OPEN.length)
+  let pos = 0
+  while (pos < text.length) {
+    const start = text.indexOf(THINK_OPEN, pos)
+    if (start === -1) {
+      answer += text.substring(pos)
+      break
+    }
+    answer += text.substring(pos, start)
+    const from = start + THINK_OPEN.length
+    const end = text.indexOf(THINK_CLOSE, from)
+    if (end === -1) {
+      // Still streaming the thinking span.
+      spans.push(text.substring(from))
+      break
+    }
+    spans.push(text.substring(from, end))
+    pos = end + THINK_CLOSE.length
   }
 
-  // Preserve any text that appeared before the opening tag.
-  const prefix = text.substring(0, start)
-  if (prefix) {
-    answer = prefix + answer
-  }
+  return { thinking: spans.join('\n\n'), answer }
+}
 
-  return { thinking, answer }
+/**
+ * Returns true if {@code text} ends inside a thinking span (an opening tag
+ * with no closing tag after it yet).
+ *
+ * @param {string} text
+ * @returns {boolean}
+ */
+function endsInsideThinking(text) {
+  return text.lastIndexOf(THINK_OPEN) > text.lastIndexOf(THINK_CLOSE)
+}
+
+/**
+ * Accumulates the streamed deltas of one assistant reply into a single text in
+ * which thinking is wrapped in think tags, the form {@link splitThinking}
+ * reads.
+ *
+ * <p>Thinking arrives in two ways, and either may be split into any number of
+ * chunks:
+ * <ul>
+ *   <li>as {@code reasoning_content} deltas, which carry no tags: the span is
+ *       opened by the first one and closed when answer {@code content}
+ *       follows;</li>
+ *   <li>inline in {@code content}, tags included: the tags are the model's own
+ *       and are left alone, so the span stays open across chunks until the
+ *       model closes it.</li>
+ * </ul>
+ *
+ * @returns {{ push: (delta: { reasoning_content?: string, content?: string }) => string,
+ *   finish: () => string, text: () => string }}
+ */
+export function createThinkingAccumulator() {
+  let text = ''
+  // True while a span opened by this accumulator for reasoning_content deltas is open.
+  let reasoningSpan = false
+
+  return {
+    push(delta) {
+      const reasoning = delta?.reasoning_content
+      const content = delta?.content
+      if (reasoning) {
+        if (!endsInsideThinking(text)) {
+          text += THINK_OPEN
+          reasoningSpan = true
+        }
+        text += reasoning
+      }
+      if (content) {
+        if (reasoningSpan) {
+          if (endsInsideThinking(text)) {
+            text += THINK_CLOSE
+          }
+          reasoningSpan = false
+        }
+        text += content
+      }
+      return text
+    },
+    /** Closes a span left open when the stream ended; returns the final text. */
+    finish() {
+      if (endsInsideThinking(text)) {
+        text += THINK_CLOSE
+      }
+      reasoningSpan = false
+      return text
+    },
+    text() {
+      return text
+    },
+  }
 }
 
 /**

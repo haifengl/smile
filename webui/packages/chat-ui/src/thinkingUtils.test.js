@@ -25,6 +25,7 @@ import remarkGemoji from 'remark-gemoji'
 import remarkGfm from 'remark-gfm'
 import remarkMath from 'remark-math'
 import {
+  createThinkingAccumulator,
   formatThinkingAsMarkdown,
   normalizeMathMarkdown,
   splitThinking,
@@ -148,5 +149,83 @@ describe('thinkingUtils and markdown math rendering (remark-math v6 + rehype-kat
     const html = renderMarkdown(raw)
     assert.doesNotMatch(html, /class="katex"/)
     assert.match(html, /<code>\$100 and \$200<\/code>/)
+  })
+})
+
+describe('thinking split across stream chunks', () => {
+  function run(deltas) {
+    const acc = createThinkingAccumulator()
+    const snapshots = deltas.map((d) => splitThinking(acc.push(d)))
+    return { snapshots, final: splitThinking(acc.finish()) }
+  }
+
+  it('keeps inline thinking open across content chunks until the model closes it', () => {
+    const { snapshots, final } = run([
+      { content: '<think>The user asks: say hello' },
+      { content: ' in five words. Need count' },
+      { content: ' words.</think>' },
+      { content: 'Hello, how are you today?' },
+    ])
+    assert.deepEqual(snapshots[1], {
+      thinking: 'The user asks: say hello in five words. Need count',
+      answer: '',
+    })
+    assert.deepEqual(final, {
+      thinking: 'The user asks: say hello in five words. Need count words.',
+      answer: 'Hello, how are you today?',
+    })
+  })
+
+  it('handles a closing tag split between two content chunks', () => {
+    const { final } = run([
+      { content: '<think>step one' },
+      { content: '</thi' },
+      { content: 'nk>done' },
+    ])
+    assert.deepEqual(final, { thinking: 'step one', answer: 'done' })
+  })
+
+  it('wraps reasoning_content deltas of any number of chunks and closes on the first content', () => {
+    const { snapshots, final } = run([
+      { reasoning_content: 'The user ' },
+      { reasoning_content: 'asks for ' },
+      { reasoning_content: 'hello.' },
+      { content: 'Hello' },
+      { content: ' there' },
+    ])
+    assert.deepEqual(snapshots[2], { thinking: 'The user asks for hello.', answer: '' })
+    assert.deepEqual(final, { thinking: 'The user asks for hello.', answer: 'Hello there' })
+  })
+
+  it('does not close thinking before the answer when reasoning has not been followed by content', () => {
+    const { snapshots } = run([{ reasoning_content: 'a' }, { reasoning_content: 'b' }])
+    assert.deepEqual(snapshots[1], { thinking: 'ab', answer: '' })
+  })
+
+  it('opens a new span when reasoning resumes after answer text', () => {
+    const { final } = run([
+      { reasoning_content: 'first' },
+      { content: 'Part one. ' },
+      { reasoning_content: 'second' },
+      { content: 'Part two.' },
+    ])
+    assert.deepEqual(final, { thinking: 'first\n\nsecond', answer: 'Part one. Part two.' })
+  })
+
+  it('closes a span left open when the stream ends early', () => {
+    const { final } = run([{ content: '<think>cut off by max_tokens' }])
+    assert.deepEqual(final, { thinking: 'cut off by max_tokens', answer: '' })
+  })
+
+  it('passes plain answers through untouched', () => {
+    const { final } = run([{ content: 'Hello' }, { content: ' world' }, {}, { content: '' }])
+    assert.deepEqual(final, { thinking: '', answer: 'Hello world' })
+  })
+
+  it('splitThinking collects several spans and keeps text before the first tag', () => {
+    assert.deepEqual(splitThinking('pre<think>a</think>mid<think>b</think>post'), {
+      thinking: 'a\n\nb',
+      answer: 'premidpost',
+    })
   })
 })
