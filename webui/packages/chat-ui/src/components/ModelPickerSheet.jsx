@@ -10,7 +10,8 @@ import React, { useState } from 'react';
 import { Check, ChevronDown, Sparkles, X } from 'lucide-react';
 
 /**
- * Responsive LLM selector: compact pill selector on desktop,
+ * Responsive LLM selector that lives inside the prompt box, just before the send button:
+ * a compact borderless trigger that opens a menu above the prompt on desktop and a
  * bottom-sheet picker on narrow/mobile screens.
  */
 export default function ModelPickerSheet({
@@ -23,8 +24,11 @@ export default function ModelPickerSheet({
 
   if (models.length <= 1) {
     return (
-      <div className="flex min-w-0 items-center gap-2">
-        <span className="truncate font-mono text-xs font-semibold text-ink">
+      <div className="flex min-w-0 shrink items-center gap-2 px-1">
+        <span
+          className="max-w-[9rem] truncate font-mono text-xs font-semibold text-ink-muted sm:max-w-[14rem]"
+          title={selectedModel || models[0]?.id || undefined}
+        >
           {selectedModel || models[0]?.id || 'No LLM loaded'}
         </span>
         {agentMode ? (
@@ -38,16 +42,21 @@ export default function ModelPickerSheet({
   }
 
   return (
-    <div className="relative flex items-center gap-2">
+    <div className="relative flex min-w-0 shrink items-center gap-2">
       <button
         type="button"
         onClick={() => setOpen((v) => !v)}
         aria-haspopup="listbox"
         aria-expanded={open}
-        className="inline-flex max-w-[260px] items-center gap-1.5 rounded-lg border border-line-strong bg-surface-base px-2.5 py-1.5 font-mono text-xs font-semibold text-ink hover:border-accent transition-colors cursor-pointer"
+        aria-label="Select model"
+        title={selectedModel || models[0]?.id}
+        className="inline-flex h-9 max-w-[9rem] items-center gap-1 rounded-xl px-2 font-mono text-xs font-semibold text-ink-muted transition-colors hover:bg-surface-muted hover:text-ink cursor-pointer sm:max-w-[14rem]"
       >
         <span className="truncate">{selectedModel || models[0]?.id}</span>
-        <ChevronDown size={14} className="shrink-0 text-ink-muted" />
+        <ChevronDown
+          size={14}
+          className={`shrink-0 transition-transform ${open ? 'rotate-180' : ''}`}
+        />
       </button>
 
       {agentMode ? (
@@ -66,7 +75,7 @@ export default function ModelPickerSheet({
           <div
             role="listbox"
             aria-label="Select model"
-            className="fixed inset-x-0 bottom-0 z-50 max-h-[65vh] overflow-y-auto rounded-t-2xl border-t border-line bg-surface-elevated p-4 pb-[max(1rem,env(safe-area-inset-bottom))] shadow-2xl md:absolute md:inset-x-auto md:bottom-auto md:left-0 md:top-10 md:w-72 md:rounded-xl md:border md:p-1.5"
+            className="fixed inset-x-0 bottom-0 z-50 max-h-[65vh] overflow-y-auto rounded-t-2xl border-t border-line bg-surface-elevated p-4 pb-[max(1rem,env(safe-area-inset-bottom))] shadow-2xl md:absolute md:inset-x-auto md:bottom-full md:right-0 md:mb-2 md:w-72 md:rounded-xl md:border md:p-1.5"
           >
             <div className="mb-3 flex items-center justify-between md:hidden">
               <span className="text-sm font-bold text-ink">Select Model</span>

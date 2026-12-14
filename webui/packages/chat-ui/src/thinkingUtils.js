@@ -28,7 +28,9 @@ const THINK_CLOSE = '</' + 'think>'
  */
 export function splitThinking(rawText) {
   const text = rawText ?? ''
-  if (text.indexOf(THINK_OPEN) === -1) {
+  const firstOpen = text.indexOf(THINK_OPEN)
+  const firstClose = text.indexOf(THINK_CLOSE)
+  if (firstOpen === -1 && firstClose === -1) {
     return { thinking: '', answer: text }
   }
 
@@ -38,6 +40,12 @@ export function splitThinking(rawText) {
   const spans = []
   let answer = ''
   let pos = 0
+  if (firstClose !== -1 && (firstOpen === -1 || firstClose < firstOpen)) {
+    // The chat template opened the thinking block in the prompt (Qwen3, GLM, ...), so the
+    // reply starts inside it and only the closing tag is ever streamed.
+    spans.push(text.substring(0, firstClose))
+    pos = firstClose + THINK_CLOSE.length
+  }
   while (pos < text.length) {
     const start = text.indexOf(THINK_OPEN, pos)
     if (start === -1) {

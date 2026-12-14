@@ -13,6 +13,7 @@ import { AuthProvider, useAuth } from './auth/AuthProvider';
 import SsoSignInGate from './auth/SsoSignInGate';
 import ChatApp from './ChatApp';
 import ChatHeader from './components/ChatHeader';
+import ModelPickerSheet from './components/ModelPickerSheet';
 import ChatNavSidebar from './nav/ChatNavSidebar';
 import { createConversation } from './api';
 
@@ -146,13 +147,7 @@ function ChatWorkbenchInner({ defaultModel = null, tools, inferenceBase = '/v1' 
   return (
     <div className="flex min-h-0 flex-1 overflow-hidden">
       <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
-        <ChatHeader
-          models={llmModels}
-          selectedModel={selectedModel}
-          onSelectModel={setSelectedModel}
-          agentMode={agentMode}
-          onOpenHistoryDrawer={() => setMobileDrawerOpen(true)}
-        />
+        <ChatHeader onOpenHistoryDrawer={() => setMobileDrawerOpen(true)} />
         <ChatApp
           model={selectedModel || undefined}
           tools={tools}
@@ -161,6 +156,14 @@ function ChatWorkbenchInner({ defaultModel = null, tools, inferenceBase = '/v1' 
           draftKey={draftKey}
           onEnsureConversation={ensureConversation}
           onActivity={handleActivity}
+          modelPicker={
+            <ModelPickerSheet
+              models={llmModels}
+              selectedModel={selectedModel}
+              onSelect={setSelectedModel}
+              agentMode={agentMode}
+            />
+          }
         />
       </div>
 

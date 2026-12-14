@@ -228,4 +228,17 @@ describe('thinking split across stream chunks', () => {
       answer: 'premidpost',
     })
   })
+
+  it('treats text before a lone closing tag as thinking (template opened the block in the prompt)', () => {
+    assert.deepEqual(splitThinking('We need five words. Perfect.</think>\n\nHello, how are you today?'), {
+      thinking: 'We need five words. Perfect.',
+      answer: '\n\nHello, how are you today?',
+    })
+    // Still streaming: no closing tag yet, so it is shown as answer text until the tag arrives.
+    assert.deepEqual(splitThinking('We need five'), { thinking: '', answer: 'We need five' })
+  })
+
+  it('does not treat a closing tag after an opening tag as a lone one', () => {
+    assert.deepEqual(splitThinking('<think>a</think>b</think>c'), { thinking: 'a', answer: 'b</think>c' })
+  })
 })

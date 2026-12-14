@@ -117,6 +117,7 @@ export default function ChatApp({
   draftKey = 0,
   onEnsureConversation,
   onActivity,
+  modelPicker = null,
 }) {
   const { user, loggedIn } = useAuth();
 
@@ -364,6 +365,7 @@ export default function ChatApp({
       onEnsureConversation={ensureActiveConversation}
       disabled={sending || loadingHistory}
       placeholder={loadingHistory ? 'Loading conversation…' : 'Type prompt here'}
+      modelPicker={modelPicker}
     />
   );
 }

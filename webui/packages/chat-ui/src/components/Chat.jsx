@@ -20,6 +20,7 @@ export default function Chat({
   onEnsureConversation,
   disabled = false,
   placeholder = 'Type prompt here',
+  modelPicker = null,
 }) {
   return (
     <div className="flex min-h-0 flex-1 flex-col bg-surface-base">
@@ -35,6 +36,7 @@ export default function Chat({
         onEnsureConversation={onEnsureConversation}
         disabled={disabled}
         placeholder={placeholder}
+        modelPicker={modelPicker}
       />
     </div>
   );

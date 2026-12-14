@@ -19,6 +19,7 @@ export default function MessageInput({
   onEnsureConversation,
   disabled = false,
   placeholder = 'Type a message…',
+  modelPicker = null,
 }) {
   const [text, setText] = useState('');
   const [submit, setSubmit] = useState(false);
@@ -251,6 +252,8 @@ export default function MessageInput({
             }}
             className="max-h-44 min-h-[36px] flex-1 resize-none border-0 bg-transparent py-1.5 text-sm text-ink placeholder:text-ink-muted focus:outline-none"
           />
+
+          {modelPicker}
 
           <button
             type="submit"
