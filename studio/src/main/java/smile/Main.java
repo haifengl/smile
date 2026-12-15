@@ -30,6 +30,17 @@ import smile.studio.SmileStudio;
  */
 public class Main {
     public static void main(String[] args) {
+        int exitCode = execute(args);
+        if (exitCode != 0) {
+            System.exit(exitCode);
+        }
+    }
+
+    /**
+     * Dispatches CLI/Studio commands and returns the process exit code
+     * ({@code 0} on success or interactive launch).
+     */
+    static int execute(String[] args) {
         var command = "";
         var options = args;
         if (args.length > 0) {
@@ -37,17 +48,27 @@ public class Main {
             options = Arrays.copyOfRange(args, 1, args.length);
         }
 
-        switch (command) {
+        return switch (command) {
             case "train" -> new CommandLine(new Train()).execute(options);
             case "predict" -> new CommandLine(new Predict()).execute(options);
+            case "drift" -> new CommandLine(new Drift()).execute(options);
             case "serve" -> new CommandLine(new Serve()).execute(options);
             case "chat" -> new CommandLine(new Chat()).execute(options);
             case "hub" -> new CommandLine(new Hub()).execute(options);
             case "plugin" -> new CommandLine(new PluginCommand()).execute(options);
             case "sso" -> new CommandLine(new Sso()).execute(options);
-            case "scala" -> ScalaREPL.start(options);
-            case "shell" -> JShell.start(options);
-            default -> SmileStudio.start(args);
-        }
+            case "scala" -> {
+                ScalaREPL.start(options);
+                yield 0;
+            }
+            case "shell" -> {
+                JShell.start(options);
+                yield 0;
+            }
+            default -> {
+                SmileStudio.start(args);
+                yield 0;
+            }
+        };
     }
 }

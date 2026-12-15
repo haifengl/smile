@@ -11,6 +11,7 @@ the launcher routes to one of:
 | `smile scala` | Start the **Scala 3** interactive REPL                |
 | `smile train …` | **Train** a machine learning model (classification, regression, clustering, vector quantization, or anomaly detection) |
 | `smile predict …` | **Predict** on a file using a saved model             |
+| `smile drift …` | **Drift** baseline management and offline batch drift checks (`build`, `inspect`, `verify`, `check`) |
 | `smile serve …` | **Serve** a saved model as an HTTP prediction service |
 | `smile hub …` | Start the always-on **Agent Hub & Bot** service ([BOT.md](BOT.md)) |
 | `smile sso …` | Manage **Enterprise OIDC SSO** sessions (`login`, `status`, `logout`, `test`) |
@@ -105,6 +106,7 @@ args[0]   →  destination
 ─────────────────────────────────────────
 "train"   →  smile.shell.Train   (picocli)
 "predict" →  smile.shell.Predict (picocli)
+"drift"   →  smile.shell.Drift   (picocli)
 "serve"   →  smile.shell.Serve   (picocli)
 "hub"     →  smile.shell.Hub     (picocli)
 "plugin"  →  smile.shell.PluginCommand (picocli)
@@ -112,6 +114,25 @@ args[0]   →  destination
 "scala"   →  smile.shell.ScalaREPL.start()
 "shell"   →  smile.shell.JShell.start()
 (other)   →  smile.studio.SmileStudio.start()
+```
+
+### Drift Baselines (`smile drift`)
+
+Build, inspect, verify, and evaluate schema-bound `SMLD` (`.drift.bin`) drift baseline sidecars for `.sml` models:
+
+```bash
+# Build a .drift.bin sidecar from a trained model and training dataset
+smile drift build --model fraud.sml --data train.csv --format header=true --bins 10
+
+# Inspect baseline metadata and covered features (text or JSON)
+smile drift inspect fraud.drift.bin
+smile drift inspect --json fraud.drift.bin
+
+# Verify that a baseline sidecar matches a model schema (CI promotion gate)
+smile drift verify --model fraud.sml --baseline fraud.drift.bin
+
+# Evaluate offline batch drift (PSI + two-sample KS) on a new dataset
+smile drift check --baseline fraud.drift.bin --model fraud.sml --data prod.csv --format header=true --fail-on significant
 ```
 
 ### Enterprise SSO (`smile sso`)
