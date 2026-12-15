@@ -144,8 +144,36 @@ class IntentTest {
     }
 
     @Test
-    void agentStatusPrefixIsScrollEmoji() {
-        assertEquals(Character.toString(0x1F4DC) + " ", Intent.AGENT_STATUS_PREFIX);
+    void intentEditorPreservesEmojiSurrogatesAndHyperlinks() {
+        var editor = new IntentEditor(1, 80);
+        editor.setText("Hello 👔 💡 📊 🖥️ ❌ ✏️ ⬆️ ⬇️ https://aihalo.dev world");
+        var tok = ((org.fife.ui.rsyntaxtextarea.RSyntaxDocument) editor.getDocument()).getTokenListForLine(0);
+        var nonWhitespaceLexemes = new java.util.ArrayList<String>();
+        var hyperlinkLexemes = new java.util.ArrayList<String>();
+        while (tok != null && tok.isPaintable()) {
+            String lex = tok.getLexeme();
+            for (int i = 0; i < lex.length(); i++) {
+                char c = lex.charAt(i);
+                if (Character.isHighSurrogate(c)) {
+                    assertTrue(i + 1 < lex.length() && Character.isLowSurrogate(lex.charAt(i + 1)),
+                            "High surrogate must remain paired within token: " + lex);
+                    i++;
+                } else {
+                    assertFalse(Character.isLowSurrogate(c),
+                            "Unpaired low surrogate found in token: " + lex);
+                }
+            }
+            if (!tok.isWhitespace()) {
+                nonWhitespaceLexemes.add(lex);
+                if (tok.isHyperlink()) {
+                    hyperlinkLexemes.add(lex);
+                }
+            }
+            tok = tok.getNextToken();
+        }
+        assertEquals(List.of("Hello", "👔", "💡", "📊", "🖥️", "❌", "✏️", "⬆️", "⬇️", "https://aihalo.dev", "world"),
+                nonWhitespaceLexemes);
+        assertEquals(List.of("https://aihalo.dev"), hyperlinkLexemes);
     }
 
     @Test

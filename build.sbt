@@ -174,7 +174,7 @@ lazy val scalaSettings = commonSettings ++ Seq(
                          |Use is subject to license terms.""".stripMargin
   ),
   libraryDependencies ++= Seq(
-    "com.typesafe.scala-logging" %% "scala-logging" % "3.9.6",
+    "com.typesafe.scala-logging" %% "scala-logging" % "4.0.0",
     "org.scalatest" %% "scalatest" % "3.2.20" % Test,
     "org.slf4j" % "slf4j-simple" % "2.0.20" % Test
   ),

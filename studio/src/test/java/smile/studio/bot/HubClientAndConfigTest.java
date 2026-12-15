@@ -210,7 +210,7 @@ public class HubClientAndConfigTest {
         assertTrue(chatTurns.getFirst().output().contains("Done."));
 
         // Verify rendering into Intent widgets in BotActivity
-        BotActivity activity = new BotActivity(1);
+        BotActivity activity = new BotActivity(1, false);
         activity.renderTranscript(chatCompletionsJsonl, null);
         var intents = activity.transcriptIntentList();
         assertEquals(1, intents.size());
@@ -325,7 +325,7 @@ public class HubClientAndConfigTest {
         assertEquals("/home/.smile/browser-state", parsedHandoff.browserStateDir());
 
         // Verify UI state in BotActivity: auto-hides prior draft panel when null, shows when present
-        BotActivity activity = new BotActivity(0);
+        BotActivity activity = new BotActivity(0, false);
         activity.populateApprovals(List.of(emailItem, handoffItem));
         assertTrue(activity.isDraftComposerActive());
         assertFalse(activity.isPriorDraftPanelVisible(), "Prior draft panel should be hidden when previousPayloadJson is null");
@@ -380,7 +380,7 @@ public class HubClientAndConfigTest {
                 {"role":"assistant","type":"TEXT","content":"Updated daily log at `%s`."}
                 """.formatted(forwardSlashPath);
 
-        BotActivity activity = new BotActivity(1);
+        BotActivity activity = new BotActivity(1, false);
         activity.renderTranscript(jsonl, null);
 
         var intents = activity.transcriptIntentList();
@@ -409,7 +409,7 @@ public class HubClientAndConfigTest {
 
     @Test
     public void testBotActivityStartHubButtonHiddenWhenHubRunning() {
-        BotActivity activity = new BotActivity(0);
+        BotActivity activity = new BotActivity(0, false);
 
         activity.updateHubStatus(true, "http://127.0.0.1:3829", 3);
         assertFalse(activity.isStartHubButtonVisible(),
@@ -436,7 +436,7 @@ public class HubClientAndConfigTest {
             assertFalse(explorer.selectRoutine(null));
 
             // BotActivity selectedRoutineId tracks the selected row in the active tab
-            BotActivity activity = new BotActivity(0);
+            BotActivity activity = new BotActivity(0, false);
             assertNull(activity.selectedRoutineId());
 
             HubClient.BotApprovalItem approvalItem = new HubClient.BotApprovalItem(
@@ -503,7 +503,7 @@ public class HubClientAndConfigTest {
         assertFalse(HubClient.shouldAutoOpenPageEvent(peerMikeWrongPageEv));
 
         // Verify non-destructive approval refresh preserves user draft edits when the selected approval is unchanged
-        BotActivity activity = new BotActivity(0);
+        BotActivity activity = new BotActivity(0, false);
         HubClient.BotApprovalItem item1 = new HubClient.BotApprovalItem(
                 101L, 1L, "mike", "mike-outreach", "sales",
                 "BATCH_DRAFT", "email", "alice@example.com", "Original Subject",
@@ -758,7 +758,7 @@ public class HubClientAndConfigTest {
                 {"role":"assistant","type":"TEXT","content":"%s"}
                 """.formatted(escapedBody);
 
-        BotActivity activity = new BotActivity(1);
+        BotActivity activity = new BotActivity(1, false);
         activity.renderTranscript(jsonl, null);
 
         var intents = activity.transcriptIntentList();
@@ -772,7 +772,7 @@ public class HubClientAndConfigTest {
 
     @Test
     public void testRunsTableHorizontalScrollColumnWidthsAndSummaryTooltip() throws Exception {
-        BotActivity activity = new BotActivity(1);
+        BotActivity activity = new BotActivity(1, false);
         javax.swing.JTable table = activity.runsTable();
 
         assertEquals(javax.swing.JTable.AUTO_RESIZE_OFF, table.getAutoResizeMode(),
@@ -945,7 +945,7 @@ public class HubClientAndConfigTest {
 
     @Test
     public void testUnifiedApproveAndDenyTargetResolutionAndButtonLabels() throws Exception {
-        BotActivity activity = new BotActivity(0);
+        BotActivity activity = new BotActivity(0, false);
         HubClient.BotApprovalItem item1 = new HubClient.BotApprovalItem(
                 201L, 1L, "mike", "mike-outreach", "sales",
                 "BATCH_DRAFT", "email", "alice@example.com", "Subject 1",
@@ -1030,7 +1030,7 @@ public class HubClientAndConfigTest {
 
         // 4. Verify UI populates rulePatternField and sets tooltips on selection
         javax.swing.SwingUtilities.invokeAndWait(() -> {
-            BotActivity activity = new BotActivity(0);
+            BotActivity activity = new BotActivity(0, false);
             activity.populateApprovals(List.of(toolConfirmItem, automationWriteItem, emailDraftItem));
             assertEquals("PowerShell: git status --short", activity.rulePatternField().getText());
             assertNotNull(activity.rulePatternField().getToolTipText());

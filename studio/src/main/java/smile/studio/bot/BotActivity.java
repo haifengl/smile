@@ -247,16 +247,27 @@ public class BotActivity extends JPanel {
      * @param initialTab initial tab index (`0` = Approvals, `1` = Runs).
      */
     public BotActivity(int initialTab) {
+        this(initialTab, true);
+    }
+
+    /**
+     * Package-private constructor allowing unit tests to construct the panel
+     * without subscribing to the {@link HubManager} singleton or launching an
+     * asynchronous Hub refresh.
+     */
+    BotActivity(int initialTab, boolean autoRefresh) {
         super(new BorderLayout(8, 8));
 
-        initTopBar();
+        initTopBar(autoRefresh);
         tabs.addTab(bundle.getString("TabApprovalQueue"), buildApprovalsTab());
         tabs.addTab(bundle.getString("TabRunHistory"), buildRunsTab());
         selectTab(initialTab);
         add(tabs, BorderLayout.CENTER);
 
-        HubManager.getInstance().addEventListener(this::handleHubEvent);
-        refreshAllAsync();
+        if (autoRefresh) {
+            HubManager.getInstance().addEventListener(this::handleHubEvent);
+            refreshAllAsync();
+        }
     }
 
     private void handleHubEvent(HubClient.BotStreamEvent event) {
@@ -287,7 +298,7 @@ public class BotActivity extends JPanel {
         }
     }
 
-    private void initTopBar() {
+    private void initTopBar(boolean subscribeToHub) {
         JPanel top = new JPanel(new BorderLayout(8, 4));
         top.setBorder(new EmptyBorder(8, 10, 0, 10));
 
@@ -301,9 +312,11 @@ public class BotActivity extends JPanel {
             HubManager.getInstance().start();
             SwingUtilities.invokeLater(this::refreshAllAsync);
         }));
-        HubManager.getInstance().addStartListener(p -> updateHubStatus(true, HubManager.getInstance().baseUrl(),
-                currentApprovals.stream().filter(a -> "PENDING".equals(a.status())).count()));
-        HubManager.getInstance().addStopListener(p -> refreshAllAsync());
+        if (subscribeToHub) {
+            HubManager.getInstance().addStartListener(p -> updateHubStatus(true, HubManager.getInstance().baseUrl(),
+                    currentApprovals.stream().filter(a -> "PENDING".equals(a.status())).count()));
+            HubManager.getInstance().addStopListener(p -> refreshAllAsync());
+        }
 
         JButton configBtn = new JButton(bundle.getString("BotRoutinesButton"));
         configBtn.addActionListener(e -> openRoutineInBotManager(selectedRoutineId()));

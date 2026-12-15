@@ -167,16 +167,15 @@ libraryDependencies ++= Seq(
   "org.commonmark"    % "commonmark-ext-gfm-tables" % "0.33.0",
   "org.commonmark"    % "commonmark-ext-gfm-strikethrough" % "0.33.0",
   "org.commonmark"    % "commonmark-ext-autolink" % "0.33.0",
-  "org.xhtmlrenderer" % "flying-saucer-core" % "10.8.0",
+  "org.xhtmlrenderer" % "flying-saucer-core" % "10.9.0",
   "org.eclipse.lsp4j" % "org.eclipse.lsp4j"  % "1.0.0",
-  "com.fifesoft"      % "rsyntaxtextarea"    % "4.0.2",
+  "com.fifesoft"      % "rsyntaxtextarea"    % "4.1.0",
   "com.fifesoft"      % "rstaui"             % "4.0.0",
   "com.fifesoft"      % "spellchecker"       % "4.0.0",
   "com.formdev"       % "flatlaf"            % "3.8",
   "com.formdev"       % "flatlaf-fonts-jetbrains-mono" % "2.304",
-  "org.apache.maven"  % "maven-resolver-provider" % "3.10.2",
-  "org.apache.maven.resolver"   % "maven-resolver-supplier-mvn4" % "2.0.26",
-  "io.modelcontextprotocol.sdk" % "mcp"          % "2.2.0",
+  "org.apache.maven"  % "maven-resolver-provider" % "3.10.3",
+  "org.apache.maven.resolver"   % "maven-resolver-supplier-mvn4" % "2.0.27",
   "photos.sluice"               % "secret-store" % "1.0.1",
   ("org.ioa"                    % "ioa-agent"    % ioaVersion).excludeAll(ExclusionRule(organization = "com.github.haifengl")),
   "com.github.haifengl"         % "smile-license" % version.value
@@ -196,7 +195,7 @@ libraryDependencies ++= {
 }
 
 libraryDependencies ++= {
-  val jacksonV = "3.3.0"
+  val jacksonV = "3.3.1"
   Seq(
     "tools.jackson.core"       % "jackson-databind"        % jacksonV,
     "tools.jackson.dataformat" % "jackson-dataformat-yaml" % jacksonV
