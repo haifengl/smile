@@ -350,10 +350,9 @@ is_function_defined() {
 }
 
 process_args () {
-  local no_more_snp_opts=0
   while [[ ${d}# -gt 0 ]]; do
     case "${d}1" in
-             --) shift && no_more_snp_opts=1 && break ;;
+             --) shift && break ;;
        -h|-help) usage; exit 1 ;;
     -v|-verbose) verbose=1 && shift ;;
       -d|-debug) debug=1 && shift ;;
@@ -369,15 +368,16 @@ process_args () {
 
  -D*|-agentlib*|-agentpath*|-javaagent*|-XX*) addJava "${d}1" && shift ;;
                                          -J*) addJava "${d}{1:2}" && shift ;;
-                                           *) addResidual "${d}1" && shift ;;
+                                           *) break ;;
     esac
   done
 
-  if [[ no_more_snp_opts ]]; then
-    while [[ ${d}# -gt 0 ]]; do
-      addResidual "${d}1" && shift
-    done
-  fi
+  # The first argument that is not a launcher option (normally the subcommand, e.g. train)
+  # ends launcher parsing: everything after it belongs to the application, so that
+  # options such as -d, -v and -h reach the subcommand unchanged.
+  while [[ ${d}# -gt 0 ]]; do
+    addResidual "${d}1" && shift
+  done
 
   is_function_defined process_my_args && {
     myargs=("${d}{residual_args[@]}")
