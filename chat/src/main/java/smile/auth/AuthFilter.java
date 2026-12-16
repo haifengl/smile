@@ -127,9 +127,11 @@ public class AuthFilter implements ContainerRequestFilter, ContainerResponseFilt
             return;
         }
 
-        // 4. Exempt OIDC PKCE login & callback bootstrap paths
+        // 4. Exempt OIDC PKCE login & callback bootstrap paths, and the browser sign-out link (it only clears the
+        // caller's own cookie, and must work when the session has already expired)
         if ("GET".equalsIgnoreCase(method)
-                && ("/auth/login/oidc".equals(path) || "/auth/callback/oidc".equals(path))) {
+                && ("/auth/login/oidc".equals(path) || "/auth/callback/oidc".equals(path)
+                        || "/auth/logout".equals(path))) {
             return;
         }
 

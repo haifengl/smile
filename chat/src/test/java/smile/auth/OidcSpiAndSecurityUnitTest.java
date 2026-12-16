@@ -178,8 +178,9 @@ public class OidcSpiAndSecurityUnitTest {
             assertEquals(403, aborted.get().getStatus());
         }
 
-        // 5. OIDC login/callback and unauthenticated /auth/me -> allowed through
-        for (String bootstrapPath : new String[] { "/auth/login/oidc", "/auth/callback/oidc", "/auth/me" }) {
+        // 5. OIDC login/callback, sign-out link and unauthenticated /auth/me -> allowed through
+        for (String bootstrapPath : new String[] {
+                "/auth/login/oidc", "/auth/callback/oidc", "/auth/logout", "/auth/me" }) {
             aborted.set(null);
             filter.filter(mockRequest("GET", bootstrapPath, Map.of(), Map.of(), aborted));
             assertNull(aborted.get(), "Expected bootstrap pass-through on " + bootstrapPath);
