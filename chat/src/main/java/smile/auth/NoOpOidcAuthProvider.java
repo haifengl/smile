@@ -14,7 +14,9 @@ import io.quarkus.runtime.StartupEvent;
 import jakarta.annotation.Priority;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.enterprise.event.Observes;
+import jakarta.enterprise.inject.Instance;
 import jakarta.enterprise.inject.Reserve;
+import jakarta.inject.Inject;
 import org.eclipse.microprofile.config.Config;
 import org.eclipse.microprofile.config.ConfigProvider;
 
@@ -28,13 +30,32 @@ import org.eclipse.microprofile.config.ConfigProvider;
 @ApplicationScoped
 public class NoOpOidcAuthProvider implements OidcAuthProvider {
 
+    @Inject
+    Instance<OidcAuthProvider> providers;
+
     void onStart(@Observes StartupEvent event) {
+        if (realProviderInstalled()) {
+            return; // the provider plugin validates its own configuration (and fails closed itself)
+        }
         String issuer = resolveConfig("smile.auth.oidc.issuer", "SMILE_AUTH_OIDC_ISSUER");
         String jwksPath = resolveConfig("smile.auth.oidc.jwks-path", "SMILE_AUTH_OIDC_JWKS_PATH");
         String clientId = resolveConfig("smile.auth.oidc.client-id", "SMILE_AUTH_OIDC_CLIENT_ID");
         String audience = resolveConfig("smile.auth.oidc.audience", "SMILE_AUTH_OIDC_AUDIENCE");
         String adminRole = resolveConfig("smile.auth.oidc.admin-role", "SMILE_AUTH_OIDC_ADMIN_ROLE");
         assertNotConfigured(issuer, jwksPath, clientId, audience, adminRole);
+    }
+
+    /** True when an {@link OidcAuthProvider} other than this no-op fallback is installed. */
+    boolean realProviderInstalled() {
+        if (providers == null) {
+            return false;
+        }
+        for (Instance.Handle<OidcAuthProvider> h : providers.handles()) {
+            if (!NoOpOidcAuthProvider.class.isAssignableFrom(h.getBean().getBeanClass())) {
+                return true;
+            }
+        }
+        return false;
     }
 
     static void assertNotConfigured(String... values) {

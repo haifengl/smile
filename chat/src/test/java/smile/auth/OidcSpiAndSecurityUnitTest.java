@@ -59,6 +59,28 @@ public class OidcSpiAndSecurityUnitTest {
     }
 
     @Test
+    public void testNoOpProviderStartupSkipsCheckOnlyWhenRealProviderInstalled() {
+        System.setProperty("smile.auth.oidc.issuer", "https://idp.corp.example");
+        try {
+            // No provider plugin: still fails closed.
+            NoOpOidcAuthProvider alone = new NoOpOidcAuthProvider();
+            assertFalse(alone.realProviderInstalled());
+            assertThrows(IllegalStateException.class, () -> alone.onStart(null));
+
+            // Provider plugin installed: the plugin owns validation, no-op stays quiet.
+            NoOpOidcAuthProvider withPlugin = new NoOpOidcAuthProvider() {
+                @Override
+                boolean realProviderInstalled() {
+                    return true;
+                }
+            };
+            assertDoesNotThrow(() -> withPlugin.onStart(null));
+        } finally {
+            System.clearProperty("smile.auth.oidc.issuer");
+        }
+    }
+
+    @Test
     public void testInternalAgentAuthEnforcesLoopbackPathMethodAndSecret() {
         RoutingContext loopback = mockRoutingContext("127.0.0.1");
         RoutingContext remote = mockRoutingContext("10.0.0.42");
