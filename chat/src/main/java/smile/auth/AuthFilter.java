@@ -22,6 +22,7 @@ import jakarta.ws.rs.core.MediaType;
 import jakarta.ws.rs.core.NewCookie;
 import jakarta.ws.rs.core.Response;
 import jakarta.ws.rs.ext.Provider;
+import io.quarkus.runtime.BlockingOperationControl;
 import io.vertx.ext.web.RoutingContext;
 import smile.chat.agent.InternalAgentAuth;
 
@@ -63,6 +64,9 @@ public class AuthFilter implements ContainerRequestFilter, ContainerResponseFilt
 
     @Inject
     UserCache userCache;
+
+    @Inject
+    UserService userService;
 
     @Inject
     RoutingContext routingContext;
@@ -162,6 +166,22 @@ public class AuthFilter implements ContainerRequestFilter, ContainerResponseFilt
     }
 
     private User resolveCachedOidcUser(OidcPrincipal principal) {
+        User cached = resolveFromCache(principal);
+        if (cached == null && principal != null && principal.sessionUserId() != null
+                && userService != null && BlockingOperationControl.isBlockingAllowed()) {
+            // Session-cookie principal on a replica whose in-memory cache has not seen this user yet
+            // (the login callback may have been served by another replica): load it from the database.
+            // Event-loop requests are left to the endpoint, which resolves the principal lazily.
+            try {
+                cached = userService.ensureOidcUser(principal);
+            } catch (RuntimeException e) {
+                cached = null;
+            }
+        }
+        return cached;
+    }
+
+    private User resolveFromCache(OidcPrincipal principal) {
         if (userCache == null || principal == null) {
             return null;
         }
