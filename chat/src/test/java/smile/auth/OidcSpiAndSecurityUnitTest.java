@@ -26,6 +26,7 @@ import jakarta.enterprise.inject.Instance;
 import jakarta.ws.rs.ForbiddenException;
 import jakarta.ws.rs.container.ContainerRequestContext;
 import jakarta.ws.rs.core.Cookie;
+import jakarta.ws.rs.core.NewCookie;
 import jakarta.ws.rs.core.HttpHeaders;
 import jakarta.ws.rs.core.Response;
 import jakarta.ws.rs.core.UriInfo;
@@ -234,6 +235,20 @@ public class OidcSpiAndSecurityUnitTest {
         assertEquals("/logout", me.logoutUrl());
         assertEquals(List.of("analyst", "smile-admin"), me.roles());
         assertEquals("alice@corp.example", me.user().email());
+    }
+
+    @Test
+    public void testBrowserLogoutLinkClearsSessionAndRedirectsToSpa() {
+        AuthResource resource = new AuthResource();
+        resource.authContext = new AuthContext();
+        resource.oidcAuthProvider = new NoOpOidcAuthProvider();
+
+        Response r = resource.logoutRedirect(null);
+        assertEquals(303, r.getStatus());
+        assertEquals("/chat/", r.getLocation().toString());
+        NewCookie cleared = r.getCookies().get(SessionToken.COOKIE_NAME);
+        assertNotNull(cleared);
+        assertEquals(0, cleared.getMaxAge());
     }
 
     @Test

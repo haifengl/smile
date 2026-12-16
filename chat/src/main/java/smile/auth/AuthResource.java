@@ -505,6 +505,24 @@ public class AuthResource {
         return Response.noContent().cookie(cleared).build();
     }
 
+    /**
+     * Browser sign-out link target ({@code GET}, e.g. the portal header's {@code /logout}): clears the session
+     * cookie and redirects to the IdP's RP-initiated logout when available, else back to the SPA.
+     *
+     * @param requestContext request context.
+     * @return {@code 303 See Other} with the session cookie cleared.
+     */
+    @GET
+    @Path("/logout")
+    public Response logoutRedirect(@Context ContainerRequestContext requestContext) {
+        NewCookie cleared = AuthFilter.clearedSessionCookie(isSecure(requestContext));
+        URI target = URI.create("/chat/");
+        if (isOidcActive() && requestContext != null) {
+            target = oidcAuthProvider.buildLogoutRedirect(origin(requestContext)).orElse(target);
+        }
+        return Response.seeOther(target).cookie(cleared).build();
+    }
+
     private boolean isOidcActive() {
         return oidcAuthProvider != null && oidcAuthProvider.isActive();
     }
