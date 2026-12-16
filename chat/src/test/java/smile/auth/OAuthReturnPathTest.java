@@ -28,6 +28,9 @@ class OAuthReturnPathTest {
         assertEquals(OAuthReturnPath.INFER_PATH, OAuthReturnPath.normalize("/infer"));
         assertEquals(OAuthReturnPath.INFER_PATH, OAuthReturnPath.normalize("/infer/"));
         assertEquals(OAuthReturnPath.INFER_PATH, OAuthReturnPath.normalize("/infer/index.html"));
+        assertEquals(OAuthReturnPath.MODELS, OAuthReturnPath.normalize("/models"));
+        assertEquals(OAuthReturnPath.MODELS, OAuthReturnPath.normalize("/models/"));
+        assertEquals(OAuthReturnPath.MODELS, OAuthReturnPath.normalize("/models/index.html"));
     }
 
     @Test

@@ -18,6 +18,8 @@ public final class OAuthReturnPath {
     public static final String INFER = "/";
     /** Dedicated inference workbench route in {@code smile-chat}. */
     public static final String INFER_PATH = "/infer/";
+    /** Model registry UI. */
+    public static final String MODELS = "/models/";
 
     private OAuthReturnPath() {}
 
@@ -50,6 +52,7 @@ public final class OAuthReturnPath {
             case "/", "/index.html" -> INFER;
             case "/infer", "/infer/", "/infer/index.html" -> INFER_PATH;
             case "/chat", "/chat/", "/chat/index.html" -> CHAT;
+            case "/models", "/models/", "/models/index.html" -> MODELS;
             default -> CHAT;
         };
     }
