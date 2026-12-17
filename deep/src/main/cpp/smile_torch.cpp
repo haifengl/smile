@@ -179,15 +179,18 @@ struct ST_Scalar_        { at::Scalar s; };
 struct ST_Device_        { c10::Device d; };
 struct ST_Module_        { std::shared_ptr<torch::nn::Module> m; };
 struct ST_ModuleList_    { std::shared_ptr<torch::nn::ModuleListImpl> ml; };
+struct ST_Conv1d_        { torch::nn::Conv1d mod; };
 struct ST_Conv2d_        { torch::nn::Conv2d mod; };
 struct ST_BatchNorm1d_   { torch::nn::BatchNorm1d mod; };
 struct ST_BatchNorm2d_   { torch::nn::BatchNorm2d mod; };
 struct ST_Dropout_       { torch::nn::Dropout mod; };
 struct ST_GroupNorm_     { torch::nn::GroupNorm mod; };
+struct ST_LayerNorm_     { torch::nn::LayerNorm mod; };
 struct ST_MaxPool2d_     { torch::nn::MaxPool2d mod; };
 struct ST_AvgPool2d_     { torch::nn::AvgPool2d mod; };
 struct ST_AdaptiveAvgPool2d_ { torch::nn::AdaptiveAvgPool2d mod; };
 struct ST_GRU_           { torch::nn::GRU mod; };
+struct ST_LSTM_          { torch::nn::LSTM mod; };
 struct ST_PackedSequence_{ torch::nn::utils::rnn::PackedSequence ps; };
 struct ST_Optimizer_     { std::unique_ptr<torch::optim::Optimizer> opt; };
 struct ST_InputArchive_  { torch::serialize::InputArchive  archive; };
@@ -299,6 +302,9 @@ static std::vector<at::Tensor> extract_params(ST_TensorVec v) {
 // =============================================================================
 
 static std::vector<int64_t> to_shape(const int64_t *shape, int ndim) {
+    if (!shape || ndim <= 0) {
+        return {};
+    }
     return std::vector<int64_t>(shape, shape + ndim);
 }
 
@@ -803,6 +809,29 @@ ST_Tensor smile_tensor_transpose (ST_Tensor t, int64_t d0, int64_t d1)  { MAKE_T
 ST_Tensor smile_tensor_contiguous(ST_Tensor t)                           { MAKE_TENSOR(t->t.contiguous()); }
 ST_Tensor smile_tensor_triu      (ST_Tensor t, int64_t diag)             { MAKE_TENSOR(t->t.triu(diag)); }
 void      smile_tensor_triu_     (ST_Tensor t, int64_t diag)             { if (t) t->t.triu_(diag); }
+ST_Tensor smile_tensor_narrow    (ST_Tensor t, int64_t dim, int64_t start, int64_t length) {
+    if (!t) { set_error("smile_tensor_narrow: null tensor"); return nullptr; }
+    MAKE_TENSOR(t->t.narrow(dim, start, length));
+}
+ST_Tensor smile_tensor_squeeze   (ST_Tensor t) {
+    if (!t) { set_error("smile_tensor_squeeze: null tensor"); return nullptr; }
+    MAKE_TENSOR(t->t.squeeze());
+}
+ST_Tensor smile_tensor_squeeze_dim(ST_Tensor t, int64_t dim) {
+    if (!t) { set_error("smile_tensor_squeeze_dim: null tensor"); return nullptr; }
+    MAKE_TENSOR(t->t.squeeze(dim));
+}
+ST_Tensor smile_tensor_tril      (ST_Tensor t, int64_t diag) {
+    if (!t) { set_error("smile_tensor_tril: null tensor"); return nullptr; }
+    MAKE_TENSOR(t->t.tril(diag));
+}
+ST_Tensor smile_tensor_flip      (ST_Tensor t, const int64_t *dims, int ndim) {
+    if (!t || (!dims && ndim > 0) || ndim < 0) {
+        set_error("smile_tensor_flip: invalid arguments");
+        return nullptr;
+    }
+    MAKE_TENSOR(t->t.flip(to_shape(dims, ndim)));
+}
 
 // =============================================================================
 // Tensor — Autograd
@@ -810,6 +839,20 @@ void      smile_tensor_triu_     (ST_Tensor t, int64_t diag)             { if (t
 
 void      smile_tensor_backward(ST_Tensor t) { if (t) { ST_TRY_BEGIN t->t.backward(); ST_TRY_END } }
 ST_Tensor smile_tensor_detach  (ST_Tensor t) { MAKE_TENSOR(t->t.detach()); }
+ST_Tensor smile_tensor_grad    (ST_Tensor t) {
+    if (!t) {
+        set_error("smile_tensor_grad: null tensor");
+        return nullptr;
+    }
+    ST_TRY_BEGIN
+        const auto &g = t->t.grad();
+        if (!g.defined()) {
+            return nullptr;
+        }
+        return new ST_Tensor_{ g };
+    ST_TRY_END
+    return nullptr;
+}
 
 // =============================================================================
 // Tensor — Reductions
@@ -1208,7 +1251,31 @@ ST_Tensor smile_torch_view_as_real   (ST_Tensor t) { MAKE_TENSOR(torch::view_as_
 ST_Tensor smile_torch_polar          (ST_Tensor a, ST_Tensor b) { MAKE_TENSOR(torch::polar(a->t, b->t)); }
 ST_Tensor smile_torch_hstack         (ST_TensorVec v) { MAKE_TENSOR(torch::hstack(v->vec)); }
 ST_Tensor smile_torch_vstack         (ST_TensorVec v) { MAKE_TENSOR(torch::vstack(v->vec)); }
+ST_Tensor smile_torch_cat            (ST_TensorVec v, int64_t dim) {
+    if (!v) { set_error("smile_torch_cat: null tensor vector"); return nullptr; }
+    MAKE_TENSOR(torch::cat(v->vec, dim));
+}
+ST_Tensor smile_torch_stack          (ST_TensorVec v, int64_t dim) {
+    if (!v) { set_error("smile_torch_stack: null tensor vector"); return nullptr; }
+    MAKE_TENSOR(torch::stack(v->vec, dim));
+}
 ST_Tensor smile_torch_cumsum         (ST_Tensor t, int64_t dim) { MAKE_TENSOR(torch::cumsum(t->t, dim)); }
+ST_Tensor smile_torch_logcumsumexp   (ST_Tensor t, int64_t dim) {
+    if (!t) { set_error("smile_torch_logcumsumexp: null tensor"); return nullptr; }
+    MAKE_TENSOR(at::logcumsumexp(t->t, dim));
+}
+ST_Tensor smile_torch_constant_pad_nd(ST_Tensor t, const int64_t *pad, int pad_len, double value) {
+    if (!t || (!pad && pad_len > 0) || pad_len < 0 || (pad_len % 2) != 0) {
+        set_error("smile_torch_constant_pad_nd: invalid arguments");
+        return nullptr;
+    }
+    MAKE_TENSOR(at::constant_pad_nd(t->t, to_shape(pad, pad_len), value));
+}
+ST_Tensor smile_torch_solve_triangular(ST_Tensor A, ST_Tensor B, int upper, int left, int unitriangular) {
+    if (!A || !B) { set_error("smile_torch_solve_triangular: null tensor"); return nullptr; }
+    MAKE_TENSOR(at::linalg_solve_triangular(
+        A->t, B->t, upper != 0, left != 0, unitriangular != 0));
+}
 ST_Tensor smile_torch_multinomial    (ST_Tensor t, int64_t n)   { MAKE_TENSOR(torch::multinomial(t->t, n)); }
 ST_Tensor smile_torch_gather         (ST_Tensor t, int64_t dim, ST_Tensor idx) {
     MAKE_TENSOR(torch::gather(t->t, dim, idx->t));
@@ -1271,6 +1338,40 @@ ST_Tensor smile_torch_scaled_dot_product_attention(
             dropout_p,
             static_cast<bool>(is_causal),
             scale_opt));
+    ST_TRY_END
+    return nullptr;
+}
+
+ST_Tensor smile_torch_scaled_dot_product_attention_gqa(
+    ST_Tensor query,
+    ST_Tensor key,
+    ST_Tensor value,
+    ST_Tensor attn_mask,
+    double dropout_p,
+    int is_causal,
+    int has_scale,
+    double scale,
+    int enable_gqa) {
+    if (!query || !key || !value) {
+        set_error("smile_torch_scaled_dot_product_attention_gqa: null query, key, or value");
+        return nullptr;
+    }
+    ST_TRY_BEGIN
+        std::optional<at::Tensor> mask;
+        if (attn_mask) mask = attn_mask->t;
+
+        std::optional<double> scale_opt;
+        if (has_scale) scale_opt = scale;
+
+        return new ST_Tensor_{ at::scaled_dot_product_attention(
+            query->t,
+            key->t,
+            value->t,
+            mask,
+            dropout_p,
+            static_cast<bool>(is_causal),
+            scale_opt,
+            static_cast<bool>(enable_gqa)) };
     ST_TRY_END
     return nullptr;
 }
@@ -1645,6 +1746,66 @@ ST_Module smile_linear_as_module(ST_Linear l) {
 }
 
 // =============================================================================
+// Conv1d
+// =============================================================================
+
+ST_Conv1d smile_conv1d_create(int64_t in_channels,
+                              int64_t out_channels,
+                              int64_t kernel_size,
+                              int64_t stride,
+                              int64_t padding,
+                              int64_t dilation,
+                              int64_t groups,
+                              int bias,
+                              ST_PaddingMode pad_mode) {
+    if (in_channels <= 0 || out_channels <= 0 || kernel_size <= 0
+        || stride <= 0 || padding < 0 || dilation <= 0 || groups <= 0) {
+        set_error("smile_conv1d_create: invalid positive/non-negative convolution dimensions");
+        return nullptr;
+    }
+    if ((in_channels % groups) != 0 || (out_channels % groups) != 0) {
+        set_error("smile_conv1d_create: in_channels and out_channels must be divisible by groups");
+        return nullptr;
+    }
+    ST_TRY_BEGIN
+        torch::nn::detail::conv_padding_mode_t pm;
+        switch (pad_mode) {
+            case ST_PAD_REFLECT:   pm = torch::kReflect;   break;
+            case ST_PAD_REPLICATE: pm = torch::kReplicate; break;
+            case ST_PAD_CIRCULAR:  pm = torch::kCircular;  break;
+            default:               pm = torch::kZeros;     break;
+        }
+        auto opts = torch::nn::Conv1dOptions(in_channels, out_channels, kernel_size)
+                        .stride(stride)
+                        .padding(padding)
+                        .dilation(dilation)
+                        .groups(groups)
+                        .bias(bias != 0)
+                        .padding_mode(pm);
+        return new ST_Conv1d_{ torch::nn::Conv1d(opts) };
+    ST_TRY_END
+    return nullptr;
+}
+
+void smile_conv1d_free(ST_Conv1d c) { delete c; }
+
+ST_Tensor smile_conv1d_forward(ST_Conv1d c, ST_Tensor input) {
+    if (!c || !input) {
+        set_error("smile_conv1d_forward: null argument");
+        return nullptr;
+    }
+    MAKE_TENSOR(c->mod->forward(input->t));
+}
+
+ST_Module smile_conv1d_as_module(ST_Conv1d c) {
+    if (!c) {
+        set_error("smile_conv1d_as_module: null Conv1d handle");
+        return nullptr;
+    }
+    BORROW_MODULE(c, mod);
+}
+
+// =============================================================================
 // Conv2d
 // =============================================================================
 
@@ -1788,6 +1949,55 @@ ST_Tensor smile_groupnorm_forward(ST_GroupNorm g, ST_Tensor i) {
 }
 ST_Module smile_groupnorm_as_module(ST_GroupNorm g) {
     if (!g) return nullptr; BORROW_MODULE(g, mod);
+}
+
+// =============================================================================
+// LayerNorm
+// =============================================================================
+
+ST_LayerNorm smile_layernorm_create(const int64_t *normalized_shape,
+                                    int ndim,
+                                    double eps,
+                                    int elementwise_affine) {
+    if (!normalized_shape || ndim <= 0) {
+        set_error("smile_layernorm_create: normalized_shape must be non-empty");
+        return nullptr;
+    }
+    for (int i = 0; i < ndim; i++) {
+        if (normalized_shape[i] <= 0) {
+            set_error("smile_layernorm_create: normalized_shape entries must be positive");
+            return nullptr;
+        }
+    }
+    if (!std::isfinite(eps) || eps < 0.0) {
+        set_error("smile_layernorm_create: eps must be finite and non-negative");
+        return nullptr;
+    }
+    ST_TRY_BEGIN
+        auto opts = torch::nn::LayerNormOptions(to_shape(normalized_shape, ndim))
+                        .eps(eps)
+                        .elementwise_affine(elementwise_affine != 0);
+        return new ST_LayerNorm_{ torch::nn::LayerNorm(opts) };
+    ST_TRY_END
+    return nullptr;
+}
+
+void smile_layernorm_free(ST_LayerNorm ln) { delete ln; }
+
+ST_Tensor smile_layernorm_forward(ST_LayerNorm ln, ST_Tensor input) {
+    if (!ln || !input) {
+        set_error("smile_layernorm_forward: null argument");
+        return nullptr;
+    }
+    MAKE_TENSOR(ln->mod->forward(input->t));
+}
+
+ST_Module smile_layernorm_as_module(ST_LayerNorm ln) {
+    if (!ln) {
+        set_error("smile_layernorm_as_module: null LayerNorm handle");
+        return nullptr;
+    }
+    BORROW_MODULE(ln, mod);
 }
 
 // =============================================================================
@@ -1961,6 +2171,194 @@ ST_Module smile_gru_as_module(ST_GRU g) {
         return nullptr;
     }
     BORROW_MODULE(g, mod);
+}
+
+// =============================================================================
+// LSTM
+// =============================================================================
+
+ST_LSTM smile_lstm_create(int64_t input_size,
+                          int64_t hidden_size,
+                          int64_t num_layers,
+                          int bias,
+                          int batch_first,
+                          double dropout,
+                          int bidirectional,
+                          int64_t proj_size) {
+    if (input_size <= 0 || hidden_size <= 0 || num_layers <= 0) {
+        set_error("smile_lstm_create: input_size, hidden_size, and num_layers must be positive");
+        return nullptr;
+    }
+    if (std::isnan(dropout) || dropout < 0.0 || dropout > 1.0) {
+        set_error("smile_lstm_create: dropout must be in [0.0, 1.0]");
+        return nullptr;
+    }
+    if (proj_size < 0 || (proj_size > 0 && proj_size >= hidden_size)) {
+        set_error("smile_lstm_create: proj_size must be 0 or strictly less than hidden_size");
+        return nullptr;
+    }
+    ST_TRY_BEGIN
+        auto opts = torch::nn::LSTMOptions(input_size, hidden_size)
+                        .num_layers(num_layers)
+                        .bias(bias != 0)
+                        .batch_first(batch_first != 0)
+                        .dropout(dropout)
+                        .bidirectional(bidirectional != 0)
+                        .proj_size(proj_size);
+        return new ST_LSTM_{ torch::nn::LSTM(opts) };
+    ST_TRY_END
+    return nullptr;
+}
+
+void smile_lstm_free(ST_LSTM l) { delete l; }
+
+int smile_lstm_forward(ST_LSTM l,
+                       ST_Tensor input,
+                       ST_Tensor h0,
+                       ST_Tensor c0,
+                       ST_Tensor *output_out,
+                       ST_Tensor *hn_out,
+                       ST_Tensor *cn_out) {
+    if (!l || !input || !output_out) {
+        set_error("smile_lstm_forward: null argument");
+        return -1;
+    }
+    *output_out = nullptr;
+    if (hn_out) *hn_out = nullptr;
+    if (cn_out) *cn_out = nullptr;
+
+    if ((h0 == nullptr) != (c0 == nullptr)) {
+        set_error("smile_lstm_forward: h0 and c0 must both be provided or both be NULL");
+        return -1;
+    }
+
+    ST_TRY_BEGIN
+        const auto &x_in = input->t;
+        if (!x_in.defined()) {
+            set_error("smile_lstm_forward: input tensor is undefined");
+            return -1;
+        }
+        const int64_t ndim = x_in.dim();
+        if (ndim != 2 && ndim != 3) {
+            set_error("LSTM input must be 2D (unbatched) or 3D (batched), got "
+                      + std::to_string(ndim) + "D");
+            return -1;
+        }
+
+        const bool is_batched = (ndim == 3);
+        const int64_t batch_dim = l->mod->options.batch_first() ? 0 : 1;
+
+        at::Tensor x = is_batched ? x_in : x_in.unsqueeze(batch_dim);
+        std::optional<std::tuple<at::Tensor, at::Tensor>> hx_opt;
+        if (h0 && c0) {
+            if (!h0->t.defined() || !c0->t.defined()) {
+                set_error("smile_lstm_forward: h0 and c0 tensors must be defined");
+                return -1;
+            }
+            const int64_t expected_dim = is_batched ? 3 : 2;
+            if (h0->t.dim() != expected_dim || c0->t.dim() != expected_dim) {
+                set_error("For " + std::string(is_batched ? "batched 3D" : "unbatched 2D")
+                          + " input, h_0 and c_0 must be " + std::to_string(expected_dim)
+                          + "D, got " + std::to_string(h0->t.dim()) + "D and "
+                          + std::to_string(c0->t.dim()) + "D");
+                return -1;
+            }
+            at::Tensor h_in = is_batched ? h0->t : h0->t.unsqueeze(1);
+            at::Tensor c_in = is_batched ? c0->t : c0->t.unsqueeze(1);
+            hx_opt = std::make_tuple(std::move(h_in), std::move(c_in));
+        }
+
+        auto [out, hc] = l->mod->forward(x, hx_opt);
+        auto &[hn, cn] = hc;
+        if (!is_batched) {
+            out = out.squeeze(batch_dim);
+            hn = hn.squeeze(1);
+            cn = cn.squeeze(1);
+        }
+
+        auto out_ptr = std::make_unique<ST_Tensor_>(ST_Tensor_{ std::move(out) });
+        std::unique_ptr<ST_Tensor_> hn_ptr;
+        std::unique_ptr<ST_Tensor_> cn_ptr;
+        if (hn_out) hn_ptr = std::make_unique<ST_Tensor_>(ST_Tensor_{ std::move(hn) });
+        if (cn_out) cn_ptr = std::make_unique<ST_Tensor_>(ST_Tensor_{ std::move(cn) });
+
+        *output_out = out_ptr.release();
+        if (hn_out) *hn_out = hn_ptr.release();
+        if (cn_out) *cn_out = cn_ptr.release();
+        return 0;
+    ST_TRY_END
+    return -1;
+}
+
+int smile_lstm_forward_packed(ST_LSTM l,
+                              ST_PackedSequence input,
+                              ST_Tensor h0,
+                              ST_Tensor c0,
+                              ST_PackedSequence *output_out,
+                              ST_Tensor *hn_out,
+                              ST_Tensor *cn_out) {
+    if (!l || !input || !output_out) {
+        set_error("smile_lstm_forward_packed: null argument");
+        return -1;
+    }
+    *output_out = nullptr;
+    if (hn_out) *hn_out = nullptr;
+    if (cn_out) *cn_out = nullptr;
+
+    if ((h0 == nullptr) != (c0 == nullptr)) {
+        set_error("smile_lstm_forward_packed: h0 and c0 must both be provided or both be NULL");
+        return -1;
+    }
+
+    ST_TRY_BEGIN
+        std::optional<std::tuple<at::Tensor, at::Tensor>> hx_opt;
+        if (h0 && c0) {
+            if (!h0->t.defined() || !c0->t.defined()) {
+                set_error("smile_lstm_forward_packed: h0 and c0 tensors must be defined");
+                return -1;
+            }
+            if (h0->t.dim() != 3 || c0->t.dim() != 3) {
+                set_error("For PackedSequence input, h_0 and c_0 must be 3D, got "
+                          + std::to_string(h0->t.dim()) + "D and "
+                          + std::to_string(c0->t.dim()) + "D");
+                return -1;
+            }
+            hx_opt = std::make_tuple(h0->t, c0->t);
+        }
+
+        auto [out_ps, hc] = l->mod->forward_with_packed_input(input->ps, hx_opt);
+        auto &[hn, cn] = hc;
+
+        auto out_ptr = std::make_unique<ST_PackedSequence_>(ST_PackedSequence_{ std::move(out_ps) });
+        std::unique_ptr<ST_Tensor_> hn_ptr;
+        std::unique_ptr<ST_Tensor_> cn_ptr;
+        if (hn_out) hn_ptr = std::make_unique<ST_Tensor_>(ST_Tensor_{ std::move(hn) });
+        if (cn_out) cn_ptr = std::make_unique<ST_Tensor_>(ST_Tensor_{ std::move(cn) });
+
+        *output_out = out_ptr.release();
+        if (hn_out) *hn_out = hn_ptr.release();
+        if (cn_out) *cn_out = cn_ptr.release();
+        return 0;
+    ST_TRY_END
+    return -1;
+}
+
+void smile_lstm_flatten_parameters(ST_LSTM l) {
+    if (!l) {
+        set_error("smile_lstm_flatten_parameters: null LSTM handle");
+        return;
+    }
+    ST_TRY_BEGIN
+        l->mod->flatten_parameters();
+    ST_TRY_END
+}
+
+ST_Module smile_lstm_as_module(ST_LSTM l) {
+    if (!l) {
+        set_error("smile_lstm_as_module: null LSTM handle");
+        return nullptr;
+    }
+    BORROW_MODULE(l, mod);
 }
 
 // =============================================================================

@@ -33,6 +33,7 @@ ONNX Runtime inference (`smile.onnx`) out of the box — plus ONNX GenAI
    - [Convolutional Layers](#convolutional-layers)
    - [Pooling Layers](#pooling-layers)
    - [Normalization Layers](#normalization-layers)
+   - [Sequence & Attention Layers](#sequence--attention-layers)
    - [Dropout & Embedding](#dropout--embedding)
    - [Sequential Composition](#sequential-composition)
 5. [Activation Functions (`smile.deep.activation`)](#activation-functions-smiledeepactivation)
@@ -237,14 +238,19 @@ double s = a.sum().doubleValue();
 Tensor argmax = a.argmax(0, false);   // index of max along dim 0
 Tensor topk2  = a.topk(2, 0, true, true).get0(); // top-2 values
 
-// Shape utilities
+// Shape, combining, scan & linear algebra utilities (all autograd-safe)
 long[] shape = a.shape();
 int    rank  = a.dim();
 long   rows  = a.size(0);
 Tensor flat  = a.view(-1);
 Tensor t2d   = flat.reshape(3, 1);
-Tensor tr    = t2d.t();           // transpose
-Tensor contig = tr.contiguous();  // force contiguous memory layout
+Tensor tr    = t2d.t();                          // transpose
+Tensor contig = tr.contiguous();                 // force contiguous memory layout
+Tensor joined = Tensor.cat(0, a, b);             // concatenate along dim
+Tensor stacked = Tensor.stack(0, a, b);          // stack along new dim
+Tensor[] halves = joined.chunk(2, 0);            // split / narrow / squeeze / tril / flip
+Tensor padded = a.pad(new long[]{2, 0}, 0.0);    // constant n-D padding
+Tensor lse = a.logcumsumexp(0);                  // cumulative log-sum-exp (and cumsum)
 
 // Type casting
 Tensor fp16 = a.to(ScalarType.Float16);
@@ -321,13 +327,14 @@ SequentialBlock lk = Layer.leaky(128, 64, 0.01); // LeakyReLU
 ### Convolutional Layers
 
 ```java
-// Simple conv with kernel 3, stride 1, no padding
+// 1D convolution over (N, C, L) or (C, L)
+Conv1dLayer c1d = Layer.conv1d(16, 32, 3);
+Conv1dLayer causal = Layer.conv1d(16, 16, 4, true); // strictly causal left-padded Conv1d
+Conv1dLayer depthwise = Layer.causalConv1d(16, 16, 4, 1, 16, false);
+
+// 2D convolution over (N, C, H, W)
 Conv2dLayer c1 = Layer.conv2d(3, 32, 3);
-
-// Full control: in, out, kernel, stride, padding, dilation, groups, bias, paddingMode
 Conv2dLayer c2 = Layer.conv2d(3, 32, 3, 1, 1, 1, 1, true, "zeros"); // same padding
-
-// String padding ("valid" or "same")
 Conv2dLayer c3 = Layer.conv2d(3, 32, 3, 1, "same", 1, 1, true, "zeros");
 ```
 
@@ -348,8 +355,43 @@ BatchNorm2dLayer bn2 = Layer.batchNorm2d(32);
 // Group Norm — 4 groups over 32 channels
 GroupNormLayer gn = Layer.groupNorm(4, 32);
 
+// Layer Norm — normalizes trailing normalizedShape dimensions
+LayerNormLayer ln = Layer.layerNorm(64);
+
 // RMS Norm — normalizes last dimension
 RMSNormLayer rms = Layer.rmsNorm(64);
+```
+
+### Sequence & Attention Layers
+
+All sequence and attention layers implement `Layer.forward(Tensor)` for drop-in
+composition inside `SequentialBlock` and custom `LayerBlock` stacks, while
+recurrent/stateful layers also expose `forwardWithState(Tensor)` and
+`forward(Tensor, State)` returning `AutoCloseable` records (leaving caller
+states immutable):
+
+| Layer | Factory | Notes |
+|---|---|---|
+| `GRULayer` | `Layer.gru(...)` | Native `torch::nn::GRU`; 2D/3D, bidirectional, `PackedSequence` |
+| `LSTMLayer` | `Layer.lstm(...)` | Native `torch::nn::LSTM`; `projSize`, 2D/3D, `PackedSequence` |
+| `MultiheadAttentionLayer` | `Layer.multiheadAttention(...)` | Native SDPA (FlashAttention/cuDNN), self/cross-attention, GQA/MQA (`numKvHeads`), causal & padding masks |
+| `MinGRULayer` | `Layer.minGru(...)` | Log-space parallel prefix scan ($L > 1$) + $O(1)$ direct step ($L = 1$), multi-layer, bidirectional, `expansionFactor` |
+| `GatedDeltaNetLayer` | `Layer.gatedDeltaNet(...)` | Gated delta-rule linear attention: chunkwise WY autograd training + CUDA eval fast path |
+| `Mamba2Layer` | `Layer.mamba2(...)` | Structured State Space Duality (4-step chunked SSD matmuls + $O(1)$ streaming step) |
+
+```java
+// Classic RNNs & variable-length batches
+GRULayer gru   = Layer.gru(GRULayer.options(64, 128).numLayers(2).batchFirst(true));
+LSTMLayer lstm = Layer.lstm(LSTMLayer.options(64, 128).projSize(64).batchFirst(true));
+
+// Multi-head / Grouped-Query Attention
+MultiheadAttentionLayer mha = Layer.multiheadAttention(
+    MultiheadAttentionLayer.options(128, 8).numKvHeads(2).batchFirst(true).causal(true));
+
+// Modern linear-time sequence mixers
+MinGRULayer minGru     = Layer.minGru(MinGRULayer.options(64, 128).numLayers(2).batchFirst(true));
+GatedDeltaNetLayer gdn = Layer.gatedDeltaNet(GatedDeltaNetLayer.options(128, 4, 32));
+Mamba2Layer mamba2     = Layer.mamba2(Mamba2Layer.options(128).stateSize(64).headDim(32));
 ```
 
 ### Dropout & Embedding

@@ -69,16 +69,19 @@ typedef struct ST_Device_        *ST_Device;
 typedef struct ST_Module_        *ST_Module;
 typedef struct ST_ModuleList_    *ST_ModuleList;
 typedef struct ST_Linear_        *ST_Linear;
+typedef struct ST_Conv1d_        *ST_Conv1d;
 typedef struct ST_Conv2d_        *ST_Conv2d;
 typedef struct ST_BatchNorm1d_   *ST_BatchNorm1d;
 typedef struct ST_BatchNorm2d_   *ST_BatchNorm2d;
 typedef struct ST_Dropout_       *ST_Dropout;
 typedef struct ST_Embedding_     *ST_Embedding;
 typedef struct ST_GroupNorm_     *ST_GroupNorm;
+typedef struct ST_LayerNorm_     *ST_LayerNorm;
 typedef struct ST_MaxPool2d_     *ST_MaxPool2d;
 typedef struct ST_AvgPool2d_     *ST_AvgPool2d;
 typedef struct ST_AdaptiveAvgPool2d_ *ST_AdaptiveAvgPool2d;
 typedef struct ST_GRU_           *ST_GRU;
+typedef struct ST_LSTM_          *ST_LSTM;
 typedef struct ST_PackedSequence_ *ST_PackedSequence;
 typedef struct ST_Optimizer_     *ST_Optimizer;
 typedef struct ST_InputArchive_  *ST_InputArchive;
@@ -420,6 +423,11 @@ SMILE_API ST_Tensor smile_tensor_transpose (ST_Tensor t, int64_t dim0, int64_t d
 SMILE_API ST_Tensor smile_tensor_contiguous(ST_Tensor t);
 SMILE_API ST_Tensor smile_tensor_triu      (ST_Tensor t, int64_t diagonal);
 SMILE_API void      smile_tensor_triu_     (ST_Tensor t, int64_t diagonal);
+SMILE_API ST_Tensor smile_tensor_narrow    (ST_Tensor t, int64_t dim, int64_t start, int64_t length);
+SMILE_API ST_Tensor smile_tensor_squeeze   (ST_Tensor t);
+SMILE_API ST_Tensor smile_tensor_squeeze_dim(ST_Tensor t, int64_t dim);
+SMILE_API ST_Tensor smile_tensor_tril      (ST_Tensor t, int64_t diagonal);
+SMILE_API ST_Tensor smile_tensor_flip      (ST_Tensor t, const int64_t *dims, int ndim);
 
 /* =========================================================================
  * Tensor — Autograd
@@ -427,6 +435,8 @@ SMILE_API void      smile_tensor_triu_     (ST_Tensor t, int64_t diagonal);
 
 SMILE_API void      smile_tensor_backward(ST_Tensor t);
 SMILE_API ST_Tensor smile_tensor_detach  (ST_Tensor t);
+/** Returns the accumulated gradient tensor (caller owns), or NULL if undefined. */
+SMILE_API ST_Tensor smile_tensor_grad    (ST_Tensor t);
 
 /* =========================================================================
  * Tensor — Reductions
@@ -611,7 +621,25 @@ SMILE_API ST_Tensor smile_torch_view_as_real   (ST_Tensor t);
 SMILE_API ST_Tensor smile_torch_polar          (ST_Tensor abs, ST_Tensor angle);
 SMILE_API ST_Tensor smile_torch_hstack         (ST_TensorVec tensors);
 SMILE_API ST_Tensor smile_torch_vstack         (ST_TensorVec tensors);
+SMILE_API ST_Tensor smile_torch_cat            (ST_TensorVec tensors, int64_t dim);
+SMILE_API ST_Tensor smile_torch_stack          (ST_TensorVec tensors, int64_t dim);
 SMILE_API ST_Tensor smile_torch_cumsum         (ST_Tensor t, int64_t dim);
+/** Numerically stable cumulative log-sum-exp along dim (autograd-safe). */
+SMILE_API ST_Tensor smile_torch_logcumsumexp   (ST_Tensor t, int64_t dim);
+/** Constant n-D padding (PyTorch pad tuple order: last-dim left/right first). */
+SMILE_API ST_Tensor smile_torch_constant_pad_nd(ST_Tensor t,
+                                                const int64_t *pad,
+                                                int pad_len,
+                                                double value);
+/**
+ * Solves A X = B (left=1) or X A = B (left=0) for triangular A.
+ * Delegates to at::linalg_solve_triangular (cuBLAS/LAPACK trsm, autograd-safe).
+ */
+SMILE_API ST_Tensor smile_torch_solve_triangular(ST_Tensor A,
+                                                 ST_Tensor B,
+                                                 int upper,
+                                                 int left,
+                                                 int unitriangular);
 SMILE_API ST_Tensor smile_torch_multinomial    (ST_Tensor t, int64_t num_samples);
 SMILE_API ST_Tensor smile_torch_gather         (ST_Tensor t, int64_t dim, ST_Tensor index);
 SMILE_API ST_Tensor smile_torch_isin           (ST_Tensor elements, ST_Tensor test_elements);
@@ -652,6 +680,21 @@ SMILE_API ST_Tensor smile_torch_scaled_dot_product_attention(
     int is_causal,
     int has_scale,
     double scale);
+
+/**
+ * Scaled dot-product attention with optional Grouped-Query Attention (enable_gqa).
+ * Preserves binary compatibility with existing smile_torch_scaled_dot_product_attention.
+ */
+SMILE_API ST_Tensor smile_torch_scaled_dot_product_attention_gqa(
+    ST_Tensor query,
+    ST_Tensor key,
+    ST_Tensor value,
+    ST_Tensor attn_mask,
+    double dropout_p,
+    int is_causal,
+    int has_scale,
+    double scale,
+    int enable_gqa);
 
 /* =========================================================================
  * Activation functions (global)
@@ -821,6 +864,21 @@ SMILE_API ST_Tensor smile_linear_weight(ST_Linear l);
 /** Returns a borrowed (non-owning) ST_Module view. */
 SMILE_API ST_Module smile_linear_as_module(ST_Linear l);
 
+/* ---- Conv1d ---- */
+
+SMILE_API ST_Conv1d smile_conv1d_create(int64_t in_channels,
+                                        int64_t out_channels,
+                                        int64_t kernel_size,
+                                        int64_t stride,
+                                        int64_t padding,
+                                        int64_t dilation,
+                                        int64_t groups,
+                                        int bias,
+                                        ST_PaddingMode pad_mode);
+SMILE_API void      smile_conv1d_free   (ST_Conv1d c);
+SMILE_API ST_Tensor smile_conv1d_forward(ST_Conv1d c, ST_Tensor input);
+SMILE_API ST_Module smile_conv1d_as_module(ST_Conv1d c);
+
 /* ---- Conv2d ---- */
 
 /**
@@ -889,6 +947,16 @@ SMILE_API ST_GroupNorm smile_groupnorm_create (int64_t num_groups, int64_t num_c
 SMILE_API void          smile_groupnorm_free   (ST_GroupNorm g);
 SMILE_API ST_Tensor     smile_groupnorm_forward(ST_GroupNorm g, ST_Tensor input);
 SMILE_API ST_Module     smile_groupnorm_as_module(ST_GroupNorm g);
+
+/* ---- LayerNorm ---- */
+
+SMILE_API ST_LayerNorm smile_layernorm_create(const int64_t *normalized_shape,
+                                              int ndim,
+                                              double eps,
+                                              int elementwise_affine);
+SMILE_API void         smile_layernorm_free   (ST_LayerNorm ln);
+SMILE_API ST_Tensor    smile_layernorm_forward(ST_LayerNorm ln, ST_Tensor input);
+SMILE_API ST_Module    smile_layernorm_as_module(ST_LayerNorm ln);
 
 /* ---- MaxPool2d ---- */
 
@@ -977,6 +1045,58 @@ SMILE_API void smile_gru_flatten_parameters(ST_GRU g);
 
 /** Returns a borrowed ST_Module view of the GRU module. */
 SMILE_API ST_Module smile_gru_as_module(ST_GRU g);
+
+/* ---- LSTM ---- */
+
+/**
+ * Creates a multi-layer Long Short-Term Memory (LSTM) module matching
+ * {@code torch.nn.LSTM}.
+ *
+ * @param input_size    number of expected features in input x (> 0)
+ * @param hidden_size   number of features in cell state c (> 0)
+ * @param num_layers    number of stacked recurrent layers (> 0)
+ * @param bias          1 to use bias weights b_ih and b_hh, 0 to omit
+ * @param batch_first   1 for (N, L, H_in) layout, 0 for (L, N, H_in)
+ * @param dropout       inter-layer dropout probability in [0.0, 1.0]
+ * @param bidirectional 1 for bidirectional LSTM, 0 for unidirectional
+ * @param proj_size     projection size (0 for none; if > 0 must satisfy 0 < proj_size < hidden_size)
+ * @return opaque LSTM handle, or NULL on error (see smile_last_error)
+ */
+SMILE_API ST_LSTM smile_lstm_create(int64_t input_size,
+                                    int64_t hidden_size,
+                                    int64_t num_layers,
+                                    int bias,
+                                    int batch_first,
+                                    double dropout,
+                                    int bidirectional,
+                                    int64_t proj_size);
+
+SMILE_API void smile_lstm_free(ST_LSTM l);
+
+/**
+ * Forward pass through LSTM (2D unbatched or 3D batched).
+ * h0 and c0 must either BOTH be NULL (defaults to zeros) or BOTH be non-NULL.
+ * hn_out / cn_out are optional: pass NULL to discard without allocating handles.
+ */
+SMILE_API int smile_lstm_forward(ST_LSTM l,
+                                 ST_Tensor input,
+                                 ST_Tensor h0,
+                                 ST_Tensor c0,
+                                 ST_Tensor *output_out,
+                                 ST_Tensor *hn_out,
+                                 ST_Tensor *cn_out);
+
+/** Packed forward (reuses ST_PackedSequence). */
+SMILE_API int smile_lstm_forward_packed(ST_LSTM l,
+                                        ST_PackedSequence input,
+                                        ST_Tensor h0,
+                                        ST_Tensor c0,
+                                        ST_PackedSequence *output_out,
+                                        ST_Tensor *hn_out,
+                                        ST_Tensor *cn_out);
+
+SMILE_API void      smile_lstm_flatten_parameters(ST_LSTM l);
+SMILE_API ST_Module smile_lstm_as_module(ST_LSTM l);
 
 /* ---- PackedSequence & RNN utilities ---- */
 

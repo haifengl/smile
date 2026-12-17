@@ -985,6 +985,144 @@ public final class Native {
                         ValueLayout.ADDRESS, ValueLayout.JAVA_INT, ValueLayout.JAVA_DOUBLE,
                         ValueLayout.ADDRESS)))
                 .orElse(null);
+        static final MethodHandle TENSOR_NARROW = smile_torch_h.SYMBOL_LOOKUP
+                .find("smile_tensor_narrow")
+                .map(s -> LINKER.downcallHandle(s, FunctionDescriptor.of(ValueLayout.ADDRESS,
+                        ValueLayout.ADDRESS, ValueLayout.JAVA_LONG, ValueLayout.JAVA_LONG, ValueLayout.JAVA_LONG)))
+                .orElse(null);
+        static final MethodHandle TENSOR_SQUEEZE = smile_torch_h.SYMBOL_LOOKUP
+                .find("smile_tensor_squeeze")
+                .map(s -> LINKER.downcallHandle(s, FunctionDescriptor.of(ValueLayout.ADDRESS,
+                        ValueLayout.ADDRESS)))
+                .orElse(null);
+        static final MethodHandle TENSOR_SQUEEZE_DIM = smile_torch_h.SYMBOL_LOOKUP
+                .find("smile_tensor_squeeze_dim")
+                .map(s -> LINKER.downcallHandle(s, FunctionDescriptor.of(ValueLayout.ADDRESS,
+                        ValueLayout.ADDRESS, ValueLayout.JAVA_LONG)))
+                .orElse(null);
+        static final MethodHandle TENSOR_TRIL = smile_torch_h.SYMBOL_LOOKUP
+                .find("smile_tensor_tril")
+                .map(s -> LINKER.downcallHandle(s, FunctionDescriptor.of(ValueLayout.ADDRESS,
+                        ValueLayout.ADDRESS, ValueLayout.JAVA_LONG)))
+                .orElse(null);
+        static final MethodHandle TENSOR_FLIP = smile_torch_h.SYMBOL_LOOKUP
+                .find("smile_tensor_flip")
+                .map(s -> LINKER.downcallHandle(s, FunctionDescriptor.of(ValueLayout.ADDRESS,
+                        ValueLayout.ADDRESS, ValueLayout.ADDRESS, ValueLayout.JAVA_INT)))
+                .orElse(null);
+        static final MethodHandle TENSOR_GRAD = smile_torch_h.SYMBOL_LOOKUP
+                .find("smile_tensor_grad")
+                .map(s -> LINKER.downcallHandle(s, FunctionDescriptor.of(ValueLayout.ADDRESS,
+                        ValueLayout.ADDRESS)))
+                .orElse(null);
+        static final MethodHandle TORCH_CAT = smile_torch_h.SYMBOL_LOOKUP
+                .find("smile_torch_cat")
+                .map(s -> LINKER.downcallHandle(s, FunctionDescriptor.of(ValueLayout.ADDRESS,
+                        ValueLayout.ADDRESS, ValueLayout.JAVA_LONG)))
+                .orElse(null);
+        static final MethodHandle TORCH_STACK = smile_torch_h.SYMBOL_LOOKUP
+                .find("smile_torch_stack")
+                .map(s -> LINKER.downcallHandle(s, FunctionDescriptor.of(ValueLayout.ADDRESS,
+                        ValueLayout.ADDRESS, ValueLayout.JAVA_LONG)))
+                .orElse(null);
+        static final MethodHandle TORCH_CONSTANT_PAD_ND = smile_torch_h.SYMBOL_LOOKUP
+                .find("smile_torch_constant_pad_nd")
+                .map(s -> LINKER.downcallHandle(s, FunctionDescriptor.of(ValueLayout.ADDRESS,
+                        ValueLayout.ADDRESS, ValueLayout.ADDRESS, ValueLayout.JAVA_INT, ValueLayout.JAVA_DOUBLE)))
+                .orElse(null);
+        static final MethodHandle TORCH_LOGCUMSUMEXP = smile_torch_h.SYMBOL_LOOKUP
+                .find("smile_torch_logcumsumexp")
+                .map(s -> LINKER.downcallHandle(s, FunctionDescriptor.of(ValueLayout.ADDRESS,
+                        ValueLayout.ADDRESS, ValueLayout.JAVA_LONG)))
+                .orElse(null);
+        static final MethodHandle TORCH_SOLVE_TRIANGULAR = smile_torch_h.SYMBOL_LOOKUP
+                .find("smile_torch_solve_triangular")
+                .map(s -> LINKER.downcallHandle(s, FunctionDescriptor.of(ValueLayout.ADDRESS,
+                        ValueLayout.ADDRESS, ValueLayout.ADDRESS, ValueLayout.JAVA_INT,
+                        ValueLayout.JAVA_INT, ValueLayout.JAVA_INT)))
+                .orElse(null);
+        static final MethodHandle TORCH_SDPA_GQA = smile_torch_h.SYMBOL_LOOKUP
+                .find("smile_torch_scaled_dot_product_attention_gqa")
+                .map(s -> LINKER.downcallHandle(s, FunctionDescriptor.of(ValueLayout.ADDRESS,
+                        ValueLayout.ADDRESS, ValueLayout.ADDRESS, ValueLayout.ADDRESS, ValueLayout.ADDRESS,
+                        ValueLayout.JAVA_DOUBLE, ValueLayout.JAVA_INT, ValueLayout.JAVA_INT,
+                        ValueLayout.JAVA_DOUBLE, ValueLayout.JAVA_INT)))
+                .orElse(null);
+        static final MethodHandle LSTM_CREATE = smile_torch_h.SYMBOL_LOOKUP
+                .find("smile_lstm_create")
+                .map(s -> LINKER.downcallHandle(s, FunctionDescriptor.of(ValueLayout.ADDRESS,
+                        ValueLayout.JAVA_LONG, ValueLayout.JAVA_LONG, ValueLayout.JAVA_LONG,
+                        ValueLayout.JAVA_INT, ValueLayout.JAVA_INT, ValueLayout.JAVA_DOUBLE,
+                        ValueLayout.JAVA_INT, ValueLayout.JAVA_LONG)))
+                .orElse(null);
+        static final MethodHandle LSTM_FREE = smile_torch_h.SYMBOL_LOOKUP
+                .find("smile_lstm_free")
+                .map(s -> LINKER.downcallHandle(s, FunctionDescriptor.ofVoid(ValueLayout.ADDRESS)))
+                .orElse(null);
+        static final MethodHandle LSTM_FORWARD = smile_torch_h.SYMBOL_LOOKUP
+                .find("smile_lstm_forward")
+                .map(s -> LINKER.downcallHandle(s, FunctionDescriptor.of(ValueLayout.JAVA_INT,
+                        ValueLayout.ADDRESS, ValueLayout.ADDRESS, ValueLayout.ADDRESS,
+                        ValueLayout.ADDRESS, ValueLayout.ADDRESS, ValueLayout.ADDRESS,
+                        ValueLayout.ADDRESS)))
+                .orElse(null);
+        static final MethodHandle LSTM_FORWARD_PACKED = smile_torch_h.SYMBOL_LOOKUP
+                .find("smile_lstm_forward_packed")
+                .map(s -> LINKER.downcallHandle(s, FunctionDescriptor.of(ValueLayout.JAVA_INT,
+                        ValueLayout.ADDRESS, ValueLayout.ADDRESS, ValueLayout.ADDRESS,
+                        ValueLayout.ADDRESS, ValueLayout.ADDRESS, ValueLayout.ADDRESS,
+                        ValueLayout.ADDRESS)))
+                .orElse(null);
+        static final MethodHandle LSTM_FLATTEN_PARAMETERS = smile_torch_h.SYMBOL_LOOKUP
+                .find("smile_lstm_flatten_parameters")
+                .map(s -> LINKER.downcallHandle(s, FunctionDescriptor.ofVoid(ValueLayout.ADDRESS)))
+                .orElse(null);
+        static final MethodHandle LSTM_AS_MODULE = smile_torch_h.SYMBOL_LOOKUP
+                .find("smile_lstm_as_module")
+                .map(s -> LINKER.downcallHandle(s, FunctionDescriptor.of(ValueLayout.ADDRESS,
+                        ValueLayout.ADDRESS)))
+                .orElse(null);
+        static final MethodHandle CONV1D_CREATE = smile_torch_h.SYMBOL_LOOKUP
+                .find("smile_conv1d_create")
+                .map(s -> LINKER.downcallHandle(s, FunctionDescriptor.of(ValueLayout.ADDRESS,
+                        ValueLayout.JAVA_LONG, ValueLayout.JAVA_LONG, ValueLayout.JAVA_LONG,
+                        ValueLayout.JAVA_LONG, ValueLayout.JAVA_LONG, ValueLayout.JAVA_LONG,
+                        ValueLayout.JAVA_LONG, ValueLayout.JAVA_INT, ValueLayout.JAVA_INT)))
+                .orElse(null);
+        static final MethodHandle CONV1D_FREE = smile_torch_h.SYMBOL_LOOKUP
+                .find("smile_conv1d_free")
+                .map(s -> LINKER.downcallHandle(s, FunctionDescriptor.ofVoid(ValueLayout.ADDRESS)))
+                .orElse(null);
+        static final MethodHandle CONV1D_FORWARD = smile_torch_h.SYMBOL_LOOKUP
+                .find("smile_conv1d_forward")
+                .map(s -> LINKER.downcallHandle(s, FunctionDescriptor.of(ValueLayout.ADDRESS,
+                        ValueLayout.ADDRESS, ValueLayout.ADDRESS)))
+                .orElse(null);
+        static final MethodHandle CONV1D_AS_MODULE = smile_torch_h.SYMBOL_LOOKUP
+                .find("smile_conv1d_as_module")
+                .map(s -> LINKER.downcallHandle(s, FunctionDescriptor.of(ValueLayout.ADDRESS,
+                        ValueLayout.ADDRESS)))
+                .orElse(null);
+        static final MethodHandle LAYERNORM_CREATE = smile_torch_h.SYMBOL_LOOKUP
+                .find("smile_layernorm_create")
+                .map(s -> LINKER.downcallHandle(s, FunctionDescriptor.of(ValueLayout.ADDRESS,
+                        ValueLayout.ADDRESS, ValueLayout.JAVA_INT, ValueLayout.JAVA_DOUBLE,
+                        ValueLayout.JAVA_INT)))
+                .orElse(null);
+        static final MethodHandle LAYERNORM_FREE = smile_torch_h.SYMBOL_LOOKUP
+                .find("smile_layernorm_free")
+                .map(s -> LINKER.downcallHandle(s, FunctionDescriptor.ofVoid(ValueLayout.ADDRESS)))
+                .orElse(null);
+        static final MethodHandle LAYERNORM_FORWARD = smile_torch_h.SYMBOL_LOOKUP
+                .find("smile_layernorm_forward")
+                .map(s -> LINKER.downcallHandle(s, FunctionDescriptor.of(ValueLayout.ADDRESS,
+                        ValueLayout.ADDRESS, ValueLayout.ADDRESS)))
+                .orElse(null);
+        static final MethodHandle LAYERNORM_AS_MODULE = smile_torch_h.SYMBOL_LOOKUP
+                .find("smile_layernorm_as_module")
+                .map(s -> LINKER.downcallHandle(s, FunctionDescriptor.of(ValueLayout.ADDRESS,
+                        ValueLayout.ADDRESS)))
+                .orElse(null);
     }
 
     /**
@@ -4897,6 +5035,555 @@ public final class Native {
             return new Tensor(check(out));
         } finally {
             smile_torch_h.smile_tensor_vec_free(vec);
+        }
+    }
+
+    /** Autograd-safe narrow view along {@code dim}. */
+    public static MemorySegment tensorNarrow(MemorySegment t, long dim, long start, long length) {
+        if (Bindings.TENSOR_NARROW == null) {
+            throw new IllegalStateException("smile_tensor_narrow not in libsmile_torch (rebuild the native library)");
+        }
+        try {
+            return check((MemorySegment) Bindings.TENSOR_NARROW.invokeExact(t, dim, start, length));
+        } catch (RuntimeException e) {
+            throw e;
+        } catch (Throwable ex) {
+            throw new RuntimeException("smile_tensor_narrow failed", ex);
+        }
+    }
+
+    /** Autograd-safe squeeze removing all dimensions of size 1. */
+    public static MemorySegment tensorSqueeze(MemorySegment t) {
+        if (Bindings.TENSOR_SQUEEZE == null) {
+            throw new IllegalStateException("smile_tensor_squeeze not in libsmile_torch (rebuild the native library)");
+        }
+        try {
+            return check((MemorySegment) Bindings.TENSOR_SQUEEZE.invokeExact(t));
+        } catch (RuntimeException e) {
+            throw e;
+        } catch (Throwable ex) {
+            throw new RuntimeException("smile_tensor_squeeze failed", ex);
+        }
+    }
+
+    /** Autograd-safe squeeze removing {@code dim} if its size is 1. */
+    public static MemorySegment tensorSqueeze(MemorySegment t, long dim) {
+        if (Bindings.TENSOR_SQUEEZE_DIM == null) {
+            throw new IllegalStateException("smile_tensor_squeeze_dim not in libsmile_torch (rebuild the native library)");
+        }
+        try {
+            return check((MemorySegment) Bindings.TENSOR_SQUEEZE_DIM.invokeExact(t, dim));
+        } catch (RuntimeException e) {
+            throw e;
+        } catch (Throwable ex) {
+            throw new RuntimeException("smile_tensor_squeeze_dim failed", ex);
+        }
+    }
+
+    /** Autograd-safe lower-triangular part of a matrix or batch of matrices. */
+    public static MemorySegment tensorTril(MemorySegment t, long diagonal) {
+        if (Bindings.TENSOR_TRIL == null) {
+            throw new IllegalStateException("smile_tensor_tril not in libsmile_torch (rebuild the native library)");
+        }
+        try {
+            return check((MemorySegment) Bindings.TENSOR_TRIL.invokeExact(t, diagonal));
+        } catch (RuntimeException e) {
+            throw e;
+        } catch (Throwable ex) {
+            throw new RuntimeException("smile_tensor_tril failed", ex);
+        }
+    }
+
+    /** Autograd-safe reversal of elements along the specified dimensions. */
+    public static MemorySegment tensorFlip(MemorySegment t, long[] dims) {
+        if (Bindings.TENSOR_FLIP == null) {
+            throw new IllegalStateException("smile_tensor_flip not in libsmile_torch (rebuild the native library)");
+        }
+        java.util.Objects.requireNonNull(dims, "dims");
+        try (Arena arena = Arena.ofConfined()) {
+            MemorySegment seg = dims.length == 0
+                    ? MemorySegment.NULL
+                    : arena.allocateFrom(ValueLayout.JAVA_LONG, dims);
+            return check((MemorySegment) Bindings.TENSOR_FLIP.invokeExact(t, seg, dims.length));
+        } catch (RuntimeException e) {
+            throw e;
+        } catch (Throwable ex) {
+            throw new RuntimeException("smile_tensor_flip failed", ex);
+        }
+    }
+
+    /** Returns the accumulated gradient tensor handle, or {@code null} if undefined. */
+    public static MemorySegment tensorGrad(MemorySegment t) {
+        if (Bindings.TENSOR_GRAD == null) {
+            throw new IllegalStateException("smile_tensor_grad not in libsmile_torch (rebuild the native library)");
+        }
+        MemorySegment out;
+        try {
+            out = (MemorySegment) Bindings.TENSOR_GRAD.invokeExact(t);
+        } catch (Throwable ex) {
+            throw new RuntimeException("smile_tensor_grad failed", ex);
+        }
+        if (out == null || out.address() == 0) {
+            String err = lastError();
+            if (!err.isEmpty()) {
+                throw new RuntimeException(err);
+            }
+            return null;
+        }
+        return out;
+    }
+
+    /** Autograd-safe concatenation of tensors along {@code dim}. */
+    public static MemorySegment torchCat(MemorySegment tensorVec, long dim) {
+        if (Bindings.TORCH_CAT == null) {
+            throw new IllegalStateException("smile_torch_cat not in libsmile_torch (rebuild the native library)");
+        }
+        try {
+            return check((MemorySegment) Bindings.TORCH_CAT.invokeExact(tensorVec, dim));
+        } catch (RuntimeException e) {
+            throw e;
+        } catch (Throwable ex) {
+            throw new RuntimeException("smile_torch_cat failed", ex);
+        }
+    }
+
+    /** Autograd-safe stacking of tensors along a new dimension {@code dim}. */
+    public static MemorySegment torchStack(MemorySegment tensorVec, long dim) {
+        if (Bindings.TORCH_STACK == null) {
+            throw new IllegalStateException("smile_torch_stack not in libsmile_torch (rebuild the native library)");
+        }
+        try {
+            return check((MemorySegment) Bindings.TORCH_STACK.invokeExact(tensorVec, dim));
+        } catch (RuntimeException e) {
+            throw e;
+        } catch (Throwable ex) {
+            throw new RuntimeException("smile_torch_stack failed", ex);
+        }
+    }
+
+    /** Autograd-safe constant n-D padding (PyTorch pad order: last-dim left/right first). */
+    public static MemorySegment torchConstantPadNd(MemorySegment t, long[] pad, double value) {
+        if (Bindings.TORCH_CONSTANT_PAD_ND == null) {
+            throw new IllegalStateException("smile_torch_constant_pad_nd not in libsmile_torch (rebuild the native library)");
+        }
+        if (pad == null || (pad.length % 2) != 0) {
+            throw new IllegalArgumentException("pad array must be non-null with even length");
+        }
+        try (Arena arena = Arena.ofConfined()) {
+            MemorySegment seg = pad.length == 0
+                    ? MemorySegment.NULL
+                    : arena.allocateFrom(ValueLayout.JAVA_LONG, pad);
+            return check((MemorySegment) Bindings.TORCH_CONSTANT_PAD_ND.invokeExact(t, seg, pad.length, value));
+        } catch (RuntimeException e) {
+            throw e;
+        } catch (Throwable ex) {
+            throw new RuntimeException("smile_torch_constant_pad_nd failed", ex);
+        }
+    }
+
+    /** Autograd-safe softplus activation ({@code torch::softplus}). */
+    public static MemorySegment torchSoftplus(MemorySegment t) {
+        if (Bindings.SOFTPLUS == null) {
+            throw new IllegalStateException("smile_torch_softplus not in libsmile_torch (rebuild the native library)");
+        }
+        try {
+            return check((MemorySegment) Bindings.SOFTPLUS.invokeExact(t));
+        } catch (RuntimeException e) {
+            throw e;
+        } catch (Throwable ex) {
+            throw new RuntimeException("smile_torch_softplus failed", ex);
+        }
+    }
+
+    /** Autograd-safe cumulative log-sum-exp along {@code dim}. */
+    public static MemorySegment torchLogcumsumexp(MemorySegment t, long dim) {
+        if (Bindings.TORCH_LOGCUMSUMEXP == null) {
+            throw new IllegalStateException("smile_torch_logcumsumexp not in libsmile_torch (rebuild the native library)");
+        }
+        try {
+            return check((MemorySegment) Bindings.TORCH_LOGCUMSUMEXP.invokeExact(t, dim));
+        } catch (RuntimeException e) {
+            throw e;
+        } catch (Throwable ex) {
+            throw new RuntimeException("smile_torch_logcumsumexp failed", ex);
+        }
+    }
+
+    /** Autograd-safe triangular linear solve ({@code at::linalg_solve_triangular}). */
+    public static MemorySegment torchSolveTriangular(MemorySegment a, MemorySegment b,
+                                                     boolean upper, boolean left, boolean unitriangular) {
+        if (Bindings.TORCH_SOLVE_TRIANGULAR == null) {
+            throw new IllegalStateException("smile_torch_solve_triangular not in libsmile_torch (rebuild the native library)");
+        }
+        try {
+            return check((MemorySegment) Bindings.TORCH_SOLVE_TRIANGULAR.invokeExact(
+                    a, b, upper ? 1 : 0, left ? 1 : 0, unitriangular ? 1 : 0));
+        } catch (RuntimeException e) {
+            throw e;
+        } catch (Throwable ex) {
+            throw new RuntimeException("smile_torch_solve_triangular failed", ex);
+        }
+    }
+
+    /** Autograd-safe scaled dot-product attention with optional GQA support. */
+    public static MemorySegment torchScaledDotProductAttention(
+            MemorySegment query, MemorySegment key, MemorySegment value,
+            MemorySegment attnMask, double dropoutP, boolean isCausal,
+            Double scale, boolean enableGqa) {
+        if (Bindings.TORCH_SDPA_GQA == null) {
+            throw new IllegalStateException(
+                    "smile_torch_scaled_dot_product_attention_gqa not in libsmile_torch (rebuild the native library)");
+        }
+        MemorySegment maskSeg = attnMask == null ? MemorySegment.NULL : attnMask;
+        int hasScale = scale != null ? 1 : 0;
+        double scaleVal = scale != null ? scale : 0.0;
+        try {
+            return check((MemorySegment) Bindings.TORCH_SDPA_GQA.invokeExact(
+                    query, key, value, maskSeg, dropoutP, isCausal ? 1 : 0,
+                    hasScale, scaleVal, enableGqa ? 1 : 0));
+        } catch (RuntimeException e) {
+            throw e;
+        } catch (Throwable ex) {
+            throw new RuntimeException("smile_torch_scaled_dot_product_attention_gqa failed", ex);
+        }
+    }
+
+    /** Creates a native {@code ST_LSTM} module. */
+    public static MemorySegment lstmCreate(long inputSize, long hiddenSize, long numLayers,
+                                           boolean bias, boolean batchFirst,
+                                           double dropout, boolean bidirectional, long projSize) {
+        if (Bindings.LSTM_CREATE == null) {
+            throw new IllegalStateException(
+                    "smile_lstm_create not in libsmile_torch (rebuild the native library)");
+        }
+        try {
+            return check((MemorySegment) Bindings.LSTM_CREATE.invokeExact(
+                    inputSize, hiddenSize, numLayers,
+                    bias ? 1 : 0, batchFirst ? 1 : 0, dropout, bidirectional ? 1 : 0, projSize));
+        } catch (RuntimeException e) {
+            throw e;
+        } catch (Throwable t) {
+            throw new RuntimeException("smile_lstm_create failed", t);
+        }
+    }
+
+    /** Releases a native {@code ST_LSTM} handle. */
+    public static void lstmFree(MemorySegment lstm) {
+        if (lstm == null || lstm.address() == 0 || Bindings.LSTM_FREE == null) {
+            return;
+        }
+        try {
+            Bindings.LSTM_FREE.invokeExact(lstm);
+        } catch (Throwable ignored) {
+            // best-effort during cleanup
+        }
+    }
+
+    /** Returns a borrowed {@code ST_Module} view of a native {@code ST_LSTM} handle. */
+    public static MemorySegment lstmAsModule(MemorySegment lstm) {
+        if (lstm == null || lstm.address() == 0) {
+            throw new IllegalArgumentException("LSTM handle is null");
+        }
+        if (Bindings.LSTM_AS_MODULE == null) {
+            throw new IllegalStateException(
+                    "smile_lstm_as_module not in libsmile_torch (rebuild the native library)");
+        }
+        try {
+            return check((MemorySegment) Bindings.LSTM_AS_MODULE.invokeExact(lstm));
+        } catch (RuntimeException e) {
+            throw e;
+        } catch (Throwable t) {
+            throw new RuntimeException("smile_lstm_as_module failed", t);
+        }
+    }
+
+    /** Compacts LSTM weight parameters into a contiguous buffer for cuDNN fast-path execution. */
+    public static void lstmFlattenParameters(MemorySegment lstm) {
+        if (lstm == null || lstm.address() == 0) {
+            throw new IllegalArgumentException("LSTM handle is null");
+        }
+        if (Bindings.LSTM_FLATTEN_PARAMETERS == null) {
+            throw new IllegalStateException(
+                    "smile_lstm_flatten_parameters not in libsmile_torch (rebuild the native library)");
+        }
+        try {
+            Bindings.LSTM_FLATTEN_PARAMETERS.invokeExact(lstm);
+        } catch (Throwable t) {
+            throw new RuntimeException("smile_lstm_flatten_parameters failed", t);
+        }
+        String err = lastError();
+        if (!err.isEmpty()) {
+            throw new RuntimeException(err);
+        }
+    }
+
+    /** Runs an LSTM forward pass with zero initial state, discarding {@code (h_n, c_n)} natively. */
+    public static Tensor lstmForward(MemorySegment lstm, Tensor input) {
+        if (lstm == null || lstm.address() == 0) {
+            throw new IllegalArgumentException("LSTM handle is null");
+        }
+        java.util.Objects.requireNonNull(input, "input");
+        if (Bindings.LSTM_FORWARD == null) {
+            throw new IllegalStateException(
+                    "smile_lstm_forward not in libsmile_torch (rebuild the native library)");
+        }
+        try (Arena arena = Arena.ofConfined()) {
+            MemorySegment outputOut = arena.allocate(ValueLayout.ADDRESS);
+            int rc;
+            try {
+                rc = (int) Bindings.LSTM_FORWARD.invokeExact(
+                        lstm, input.handle(), MemorySegment.NULL, MemorySegment.NULL,
+                        outputOut, MemorySegment.NULL, MemorySegment.NULL);
+            } catch (Throwable t) {
+                throw new RuntimeException("smile_lstm_forward failed", t);
+            }
+            if (rc != 0) {
+                String msg = lastError();
+                throw new RuntimeException(msg.isEmpty() ? "smile_lstm_forward failed" : msg);
+            }
+            return new Tensor(check(outputOut.get(ValueLayout.ADDRESS, 0)));
+        }
+    }
+
+    /** Runs an LSTM forward pass with optional {@code (h0, c0)}, returning {@code {output, h_n, c_n}}. */
+    public static Tensor[] lstmForwardWithState(MemorySegment lstm, Tensor input, Tensor h0, Tensor c0) {
+        if (lstm == null || lstm.address() == 0) {
+            throw new IllegalArgumentException("LSTM handle is null");
+        }
+        java.util.Objects.requireNonNull(input, "input");
+        if ((h0 == null) != (c0 == null)) {
+            throw new IllegalArgumentException("h0 and c0 must both be provided or both be null");
+        }
+        if (Bindings.LSTM_FORWARD == null) {
+            throw new IllegalStateException(
+                    "smile_lstm_forward not in libsmile_torch (rebuild the native library)");
+        }
+        try (Arena arena = Arena.ofConfined()) {
+            MemorySegment outputOut = arena.allocate(ValueLayout.ADDRESS);
+            MemorySegment hnOut = arena.allocate(ValueLayout.ADDRESS);
+            MemorySegment cnOut = arena.allocate(ValueLayout.ADDRESS);
+            MemorySegment h0Handle = h0 == null ? MemorySegment.NULL : h0.handle();
+            MemorySegment c0Handle = c0 == null ? MemorySegment.NULL : c0.handle();
+            int rc;
+            try {
+                rc = (int) Bindings.LSTM_FORWARD.invokeExact(
+                        lstm, input.handle(), h0Handle, c0Handle, outputOut, hnOut, cnOut);
+            } catch (Throwable t) {
+                throw new RuntimeException("smile_lstm_forward failed", t);
+            }
+            if (rc != 0) {
+                String msg = lastError();
+                throw new RuntimeException(msg.isEmpty() ? "smile_lstm_forward failed" : msg);
+            }
+            MemorySegment outSeg = check(outputOut.get(ValueLayout.ADDRESS, 0));
+            MemorySegment hnSeg = hnOut.get(ValueLayout.ADDRESS, 0);
+            MemorySegment cnSeg = cnOut.get(ValueLayout.ADDRESS, 0);
+            if (hnSeg == null || hnSeg.address() == 0 || cnSeg == null || cnSeg.address() == 0) {
+                smile_torch_h.smile_tensor_free(outSeg);
+                if (hnSeg != null && hnSeg.address() != 0) smile_torch_h.smile_tensor_free(hnSeg);
+                if (cnSeg != null && cnSeg.address() != 0) smile_torch_h.smile_tensor_free(cnSeg);
+                String msg = lastError();
+                throw new RuntimeException(msg.isEmpty()
+                        ? "smile_lstm_forward returned null hidden/cell state" : msg);
+            }
+            Tensor out = null;
+            Tensor hn = null;
+            Tensor cn = null;
+            try {
+                out = new Tensor(outSeg);
+                hn = new Tensor(hnSeg);
+                cn = new Tensor(cnSeg);
+                return new Tensor[]{out, hn, cn};
+            } catch (RuntimeException | Error e) {
+                if (out != null) out.close(); else smile_torch_h.smile_tensor_free(outSeg);
+                if (hn != null) hn.close(); else smile_torch_h.smile_tensor_free(hnSeg);
+                if (cn != null) cn.close(); else smile_torch_h.smile_tensor_free(cnSeg);
+                throw e;
+            }
+        }
+    }
+
+    /** Runs an LSTM forward pass on a {@code PackedSequence}, returning {@code {outPackedHandle, hnHandle, cnHandle}}. */
+    public static MemorySegment[] lstmForwardPacked(MemorySegment lstm, MemorySegment packedInput,
+                                                    Tensor h0, Tensor c0) {
+        if (lstm == null || lstm.address() == 0) {
+            throw new IllegalArgumentException("LSTM handle is null");
+        }
+        if (packedInput == null || packedInput.address() == 0) {
+            throw new IllegalArgumentException("PackedSequence handle is null");
+        }
+        if ((h0 == null) != (c0 == null)) {
+            throw new IllegalArgumentException("h0 and c0 must both be provided or both be null");
+        }
+        if (Bindings.LSTM_FORWARD_PACKED == null) {
+            throw new IllegalStateException(
+                    "smile_lstm_forward_packed not in libsmile_torch (rebuild the native library)");
+        }
+        try (Arena arena = Arena.ofConfined()) {
+            MemorySegment outputOut = arena.allocate(ValueLayout.ADDRESS);
+            MemorySegment hnOut = arena.allocate(ValueLayout.ADDRESS);
+            MemorySegment cnOut = arena.allocate(ValueLayout.ADDRESS);
+            MemorySegment h0Handle = h0 == null ? MemorySegment.NULL : h0.handle();
+            MemorySegment c0Handle = c0 == null ? MemorySegment.NULL : c0.handle();
+            int rc;
+            try {
+                rc = (int) Bindings.LSTM_FORWARD_PACKED.invokeExact(
+                        lstm, packedInput, h0Handle, c0Handle, outputOut, hnOut, cnOut);
+            } catch (Throwable t) {
+                throw new RuntimeException("smile_lstm_forward_packed failed", t);
+            }
+            if (rc != 0) {
+                String msg = lastError();
+                throw new RuntimeException(msg.isEmpty() ? "smile_lstm_forward_packed failed" : msg);
+            }
+            MemorySegment outPsSeg = check(outputOut.get(ValueLayout.ADDRESS, 0));
+            MemorySegment hnSeg = hnOut.get(ValueLayout.ADDRESS, 0);
+            MemorySegment cnSeg = cnOut.get(ValueLayout.ADDRESS, 0);
+            if (hnSeg == null || hnSeg.address() == 0 || cnSeg == null || cnSeg.address() == 0) {
+                packedSequenceFree(outPsSeg);
+                if (hnSeg != null && hnSeg.address() != 0) smile_torch_h.smile_tensor_free(hnSeg);
+                if (cnSeg != null && cnSeg.address() != 0) smile_torch_h.smile_tensor_free(cnSeg);
+                String msg = lastError();
+                throw new RuntimeException(msg.isEmpty()
+                        ? "smile_lstm_forward_packed returned null hidden/cell state" : msg);
+            }
+            return new MemorySegment[]{outPsSeg, hnSeg, cnSeg};
+        }
+    }
+
+    /** Creates a native {@code ST_Conv1d} module. */
+    public static MemorySegment conv1dCreate(long inChannels, long outChannels, long kernelSize,
+                                             long stride, long padding, long dilation,
+                                             long groups, boolean bias, int padMode) {
+        if (Bindings.CONV1D_CREATE == null) {
+            throw new IllegalStateException(
+                    "smile_conv1d_create not in libsmile_torch (rebuild the native library)");
+        }
+        try {
+            return check((MemorySegment) Bindings.CONV1D_CREATE.invokeExact(
+                    inChannels, outChannels, kernelSize, stride, padding, dilation,
+                    groups, bias ? 1 : 0, padMode));
+        } catch (RuntimeException e) {
+            throw e;
+        } catch (Throwable t) {
+            throw new RuntimeException("smile_conv1d_create failed", t);
+        }
+    }
+
+    /** Releases a native {@code ST_Conv1d} handle. */
+    public static void conv1dFree(MemorySegment conv) {
+        if (conv == null || conv.address() == 0 || Bindings.CONV1D_FREE == null) {
+            return;
+        }
+        try {
+            Bindings.CONV1D_FREE.invokeExact(conv);
+        } catch (Throwable ignored) {
+            // best-effort during cleanup
+        }
+    }
+
+    /** Runs a native {@code ST_Conv1d} forward pass. */
+    public static MemorySegment conv1dForward(MemorySegment conv, MemorySegment input) {
+        if (conv == null || conv.address() == 0) {
+            throw new IllegalArgumentException("Conv1d handle is null");
+        }
+        if (Bindings.CONV1D_FORWARD == null) {
+            throw new IllegalStateException(
+                    "smile_conv1d_forward not in libsmile_torch (rebuild the native library)");
+        }
+        try {
+            return check((MemorySegment) Bindings.CONV1D_FORWARD.invokeExact(conv, input));
+        } catch (RuntimeException e) {
+            throw e;
+        } catch (Throwable t) {
+            throw new RuntimeException("smile_conv1d_forward failed", t);
+        }
+    }
+
+    /** Returns a borrowed {@code ST_Module} view of a native {@code ST_Conv1d} handle. */
+    public static MemorySegment conv1dAsModule(MemorySegment conv) {
+        if (conv == null || conv.address() == 0) {
+            throw new IllegalArgumentException("Conv1d handle is null");
+        }
+        if (Bindings.CONV1D_AS_MODULE == null) {
+            throw new IllegalStateException(
+                    "smile_conv1d_as_module not in libsmile_torch (rebuild the native library)");
+        }
+        try {
+            return check((MemorySegment) Bindings.CONV1D_AS_MODULE.invokeExact(conv));
+        } catch (RuntimeException e) {
+            throw e;
+        } catch (Throwable t) {
+            throw new RuntimeException("smile_conv1d_as_module failed", t);
+        }
+    }
+
+    /** Creates a native {@code ST_LayerNorm} module. */
+    public static MemorySegment layerNormCreate(long[] normalizedShape, double eps, boolean elementwiseAffine) {
+        java.util.Objects.requireNonNull(normalizedShape, "normalizedShape");
+        if (normalizedShape.length == 0) {
+            throw new IllegalArgumentException("normalizedShape must be non-empty");
+        }
+        if (Bindings.LAYERNORM_CREATE == null) {
+            throw new IllegalStateException(
+                    "smile_layernorm_create not in libsmile_torch (rebuild the native library)");
+        }
+        try (Arena arena = Arena.ofConfined()) {
+            MemorySegment shapeSeg = arena.allocateFrom(ValueLayout.JAVA_LONG, normalizedShape);
+            return check((MemorySegment) Bindings.LAYERNORM_CREATE.invokeExact(
+                    shapeSeg, normalizedShape.length, eps, elementwiseAffine ? 1 : 0));
+        } catch (RuntimeException e) {
+            throw e;
+        } catch (Throwable t) {
+            throw new RuntimeException("smile_layernorm_create failed", t);
+        }
+    }
+
+    /** Releases a native {@code ST_LayerNorm} handle. */
+    public static void layerNormFree(MemorySegment ln) {
+        if (ln == null || ln.address() == 0 || Bindings.LAYERNORM_FREE == null) {
+            return;
+        }
+        try {
+            Bindings.LAYERNORM_FREE.invokeExact(ln);
+        } catch (Throwable ignored) {
+            // best-effort during cleanup
+        }
+    }
+
+    /** Runs a native {@code ST_LayerNorm} forward pass. */
+    public static MemorySegment layerNormForward(MemorySegment ln, MemorySegment input) {
+        if (ln == null || ln.address() == 0) {
+            throw new IllegalArgumentException("LayerNorm handle is null");
+        }
+        if (Bindings.LAYERNORM_FORWARD == null) {
+            throw new IllegalStateException(
+                    "smile_layernorm_forward not in libsmile_torch (rebuild the native library)");
+        }
+        try {
+            return check((MemorySegment) Bindings.LAYERNORM_FORWARD.invokeExact(ln, input));
+        } catch (RuntimeException e) {
+            throw e;
+        } catch (Throwable t) {
+            throw new RuntimeException("smile_layernorm_forward failed", t);
+        }
+    }
+
+    /** Returns a borrowed {@code ST_Module} view of a native {@code ST_LayerNorm} handle. */
+    public static MemorySegment layerNormAsModule(MemorySegment ln) {
+        if (ln == null || ln.address() == 0) {
+            throw new IllegalArgumentException("LayerNorm handle is null");
+        }
+        if (Bindings.LAYERNORM_AS_MODULE == null) {
+            throw new IllegalStateException(
+                    "smile_layernorm_as_module not in libsmile_torch (rebuild the native library)");
+        }
+        try {
+            return check((MemorySegment) Bindings.LAYERNORM_AS_MODULE.invokeExact(ln));
+        } catch (RuntimeException e) {
+            throw e;
+        } catch (Throwable t) {
+            throw new RuntimeException("smile_layernorm_as_module failed", t);
         }
     }
 

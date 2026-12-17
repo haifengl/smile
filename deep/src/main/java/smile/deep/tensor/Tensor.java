@@ -22,6 +22,7 @@ import java.lang.ref.Cleaner;
 import java.util.ArrayDeque;
 import java.util.Arrays;
 import java.util.Deque;
+import java.util.Objects;
 import java.util.Optional;
 
 import smile.torch.Native;
@@ -505,6 +506,17 @@ public class Tensor implements AutoCloseable {
     public void backward() {
         smile_tensor_backward(handle);
         throwIfNativeError();
+    }
+
+    /**
+     * Returns the gradient accumulated into this leaf tensor by {@link #backward()},
+     * or {@link Optional#empty()} if no gradient has been computed yet.
+     *
+     * @return the accumulated gradient tensor, if defined.
+     */
+    public Optional<Tensor> grad() {
+        MemorySegment g = Native.tensorGrad(handle);
+        return g == null ? Optional.empty() : Optional.of(new Tensor(g));
     }
 
     /**
@@ -1138,6 +1150,172 @@ public class Tensor implements AutoCloseable {
     }
 
     /**
+     * Returns a tensor with all dimensions of size 1 removed.
+     *
+     * @return the squeezed tensor view.
+     */
+    public Tensor squeeze() {
+        return new Tensor(Native.tensorSqueeze(handle));
+    }
+
+    /**
+     * Returns a tensor with the specified dimension removed if its size is 1.
+     *
+     * @param dim the dimension to squeeze (supports negative indexing).
+     * @return the squeezed tensor view.
+     */
+    public Tensor squeeze(long dim) {
+        return new Tensor(Native.tensorSqueeze(handle, dim));
+    }
+
+    /**
+     * Returns a narrowed view of this tensor along dimension {@code dim},
+     * spanning {@code [start, start + length)}. Preserves autograd.
+     *
+     * @param dim    the dimension along which to narrow (supports negative indexing).
+     * @param start  the starting index (supports negative indexing).
+     * @param length the distance to the ending index (non-negative).
+     * @return the narrowed tensor view.
+     */
+    public Tensor narrow(long dim, long start, long length) {
+        return new Tensor(Native.tensorNarrow(handle, dim, start, length));
+    }
+
+    /**
+     * Splits this tensor into equally sized chunks of size {@code splitSize}
+     * along {@code dim} (the last chunk may be smaller if the dimension is not
+     * evenly divisible). Preserves autograd.
+     *
+     * @param splitSize the size of each chunk (must be positive).
+     * @param dim       the dimension along which to split (supports negative indexing).
+     * @return an array of narrowed tensor views.
+     */
+    public Tensor[] split(long splitSize, long dim) {
+        if (splitSize <= 0) {
+            throw new IllegalArgumentException("splitSize must be positive: " + splitSize);
+        }
+        int ndim = dim();
+        long d = dim < 0 ? dim + ndim : dim;
+        if (d < 0 || d >= ndim) {
+            throw new IllegalArgumentException("dim out of range: " + dim + " for " + ndim + "D tensor");
+        }
+        long total = size((int) d);
+        if (total == 0) {
+            return new Tensor[]{narrow(d, 0, 0)};
+        }
+        long numChunksLong = (total - 1) / splitSize + 1;
+        if (numChunksLong > Integer.MAX_VALUE) {
+            throw new IllegalArgumentException(
+                    "split produces too many chunks: " + numChunksLong + " (exceeds Integer.MAX_VALUE)");
+        }
+        int numChunks = (int) numChunksLong;
+        Tensor[] parts = new Tensor[numChunks];
+        int created = 0;
+        try {
+            long offset = 0;
+            for (int i = 0; i < numChunks; i++) {
+                long len = Math.min(splitSize, total - offset);
+                parts[i] = narrow(d, offset, len);
+                created++;
+                offset += len;
+            }
+            return parts;
+        } catch (RuntimeException | Error e) {
+            for (int i = 0; i < created; i++) {
+                parts[i].close();
+            }
+            throw e;
+        }
+    }
+
+    /**
+     * Splits this tensor into chunks with explicit sizes along {@code dim}.
+     * The sum of {@code splitSizes} must equal {@code size(dim)}. Preserves autograd.
+     *
+     * @param splitSizes the size of each chunk (non-negative entries summing to {@code size(dim)}).
+     * @param dim        the dimension along which to split (supports negative indexing).
+     * @return an array of narrowed tensor views.
+     */
+    public Tensor[] split(long[] splitSizes, long dim) {
+        Objects.requireNonNull(splitSizes, "splitSizes");
+        int ndim = dim();
+        long d = dim < 0 ? dim + ndim : dim;
+        if (d < 0 || d >= ndim) {
+            throw new IllegalArgumentException("dim out of range: " + dim + " for " + ndim + "D tensor");
+        }
+        long total = size((int) d);
+        long sum = 0;
+        for (long s : splitSizes) {
+            if (s < 0) {
+                throw new IllegalArgumentException("splitSizes entries must be non-negative, got " + s);
+            }
+            if (s > total - sum) {
+                throw new IllegalArgumentException(
+                        "sum of splitSizes exceeds tensor size along dim " + dim + " (" + total + ")");
+            }
+            sum += s;
+        }
+        if (sum != total) {
+            throw new IllegalArgumentException(
+                    "sum of splitSizes (" + sum + ") must equal tensor size along dim " + dim + " (" + total + ")");
+        }
+        Tensor[] parts = new Tensor[splitSizes.length];
+        int created = 0;
+        try {
+            long offset = 0;
+            for (int i = 0; i < splitSizes.length; i++) {
+                parts[i] = narrow(d, offset, splitSizes[i]);
+                created++;
+                offset += splitSizes[i];
+            }
+            return parts;
+        } catch (RuntimeException | Error e) {
+            for (int i = 0; i < created; i++) {
+                parts[i].close();
+            }
+            throw e;
+        }
+    }
+
+    /**
+     * Splits this tensor into at most {@code chunks} views along {@code dim},
+     * matching PyTorch's {@code torch.chunk}. Preserves autograd.
+     *
+     * @param chunks the desired number of chunks (must be positive).
+     * @param dim    the dimension along which to split (supports negative indexing).
+     * @return an array of narrowed tensor views.
+     */
+    public Tensor[] chunk(int chunks, long dim) {
+        if (chunks <= 0) {
+            throw new IllegalArgumentException("chunks must be positive: " + chunks);
+        }
+        int ndim = dim();
+        long d = dim < 0 ? dim + ndim : dim;
+        if (d < 0 || d >= ndim) {
+            throw new IllegalArgumentException("dim out of range: " + dim + " for " + ndim + "D tensor");
+        }
+        long total = size((int) d);
+        if (total == 0) {
+            Tensor[] empty = new Tensor[chunks];
+            int created = 0;
+            try {
+                for (int i = 0; i < chunks; i++) {
+                    empty[i] = narrow(d, 0, 0);
+                    created++;
+                }
+                return empty;
+            } catch (RuntimeException | Error e) {
+                for (int i = 0; i < created; i++) {
+                    empty[i].close();
+                }
+                throw e;
+            }
+        }
+        long splitSize = (total - 1) / chunks + 1;
+        return split(splitSize, d);
+    }
+
+    /**
      * Returns a tensor that is a transposed version of input. The given
      * dimensions dim0 and dim1 are swapped.
      * <p>
@@ -1190,6 +1368,39 @@ public class Tensor implements AutoCloseable {
         smile_tensor_triu_(handle, diagonal);
         throwIfNativeError();
         return this;
+    }
+
+    /**
+     * Returns the lower triangular part of a matrix (2-D tensor) or batch of
+     * matrices, setting elements above the main diagonal to 0.
+     *
+     * @return the lower triangular tensor.
+     */
+    public Tensor tril() {
+        return tril(0);
+    }
+
+    /**
+     * Returns the lower triangular part of a matrix (2-D tensor) or batch of
+     * matrices, setting elements above the specified diagonal to 0.
+     *
+     * @param diagonal controls which diagonal to consider (0 = main diagonal,
+     *                 negative excludes diagonals below main, positive includes above).
+     * @return the lower triangular tensor.
+     */
+    public Tensor tril(long diagonal) {
+        return new Tensor(Native.tensorTril(handle, diagonal));
+    }
+
+    /**
+     * Reverses the order of elements along the given dimensions. Preserves autograd.
+     *
+     * @param dims the dimensions to flip (supports negative indexing).
+     * @return the flipped tensor.
+     */
+    public Tensor flip(long... dims) {
+        Objects.requireNonNull(dims, "dims");
+        return new Tensor(Native.tensorFlip(handle, dims));
     }
 
     /**
@@ -1311,14 +1522,149 @@ public class Tensor implements AutoCloseable {
         }
     }
 
-    /** Returns the cumulative sum along a dimension. */
-    private Tensor cumsum(long dim) {
+    /**
+     * Returns the cumulative sum of elements along dimension {@code dim}.
+     * Preserves autograd.
+     *
+     * @param dim the dimension over which to compute the cumulative sum.
+     * @return the cumulative sum tensor.
+     */
+    public Tensor cumsum(long dim) {
         return new Tensor(smile_torch_cumsum(handle, dim));
+    }
+
+    /**
+     * Returns the numerically stable cumulative log-sum-exp of elements along
+     * dimension {@code dim}. Preserves autograd.
+     *
+     * @param dim the dimension over which to compute the cumulative log-sum-exp.
+     * @return the cumulative log-sum-exp tensor.
+     */
+    public Tensor logcumsumexp(long dim) {
+        return new Tensor(Native.torchLogcumsumexp(handle, dim));
+    }
+
+    /**
+     * Pads this tensor with a constant value following PyTorch's
+     * {@code torch.nn.functional.pad} convention (pairs of {@code (left, right)}
+     * starting from the last dimension and moving forward). Preserves autograd.
+     *
+     * @param pad   even-length padding widths {@code [padLeftLast, padRightLast, ...]}.
+     * @param value constant fill value.
+     * @return the padded tensor.
+     */
+    public Tensor pad(long[] pad, double value) {
+        Objects.requireNonNull(pad, "pad");
+        if ((pad.length % 2) != 0) {
+            throw new IllegalArgumentException("pad length must be even, got " + pad.length);
+        }
+        return new Tensor(Native.torchConstantPadNd(handle, pad, value));
     }
 
     /** Draws samples from a multinomial distribution. */
     private Tensor multinomial(long numSamples) {
         return new Tensor(smile_torch_multinomial(handle, numSamples));
+    }
+
+    /**
+     * Concatenates the given sequence of tensors along an existing dimension {@code dim}.
+     * Preserves autograd.
+     *
+     * @param dim     the dimension along which to concatenate (supports negative indexing).
+     * @param tensors non-empty sequence of tensors to concatenate.
+     * @return the concatenated tensor.
+     */
+    public static Tensor cat(long dim, Tensor... tensors) {
+        if (tensors == null || tensors.length == 0) {
+            throw new IllegalArgumentException("cat requires at least one tensor");
+        }
+        for (Tensor t : tensors) {
+            Objects.requireNonNull(t, "tensor element");
+        }
+        MemorySegment vec = tensorVec(tensors);
+        try {
+            return new Tensor(Native.torchCat(vec, dim));
+        } finally {
+            smile_tensor_vec_free(vec);
+        }
+    }
+
+    /**
+     * Concatenates a sequence of tensors along a new dimension {@code dim}.
+     * All tensors must have the same shape. Preserves autograd.
+     *
+     * @param dim     the new dimension index to insert (supports negative indexing).
+     * @param tensors non-empty sequence of tensors to stack.
+     * @return the stacked tensor.
+     */
+    public static Tensor stack(long dim, Tensor... tensors) {
+        if (tensors == null || tensors.length == 0) {
+            throw new IllegalArgumentException("stack requires at least one tensor");
+        }
+        for (Tensor t : tensors) {
+            Objects.requireNonNull(t, "tensor element");
+        }
+        MemorySegment vec = tensorVec(tensors);
+        try {
+            return new Tensor(Native.torchStack(vec, dim));
+        } finally {
+            smile_tensor_vec_free(vec);
+        }
+    }
+
+    /**
+     * Solves a triangular system of linear equations {@code A X = B} (when {@code left=true})
+     * or {@code X A = B} (when {@code left=false}) via {@code at::linalg_solve_triangular}.
+     * Preserves autograd.
+     *
+     * @param a             triangular coefficient matrix or batch {@code (*, n, n)}.
+     * @param b             right-hand side matrix or batch {@code (*, n, k)} (or {@code (*, k, n)} if {@code !left}).
+     * @param upper         {@code true} if {@code a} is upper triangular, {@code false} if lower triangular.
+     * @param left          {@code true} to solve {@code A X = B}, {@code false} to solve {@code X A = B}.
+     * @param unitriangular {@code true} to assume the diagonal of {@code a} is all ones.
+     * @return the solution tensor {@code X}.
+     */
+    public static Tensor solveTriangular(Tensor a, Tensor b, boolean upper, boolean left, boolean unitriangular) {
+        Objects.requireNonNull(a, "a");
+        Objects.requireNonNull(b, "b");
+        return new Tensor(Native.torchSolveTriangular(a.handle, b.handle, upper, left, unitriangular));
+    }
+
+    /**
+     * Computes scaled dot-product attention via LibTorch's fused
+     * {@code at::scaled_dot_product_attention} (FlashAttention-2 / cuDNN SDPA / math),
+     * with optional Grouped-Query Attention ({@code enableGqa}). Preserves autograd.
+     *
+     * @param query     query tensor {@code (..., L, E)}.
+     * @param key       key tensor {@code (..., S, E)}.
+     * @param value     value tensor {@code (..., S, Ev)}.
+     * @param attnMask  optional additive or boolean mask (may be {@code null}).
+     * @param dropoutP  attention dropout probability in {@code [0, 1]} (pass {@code 0.0} in eval mode).
+     * @param isCausal  if {@code true}, applies causal masking (cannot be combined with non-null {@code attnMask}).
+     * @param scale     optional attention scale factor (pass {@code null} for default {@code 1 / sqrt(E)}).
+     * @param enableGqa if {@code true}, enables Grouped-Query Attention when query heads are a multiple of KV heads.
+     * @return the attention output tensor {@code (..., L, Ev)}.
+     */
+    public static Tensor scaledDotProductAttention(
+            Tensor query, Tensor key, Tensor value,
+            Tensor attnMask, double dropoutP, boolean isCausal,
+            Double scale, boolean enableGqa) {
+        Objects.requireNonNull(query, "query");
+        Objects.requireNonNull(key, "key");
+        Objects.requireNonNull(value, "value");
+        if (Double.isNaN(dropoutP) || dropoutP < 0.0 || dropoutP > 1.0) {
+            throw new IllegalArgumentException("dropoutP must be in [0, 1], got " + dropoutP);
+        }
+        if (attnMask != null && isCausal) {
+            throw new IllegalArgumentException("attnMask and isCausal=true cannot both be specified");
+        }
+        if (scale != null && (Double.isNaN(scale) || Double.isInfinite(scale))) {
+            throw new IllegalArgumentException("scale must be finite, got " + scale);
+        }
+        MemorySegment maskHandle = attnMask == null ? MemorySegment.NULL : attnMask.handle;
+        return new Tensor(Native.torchScaledDotProductAttention(
+                query.handle, key.handle, value.handle, maskHandle,
+                dropoutP, isCausal, scale, enableGqa));
     }
 
     /**
@@ -2424,14 +2770,80 @@ public class Tensor implements AutoCloseable {
     }
 
     /**
-     * Randomly zeroes some elements of the input tensor
-     * with probability p.
+     * Applies the element-wise softplus function {@code log(1 + exp(x))}.
+     * Preserves autograd.
      *
-     * @param p the probability of an element to be zeroed.
-     * @return a new tensor after random dropouts.
+     * @return the softplus output tensor.
+     */
+    public Tensor softplus() {
+        return new Tensor(Native.torchSoftplus(handle));
+    }
+
+    /**
+     * Applies the element-wise logistic sigmoid function {@code 1 / (1 + exp(-x))}.
+     * Preserves autograd.
+     *
+     * @return the sigmoid output tensor.
+     */
+    public Tensor sigmoid() {
+        return new Tensor(smile_torch_sigmoid(handle));
+    }
+
+    /**
+     * Applies the element-wise log-sigmoid function {@code log(1 / (1 + exp(-x)))}.
+     * Preserves autograd.
+     *
+     * @return the log-sigmoid output tensor.
+     */
+    public Tensor logSigmoid() {
+        return new Tensor(smile_torch_log_sigmoid(handle));
+    }
+
+    /**
+     * Applies the element-wise hyperbolic tangent function.
+     * Preserves autograd.
+     *
+     * @return the tanh output tensor.
+     */
+    public Tensor tanh() {
+        return new Tensor(smile_torch_tanh(handle));
+    }
+
+    /**
+     * Applies the element-wise Sigmoid Linear Unit (SiLU / Swish) function
+     * {@code x * sigmoid(x)}. Preserves autograd.
+     *
+     * @return the SiLU output tensor.
+     */
+    public Tensor silu() {
+        return new Tensor(smile_torch_silu(handle));
+    }
+
+    /**
+     * Randomly zeroes some elements of the input tensor with probability {@code p}
+     * (with {@code training = true}).
+     *
+     * @param p the probability of an element to be zeroed in {@code [0, 1]}.
+     * @return a new tensor after random dropout.
      */
     public Tensor dropout(double p) {
-        return new Tensor(smile_torch_dropout(handle, p, 0));
+        return dropout(p, true);
+    }
+
+    /**
+     * Randomly zeroes some elements of the input tensor with probability {@code p}
+     * when {@code training} is {@code true}; returns an unchanged tensor when
+     * {@code training} is {@code false}. Preserves autograd.
+     *
+     * @param p        the probability of an element to be zeroed in {@code [0, 1]}.
+     * @param training whether dropout is active (training mode).
+     * @return the output tensor.
+     */
+    public Tensor dropout(double p, boolean training) {
+        if (Double.isNaN(p) || p < 0.0 || p > 1.0) {
+            throw new IllegalArgumentException("dropout probability must be in [0, 1], got " + p);
+        }
+        return new Tensor(smile_torch_dropout(handle, p, training ? 1 : 0));
     }
 
     /**

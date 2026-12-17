@@ -677,4 +677,213 @@ public interface Layer extends Function<Tensor, Tensor> {
     static GRULayer gru(GRULayer.Options options) {
         return new GRULayer(options);
     }
+
+    /**
+     * Returns a single-layer unidirectional Long Short-Term Memory (LSTM) layer
+     * with bias enabled and {@code (L, N, H_in)} batch layout.
+     * @param inputSize  the number of expected features in the input.
+     * @param hiddenSize the number of features in the hidden/cell state.
+     * @return an LSTM layer.
+     */
+    static LSTMLayer lstm(int inputSize, int hiddenSize) {
+        return new LSTMLayer(inputSize, hiddenSize);
+    }
+
+    /**
+     * Returns a multi-layer unidirectional Long Short-Term Memory (LSTM) layer
+     * with bias enabled and {@code (L, N, H_in)} batch layout.
+     * @param inputSize  the number of expected features in the input.
+     * @param hiddenSize the number of features in the hidden/cell state.
+     * @param numLayers  the number of stacked recurrent layers.
+     * @return an LSTM layer.
+     */
+    static LSTMLayer lstm(int inputSize, int hiddenSize, int numLayers) {
+        return new LSTMLayer(inputSize, hiddenSize, numLayers);
+    }
+
+    /**
+     * Returns an LSTM layer configured by the given options.
+     * @param options the LSTM configuration options.
+     * @return an LSTM layer.
+     */
+    static LSTMLayer lstm(LSTMLayer.Options options) {
+        return new LSTMLayer(options);
+    }
+
+    /**
+     * Returns a 1D convolutional layer with default stride 1, padding 0,
+     * dilation 1, groups 1, and bias enabled.
+     * @param in     the number of input channels.
+     * @param out    the number of output channels.
+     * @param kernel the kernel window size.
+     * @return a 1D convolutional layer.
+     */
+    static Conv1dLayer conv1d(int in, int out, int kernel) {
+        return new Conv1dLayer(in, out, kernel);
+    }
+
+    /**
+     * Returns a 1D convolutional layer, optionally strictly causal.
+     * @param in     the number of input channels.
+     * @param out    the number of output channels.
+     * @param kernel the kernel window size.
+     * @param causal if {@code true}, returns a strictly causal Conv1d.
+     * @return a 1D convolutional layer.
+     */
+    static Conv1dLayer conv1d(int in, int out, int kernel, boolean causal) {
+        return causal ? Conv1dLayer.causal(in, out, kernel, 1, 1, true) : new Conv1dLayer(in, out, kernel);
+    }
+
+    /**
+     * Returns a 1D convolutional layer with full configuration.
+     * @param in          the number of input channels.
+     * @param out         the number of output channels.
+     * @param kernel      the kernel window size.
+     * @param stride      the convolution stride.
+     * @param padding     symmetric padding added to both sides.
+     * @param dilation    spacing between kernel elements.
+     * @param groups      blocked channel groups.
+     * @param bias        if {@code true}, adds a learnable bias.
+     * @param paddingMode {@code "zeros"}, {@code "reflect"}, {@code "replicate"}, or {@code "circular"}.
+     * @return a 1D convolutional layer.
+     */
+    static Conv1dLayer conv1d(int in, int out, int kernel, int stride, int padding,
+                              int dilation, int groups, boolean bias, String paddingMode) {
+        return new Conv1dLayer(in, out, kernel, stride, padding, dilation, groups, bias, paddingMode);
+    }
+
+    /**
+     * Returns a strictly causal 1D convolutional layer ({@code stride = 1})
+     * suitable for TCNs, Mamba-2, and Gated DeltaNet blocks.
+     * @param in       the number of input channels.
+     * @param out      the number of output channels.
+     * @param kernel   the kernel window size.
+     * @param dilation spacing between kernel elements.
+     * @param groups   blocked channel groups.
+     * @param bias     if {@code true}, adds a learnable bias.
+     * @return a strictly causal 1D convolutional layer.
+     */
+    static Conv1dLayer causalConv1d(int in, int out, int kernel, int dilation, int groups, boolean bias) {
+        return Conv1dLayer.causal(in, out, kernel, dilation, groups, bias);
+    }
+
+    /**
+     * Returns a Layer Normalization layer over the last dimension with
+     * {@code eps = 1e-5} and {@code elementwiseAffine = true}.
+     * @param normalizedDim the trailing feature dimension to normalize.
+     * @return a layer normalization layer.
+     */
+    static LayerNormLayer layerNorm(int normalizedDim) {
+        return new LayerNormLayer(normalizedDim);
+    }
+
+    /**
+     * Returns a Layer Normalization layer over the last dimension with
+     * {@code elementwiseAffine = true}.
+     * @param normalizedDim the trailing feature dimension to normalize.
+     * @param eps           numerical stability epsilon.
+     * @return a layer normalization layer.
+     */
+    static LayerNormLayer layerNorm(int normalizedDim, double eps) {
+        return new LayerNormLayer(normalizedDim, eps);
+    }
+
+    /**
+     * Returns a Layer Normalization layer over the trailing dimensions matching
+     * {@code normalizedShape}.
+     * @param normalizedShape   expected trailing input dimensions.
+     * @param eps               numerical stability epsilon.
+     * @param elementwiseAffine if {@code true}, creates learnable {@code weight} and {@code bias}.
+     * @return a layer normalization layer.
+     */
+    static LayerNormLayer layerNorm(long[] normalizedShape, double eps, boolean elementwiseAffine) {
+        return new LayerNormLayer(normalizedShape, eps, elementwiseAffine);
+    }
+
+    /**
+     * Returns a Multi-Head Attention layer with default options.
+     * @param embedDim total embedding dimension (divisible by {@code numHeads}).
+     * @param numHeads number of query attention heads.
+     * @return a multi-head attention layer.
+     */
+    static MultiheadAttentionLayer multiheadAttention(int embedDim, int numHeads) {
+        return new MultiheadAttentionLayer(embedDim, numHeads);
+    }
+
+    /**
+     * Returns a Multi-Head Attention layer configured by the given options.
+     * @param options the attention configuration options.
+     * @return a multi-head attention layer.
+     */
+    static MultiheadAttentionLayer multiheadAttention(MultiheadAttentionLayer.Options options) {
+        return new MultiheadAttentionLayer(options);
+    }
+
+    /**
+     * Returns a single-layer unidirectional Minimal GRU (MinGRU) layer.
+     * @param inputSize  number of expected features in the input.
+     * @param hiddenSize number of features in the hidden state.
+     * @return a MinGRU layer.
+     */
+    static MinGRULayer minGru(int inputSize, int hiddenSize) {
+        return new MinGRULayer(inputSize, hiddenSize);
+    }
+
+    /**
+     * Returns a multi-layer unidirectional Minimal GRU (MinGRU) layer.
+     * @param inputSize  number of expected features in the input.
+     * @param hiddenSize number of features in the hidden state.
+     * @param numLayers  number of stacked recurrent layers.
+     * @return a MinGRU layer.
+     */
+    static MinGRULayer minGru(int inputSize, int hiddenSize, int numLayers) {
+        return new MinGRULayer(inputSize, hiddenSize, numLayers);
+    }
+
+    /**
+     * Returns a Minimal GRU (MinGRU) layer configured by the given options.
+     * @param options the MinGRU configuration options.
+     * @return a MinGRU layer.
+     */
+    static MinGRULayer minGru(MinGRULayer.Options options) {
+        return new MinGRULayer(options);
+    }
+
+    /**
+     * Returns a Gated DeltaNet linear-time sequence layer with default options.
+     * @param modelDim input and output model dimension.
+     * @param numHeads number of value / recurrence heads.
+     * @param headDim  key / query head dimension.
+     * @return a Gated DeltaNet layer.
+     */
+    static GatedDeltaNetLayer gatedDeltaNet(int modelDim, int numHeads, int headDim) {
+        return new GatedDeltaNetLayer(modelDim, numHeads, headDim);
+    }
+
+    /**
+     * Returns a Gated DeltaNet linear-time sequence layer configured by the given options.
+     * @param options the Gated DeltaNet configuration options.
+     * @return a Gated DeltaNet layer.
+     */
+    static GatedDeltaNetLayer gatedDeltaNet(GatedDeltaNetLayer.Options options) {
+        return new GatedDeltaNetLayer(options);
+    }
+
+    /**
+     * Returns a Mamba-2 Structured State Space Duality (SSD) layer with default options.
+     * @param modelDim input and output model dimension.
+     * @return a Mamba-2 layer.
+     */
+    static Mamba2Layer mamba2(int modelDim) {
+        return new Mamba2Layer(modelDim);
+    }
+
+    /**
+     * Returns a Mamba-2 Structured State Space Duality (SSD) layer configured by the given options.
+     * @param options the Mamba-2 configuration options.
+     * @return a Mamba-2 layer.
+     */
+    static Mamba2Layer mamba2(Mamba2Layer.Options options) {
+        return new Mamba2Layer(options);
+    }
 }
