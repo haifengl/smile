@@ -17,11 +17,13 @@
 package smile.deep.layer;
 
 import java.lang.foreign.MemorySegment;
+import java.util.Objects;
 import java.util.function.Function;
 import smile.deep.activation.*;
 import smile.deep.tensor.Device;
 import smile.deep.tensor.ScalarType;
 import smile.deep.tensor.Tensor;
+import smile.torch.Native;
 import smile.torch.smile_torch_h;
 
 /**
@@ -62,16 +64,44 @@ public interface Layer extends Function<Tensor, Tensor> {
     }
 
     /**
+     * Returns true if this layer is in training mode.
+     * @return true if this layer is in training mode.
+     */
+    default boolean isTraining() {
+        return smile_torch_h.smile_module_is_training(module()) != 0;
+    }
+
+    /**
+     * Sets this layer in training mode.
+     */
+    default void train() {
+        smile_torch_h.smile_module_train(module(), 1);
+    }
+
+    /**
+     * Sets this layer in evaluation/inference mode.
+     */
+    default void eval() {
+        smile_torch_h.smile_module_eval(module());
+    }
+
+    /**
      * Moves the layer block to a device.
      * @param device the compute device.
      * @return this layer.
      */
     default Layer to(Device device) {
+        Objects.requireNonNull(device, "device");
+        MemorySegment m = module();
         MemorySegment d = device.toNative();
         try {
-            smile_torch_h.smile_module_to_device(module(), d, 1);
+            smile_torch_h.smile_module_to_device(m, d, 1);
         } finally {
             smile_torch_h.smile_device_free(d);
+        }
+        String err = Native.lastError();
+        if (!err.isEmpty()) {
+            throw new RuntimeException(err);
         }
         return this;
     }
@@ -83,11 +113,18 @@ public interface Layer extends Function<Tensor, Tensor> {
      * @return this layer.
      */
     default Layer to(Device device, ScalarType dtype) {
+        Objects.requireNonNull(device, "device");
+        Objects.requireNonNull(dtype, "dtype");
+        MemorySegment m = module();
         MemorySegment d = device.toNative();
         try {
-            smile_torch_h.smile_module_to_dtype(module(), d, dtype.code(), 1);
+            smile_torch_h.smile_module_to_dtype(m, d, dtype.code(), 1);
         } finally {
             smile_torch_h.smile_device_free(d);
+        }
+        String err = Native.lastError();
+        if (!err.isEmpty()) {
+            throw new RuntimeException(err);
         }
         return this;
     }
@@ -589,5 +626,55 @@ public interface Layer extends Function<Tensor, Tensor> {
      */
     static RMSNormLayer rmsNorm(int dim) {
         return new RMSNormLayer(dim);
+    }
+
+    /**
+     * Returns a single-layer unidirectional Gated Recurrent Unit (GRU) layer
+     * with bias enabled and {@code (L, N, H_in)} batch layout.
+     * @param inputSize the number of expected features in the input.
+     * @param hiddenSize the number of features in the hidden state.
+     * @return a GRU layer.
+     */
+    static GRULayer gru(int inputSize, int hiddenSize) {
+        return new GRULayer(inputSize, hiddenSize);
+    }
+
+    /**
+     * Returns a multi-layer unidirectional Gated Recurrent Unit (GRU) layer
+     * with bias enabled and {@code (L, N, H_in)} batch layout.
+     * @param inputSize the number of expected features in the input.
+     * @param hiddenSize the number of features in the hidden state.
+     * @param numLayers the number of stacked recurrent layers.
+     * @return a GRU layer.
+     */
+    static GRULayer gru(int inputSize, int hiddenSize, int numLayers) {
+        return new GRULayer(inputSize, hiddenSize, numLayers);
+    }
+
+    /**
+     * Returns a Gated Recurrent Unit (GRU) layer with full configuration.
+     * @param inputSize the number of expected features in the input.
+     * @param hiddenSize the number of features in the hidden state.
+     * @param numLayers the number of stacked recurrent layers.
+     * @param bias if {@code false}, the layer does not use bias weights.
+     * @param batchFirst if {@code true}, input and output tensors are provided
+     *                   as {@code (N, L, H)} instead of {@code (L, N, H)}.
+     * @param dropout inter-layer dropout probability in {@code [0, 1]}.
+     * @param bidirectional if {@code true}, becomes a bidirectional GRU.
+     * @return a GRU layer.
+     */
+    static GRULayer gru(int inputSize, int hiddenSize, int numLayers,
+                        boolean bias, boolean batchFirst,
+                        double dropout, boolean bidirectional) {
+        return new GRULayer(inputSize, hiddenSize, numLayers, bias, batchFirst, dropout, bidirectional);
+    }
+
+    /**
+     * Returns a Gated Recurrent Unit (GRU) layer configured by the given options.
+     * @param options the GRU configuration options.
+     * @return a GRU layer.
+     */
+    static GRULayer gru(GRULayer.Options options) {
+        return new GRULayer(options);
     }
 }

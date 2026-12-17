@@ -78,6 +78,8 @@ typedef struct ST_GroupNorm_     *ST_GroupNorm;
 typedef struct ST_MaxPool2d_     *ST_MaxPool2d;
 typedef struct ST_AvgPool2d_     *ST_AvgPool2d;
 typedef struct ST_AdaptiveAvgPool2d_ *ST_AdaptiveAvgPool2d;
+typedef struct ST_GRU_           *ST_GRU;
+typedef struct ST_PackedSequence_ *ST_PackedSequence;
 typedef struct ST_Optimizer_     *ST_Optimizer;
 typedef struct ST_InputArchive_  *ST_InputArchive;
 typedef struct ST_OutputArchive_ *ST_OutputArchive;
@@ -730,6 +732,14 @@ SMILE_API void smile_module_register_buffer   (ST_Module m, const char *name, ST
 /** Returns a TensorVec of all learnable parameters (caller owns the vector). */
 SMILE_API ST_TensorVec smile_module_parameters(ST_Module m);
 
+/**
+ * Looks up a single learnable parameter of {@code m} by name
+ * (e.g. "weight_ih_l0" or "gru.weight_ih_l0").
+ * Returns an alias tensor sharing underlying storage (caller owns the
+ * ST_Tensor handle and must free it), or NULL if no parameter matches.
+ */
+SMILE_API ST_Tensor smile_module_parameter(ST_Module m, const char *name);
+
 SMILE_API void smile_module_train(ST_Module m, int mode);
 SMILE_API void smile_module_eval (ST_Module m);
 
@@ -913,6 +923,97 @@ SMILE_API void                  smile_adaptive_avgpool2d_free   (ST_AdaptiveAvgP
 SMILE_API ST_Tensor             smile_adaptive_avgpool2d_forward(ST_AdaptiveAvgPool2d p,
                                                                   ST_Tensor input);
 SMILE_API ST_Module             smile_adaptive_avgpool2d_as_module(ST_AdaptiveAvgPool2d p);
+
+/* ---- GRU ---- */
+
+/**
+ * Creates a multi-layer Gated Recurrent Unit (GRU) module matching
+ * {@code torch.nn.GRU}.
+ *
+ * @param input_size    number of expected features in input x (> 0)
+ * @param hidden_size   number of features in hidden state h (> 0)
+ * @param num_layers    number of stacked recurrent layers (> 0)
+ * @param bias          1 to use bias weights b_ih and b_hh, 0 to omit
+ * @param batch_first   1 for (N, L, H_in) layout, 0 for (L, N, H_in)
+ * @param dropout       inter-layer dropout probability in [0.0, 1.0]
+ * @param bidirectional 1 for bidirectional GRU, 0 for unidirectional
+ * @return opaque GRU handle, or NULL on error (see smile_last_error)
+ */
+SMILE_API ST_GRU smile_gru_create(int64_t input_size,
+                                  int64_t hidden_size,
+                                  int64_t num_layers,
+                                  int bias,
+                                  int batch_first,
+                                  double dropout,
+                                  int bidirectional);
+
+SMILE_API void smile_gru_free(ST_GRU g);
+
+/**
+ * Forward pass through the GRU.
+ *
+ * Supports both batched 3D inputs ((L, N, H_in) or (N, L, H_in)) and
+ * unbatched 2D inputs ((L, H_in), ignoring batch_first).
+ *
+ * @param g          GRU handle
+ * @param input      input sequence tensor (2D or 3D)
+ * @param hx         optional initial hidden state (NULL for zeros)
+ * @param output_out receives the sequence output tensor (required, caller owns)
+ * @param hn_out     optional; if non-NULL, receives final hidden state h_n
+ *                   (caller owns). Pass NULL to discard h_n without allocating.
+ * @return 0 on success, -1 on error (see smile_last_error)
+ */
+SMILE_API int smile_gru_forward(ST_GRU g,
+                                ST_Tensor input,
+                                ST_Tensor hx,
+                                ST_Tensor *output_out,
+                                ST_Tensor *hn_out);
+
+/**
+ * Compacts parameter tensors into a contiguous buffer for cuDNN fast-path
+ * execution on GPU. Safe to call on CPU as well.
+ */
+SMILE_API void smile_gru_flatten_parameters(ST_GRU g);
+
+/** Returns a borrowed ST_Module view of the GRU module. */
+SMILE_API ST_Module smile_gru_as_module(ST_GRU g);
+
+/* ---- PackedSequence & RNN utilities ---- */
+
+SMILE_API void      smile_packed_sequence_free(ST_PackedSequence ps);
+SMILE_API ST_Tensor smile_packed_sequence_data(ST_PackedSequence ps);
+SMILE_API ST_Tensor smile_packed_sequence_batch_sizes(ST_PackedSequence ps);
+SMILE_API ST_Tensor smile_packed_sequence_sorted_indices(ST_PackedSequence ps);   /* NULL if undefined */
+SMILE_API ST_Tensor smile_packed_sequence_unsorted_indices(ST_PackedSequence ps); /* NULL if undefined */
+SMILE_API ST_PackedSequence smile_packed_sequence_to(ST_PackedSequence ps,
+                                                     ST_Device device,
+                                                     ST_DType dtype);
+
+SMILE_API ST_PackedSequence smile_rnn_pack_padded_sequence(ST_Tensor input,
+                                                           ST_Tensor lengths,
+                                                           int batch_first,
+                                                           int enforce_sorted);
+
+SMILE_API int smile_rnn_pad_packed_sequence(ST_PackedSequence sequence,
+                                            int batch_first,
+                                            double padding_value,
+                                            int64_t total_length, /* <= 0 means omitted */
+                                            ST_Tensor *output_out,
+                                            ST_Tensor *lengths_out);
+
+SMILE_API ST_PackedSequence smile_rnn_pack_sequence(ST_TensorVec sequences,
+                                                    int enforce_sorted);
+
+SMILE_API ST_Tensor smile_rnn_pad_sequence(ST_TensorVec sequences,
+                                           int batch_first,
+                                           double padding_value,
+                                           const char *padding_side); /* "right" or "left" */
+
+SMILE_API int smile_gru_forward_packed(ST_GRU g,
+                                       ST_PackedSequence input,
+                                       ST_Tensor hx,
+                                       ST_PackedSequence *output_out,
+                                       ST_Tensor *hn_out);
 
 /* =========================================================================
  * Optimizers

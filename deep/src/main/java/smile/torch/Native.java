@@ -897,6 +897,94 @@ public final class Native {
                 .map(s -> LINKER.downcallHandle(s, FunctionDescriptor.of(ValueLayout.JAVA_INT,
                         ValueLayout.ADDRESS)))
                 .orElse(null);
+        static final MethodHandle MODULE_PARAMETER = smile_torch_h.SYMBOL_LOOKUP
+                .find("smile_module_parameter")
+                .map(s -> LINKER.downcallHandle(s, FunctionDescriptor.of(ValueLayout.ADDRESS,
+                        ValueLayout.ADDRESS, ValueLayout.ADDRESS)))
+                .orElse(null);
+        static final MethodHandle GRU_CREATE = smile_torch_h.SYMBOL_LOOKUP
+                .find("smile_gru_create")
+                .map(s -> LINKER.downcallHandle(s, FunctionDescriptor.of(ValueLayout.ADDRESS,
+                        ValueLayout.JAVA_LONG, ValueLayout.JAVA_LONG, ValueLayout.JAVA_LONG,
+                        ValueLayout.JAVA_INT, ValueLayout.JAVA_INT, ValueLayout.JAVA_DOUBLE,
+                        ValueLayout.JAVA_INT)))
+                .orElse(null);
+        static final MethodHandle GRU_FREE = smile_torch_h.SYMBOL_LOOKUP
+                .find("smile_gru_free")
+                .map(s -> LINKER.downcallHandle(s, FunctionDescriptor.ofVoid(ValueLayout.ADDRESS)))
+                .orElse(null);
+        static final MethodHandle GRU_FORWARD = smile_torch_h.SYMBOL_LOOKUP
+                .find("smile_gru_forward")
+                .map(s -> LINKER.downcallHandle(s, FunctionDescriptor.of(ValueLayout.JAVA_INT,
+                        ValueLayout.ADDRESS, ValueLayout.ADDRESS, ValueLayout.ADDRESS,
+                        ValueLayout.ADDRESS, ValueLayout.ADDRESS)))
+                .orElse(null);
+        static final MethodHandle GRU_FLATTEN_PARAMETERS = smile_torch_h.SYMBOL_LOOKUP
+                .find("smile_gru_flatten_parameters")
+                .map(s -> LINKER.downcallHandle(s, FunctionDescriptor.ofVoid(ValueLayout.ADDRESS)))
+                .orElse(null);
+        static final MethodHandle GRU_AS_MODULE = smile_torch_h.SYMBOL_LOOKUP
+                .find("smile_gru_as_module")
+                .map(s -> LINKER.downcallHandle(s, FunctionDescriptor.of(ValueLayout.ADDRESS,
+                        ValueLayout.ADDRESS)))
+                .orElse(null);
+        static final MethodHandle GRU_FORWARD_PACKED = smile_torch_h.SYMBOL_LOOKUP
+                .find("smile_gru_forward_packed")
+                .map(s -> LINKER.downcallHandle(s, FunctionDescriptor.of(ValueLayout.JAVA_INT,
+                        ValueLayout.ADDRESS, ValueLayout.ADDRESS, ValueLayout.ADDRESS,
+                        ValueLayout.ADDRESS, ValueLayout.ADDRESS)))
+                .orElse(null);
+        static final MethodHandle PACKED_SEQUENCE_FREE = smile_torch_h.SYMBOL_LOOKUP
+                .find("smile_packed_sequence_free")
+                .map(s -> LINKER.downcallHandle(s, FunctionDescriptor.ofVoid(ValueLayout.ADDRESS)))
+                .orElse(null);
+        static final MethodHandle PACKED_SEQUENCE_DATA = smile_torch_h.SYMBOL_LOOKUP
+                .find("smile_packed_sequence_data")
+                .map(s -> LINKER.downcallHandle(s, FunctionDescriptor.of(ValueLayout.ADDRESS,
+                        ValueLayout.ADDRESS)))
+                .orElse(null);
+        static final MethodHandle PACKED_SEQUENCE_BATCH_SIZES = smile_torch_h.SYMBOL_LOOKUP
+                .find("smile_packed_sequence_batch_sizes")
+                .map(s -> LINKER.downcallHandle(s, FunctionDescriptor.of(ValueLayout.ADDRESS,
+                        ValueLayout.ADDRESS)))
+                .orElse(null);
+        static final MethodHandle PACKED_SEQUENCE_SORTED_INDICES = smile_torch_h.SYMBOL_LOOKUP
+                .find("smile_packed_sequence_sorted_indices")
+                .map(s -> LINKER.downcallHandle(s, FunctionDescriptor.of(ValueLayout.ADDRESS,
+                        ValueLayout.ADDRESS)))
+                .orElse(null);
+        static final MethodHandle PACKED_SEQUENCE_UNSORTED_INDICES = smile_torch_h.SYMBOL_LOOKUP
+                .find("smile_packed_sequence_unsorted_indices")
+                .map(s -> LINKER.downcallHandle(s, FunctionDescriptor.of(ValueLayout.ADDRESS,
+                        ValueLayout.ADDRESS)))
+                .orElse(null);
+        static final MethodHandle PACKED_SEQUENCE_TO = smile_torch_h.SYMBOL_LOOKUP
+                .find("smile_packed_sequence_to")
+                .map(s -> LINKER.downcallHandle(s, FunctionDescriptor.of(ValueLayout.ADDRESS,
+                        ValueLayout.ADDRESS, ValueLayout.ADDRESS, ValueLayout.JAVA_INT)))
+                .orElse(null);
+        static final MethodHandle RNN_PACK_PADDED_SEQUENCE = smile_torch_h.SYMBOL_LOOKUP
+                .find("smile_rnn_pack_padded_sequence")
+                .map(s -> LINKER.downcallHandle(s, FunctionDescriptor.of(ValueLayout.ADDRESS,
+                        ValueLayout.ADDRESS, ValueLayout.ADDRESS, ValueLayout.JAVA_INT, ValueLayout.JAVA_INT)))
+                .orElse(null);
+        static final MethodHandle RNN_PAD_PACKED_SEQUENCE = smile_torch_h.SYMBOL_LOOKUP
+                .find("smile_rnn_pad_packed_sequence")
+                .map(s -> LINKER.downcallHandle(s, FunctionDescriptor.of(ValueLayout.JAVA_INT,
+                        ValueLayout.ADDRESS, ValueLayout.JAVA_INT, ValueLayout.JAVA_DOUBLE,
+                        ValueLayout.JAVA_LONG, ValueLayout.ADDRESS, ValueLayout.ADDRESS)))
+                .orElse(null);
+        static final MethodHandle RNN_PACK_SEQUENCE = smile_torch_h.SYMBOL_LOOKUP
+                .find("smile_rnn_pack_sequence")
+                .map(s -> LINKER.downcallHandle(s, FunctionDescriptor.of(ValueLayout.ADDRESS,
+                        ValueLayout.ADDRESS, ValueLayout.JAVA_INT)))
+                .orElse(null);
+        static final MethodHandle RNN_PAD_SEQUENCE = smile_torch_h.SYMBOL_LOOKUP
+                .find("smile_rnn_pad_sequence")
+                .map(s -> LINKER.downcallHandle(s, FunctionDescriptor.of(ValueLayout.ADDRESS,
+                        ValueLayout.ADDRESS, ValueLayout.JAVA_INT, ValueLayout.JAVA_DOUBLE,
+                        ValueLayout.ADDRESS)))
+                .orElse(null);
     }
 
     /**
@@ -4221,6 +4309,601 @@ public final class Native {
             return (int) Bindings.CUDA_GRAPH_IS_READY.invokeExact(handle) != 0;
         } catch (Throwable t) {
             return false;
+        }
+    }
+
+    /**
+     * Looks up a single learnable parameter of a module by name.
+     *
+     * @param module the native {@code ST_Module} handle.
+     * @param name   the parameter name (e.g. {@code "weight_ih_l0"}).
+     * @return an alias {@link Tensor} sharing storage with the module parameter,
+     *         or {@code null} if no parameter with that name exists.
+     */
+    public static Tensor moduleParameter(MemorySegment module, String name) {
+        if (Bindings.MODULE_PARAMETER == null) {
+            throw new IllegalStateException(
+                    "smile_module_parameter not in libsmile_torch (rebuild the native library)");
+        }
+        if (module == null || module.address() == 0) {
+            throw new IllegalArgumentException("module handle is null");
+        }
+        if (name == null || name.isEmpty()) {
+            throw new IllegalArgumentException("parameter name must be non-empty");
+        }
+        try (Arena arena = Arena.ofConfined()) {
+            MemorySegment cName = arena.allocateFrom(name);
+            MemorySegment seg;
+            try {
+                seg = (MemorySegment) Bindings.MODULE_PARAMETER.invokeExact(module, cName);
+            } catch (Throwable t) {
+                throw new RuntimeException("smile_module_parameter failed", t);
+            }
+            if (seg == null || seg.address() == 0) {
+                String msg = lastError();
+                if (!msg.isEmpty()) {
+                    throw new RuntimeException(msg);
+                }
+                return null;
+            }
+            return new Tensor(seg);
+        }
+    }
+
+    /**
+     * Creates a native {@code ST_GRU} module handle.
+     *
+     * @param inputSize     number of expected features in input {@code x}.
+     * @param hiddenSize    number of features in hidden state {@code h}.
+     * @param numLayers     number of stacked recurrent layers.
+     * @param bias          whether to include learnable biases.
+     * @param batchFirst    whether input/output use {@code (N, L, H)} layout.
+     * @param dropout       inter-layer dropout probability in {@code [0, 1]}.
+     * @param bidirectional whether the GRU is bidirectional.
+     * @return the opaque {@code ST_GRU} handle.
+     */
+    public static MemorySegment gruCreate(long inputSize, long hiddenSize, long numLayers,
+                                          boolean bias, boolean batchFirst,
+                                          double dropout, boolean bidirectional) {
+        if (Bindings.GRU_CREATE == null) {
+            throw new IllegalStateException(
+                    "smile_gru_create not in libsmile_torch (rebuild the native library)");
+        }
+        MemorySegment handle;
+        try {
+            handle = (MemorySegment) Bindings.GRU_CREATE.invokeExact(
+                    inputSize, hiddenSize, numLayers,
+                    bias ? 1 : 0, batchFirst ? 1 : 0, dropout, bidirectional ? 1 : 0);
+        } catch (Throwable t) {
+            throw new RuntimeException("smile_gru_create failed", t);
+        }
+        return check(handle);
+    }
+
+    /**
+     * Releases a native {@code ST_GRU} handle.
+     *
+     * @param gru the {@code ST_GRU} handle.
+     */
+    public static void gruFree(MemorySegment gru) {
+        if (gru == null || gru.address() == 0 || Bindings.GRU_FREE == null) {
+            return;
+        }
+        try {
+            Bindings.GRU_FREE.invokeExact(gru);
+        } catch (Throwable ignored) {
+            // best-effort during cleanup
+        }
+    }
+
+    /**
+     * Returns a borrowed {@code ST_Module} view of a native {@code ST_GRU} handle.
+     *
+     * @param gru the {@code ST_GRU} handle.
+     * @return the {@code ST_Module} handle.
+     */
+    public static MemorySegment gruAsModule(MemorySegment gru) {
+        if (gru == null || gru.address() == 0) {
+            throw new IllegalArgumentException("GRU handle is null");
+        }
+        if (Bindings.GRU_AS_MODULE == null) {
+            throw new IllegalStateException(
+                    "smile_gru_as_module not in libsmile_torch (rebuild the native library)");
+        }
+        MemorySegment module;
+        try {
+            module = (MemorySegment) Bindings.GRU_AS_MODULE.invokeExact(gru);
+        } catch (Throwable t) {
+            throw new RuntimeException("smile_gru_as_module failed", t);
+        }
+        return check(module);
+    }
+
+    /**
+     * Compacts GRU weight parameters into a contiguous buffer for cuDNN fast-path execution.
+     *
+     * @param gru the {@code ST_GRU} handle.
+     */
+    public static void gruFlattenParameters(MemorySegment gru) {
+        if (gru == null || gru.address() == 0) {
+            throw new IllegalArgumentException("GRU handle is null");
+        }
+        if (Bindings.GRU_FLATTEN_PARAMETERS == null) {
+            throw new IllegalStateException(
+                    "smile_gru_flatten_parameters not in libsmile_torch (rebuild the native library)");
+        }
+        try {
+            Bindings.GRU_FLATTEN_PARAMETERS.invokeExact(gru);
+        } catch (Throwable t) {
+            throw new RuntimeException("smile_gru_flatten_parameters failed", t);
+        }
+        String err = lastError();
+        if (!err.isEmpty()) {
+            throw new RuntimeException(err);
+        }
+    }
+
+    /**
+     * Runs a GRU forward pass with zero initial hidden state, discarding {@code h_n}
+     * natively without allocating a Java {@link Tensor}.
+     *
+     * @param gru   the {@code ST_GRU} handle.
+     * @param input the 2D or 3D input sequence tensor.
+     * @return the sequence output tensor.
+     */
+    public static Tensor gruForward(MemorySegment gru, Tensor input) {
+        if (gru == null || gru.address() == 0) {
+            throw new IllegalArgumentException("GRU handle is null");
+        }
+        java.util.Objects.requireNonNull(input, "input");
+        if (Bindings.GRU_FORWARD == null) {
+            throw new IllegalStateException(
+                    "smile_gru_forward not in libsmile_torch (rebuild the native library)");
+        }
+        try (Arena arena = Arena.ofConfined()) {
+            MemorySegment outputOut = arena.allocate(ValueLayout.ADDRESS);
+            int rc;
+            try {
+                rc = (int) Bindings.GRU_FORWARD.invokeExact(
+                        gru, input.handle(), MemorySegment.NULL, outputOut, MemorySegment.NULL);
+            } catch (Throwable t) {
+                throw new RuntimeException("smile_gru_forward failed", t);
+            }
+            if (rc != 0) {
+                String msg = lastError();
+                throw new RuntimeException(msg.isEmpty() ? "smile_gru_forward failed" : msg);
+            }
+            return new Tensor(check(outputOut.get(ValueLayout.ADDRESS, 0)));
+        }
+    }
+
+    /**
+     * Runs a GRU forward pass with an optional initial hidden state, returning both
+     * the sequence output tensor and the final hidden state {@code h_n}.
+     *
+     * @param gru   the {@code ST_GRU} handle.
+     * @param input the 2D or 3D input sequence tensor.
+     * @param h0    optional initial hidden state (may be {@code null} for zeros).
+     * @return a 2-element array {@code {output, h_n}}.
+     */
+    public static Tensor[] gruForwardWithState(MemorySegment gru, Tensor input, Tensor h0) {
+        if (gru == null || gru.address() == 0) {
+            throw new IllegalArgumentException("GRU handle is null");
+        }
+        java.util.Objects.requireNonNull(input, "input");
+        if (Bindings.GRU_FORWARD == null) {
+            throw new IllegalStateException(
+                    "smile_gru_forward not in libsmile_torch (rebuild the native library)");
+        }
+        try (Arena arena = Arena.ofConfined()) {
+            MemorySegment outputOut = arena.allocate(ValueLayout.ADDRESS);
+            MemorySegment hnOut = arena.allocate(ValueLayout.ADDRESS);
+            MemorySegment hxHandle = h0 == null ? MemorySegment.NULL : h0.handle();
+            int rc;
+            try {
+                rc = (int) Bindings.GRU_FORWARD.invokeExact(
+                        gru, input.handle(), hxHandle, outputOut, hnOut);
+            } catch (Throwable t) {
+                throw new RuntimeException("smile_gru_forward failed", t);
+            }
+            if (rc != 0) {
+                String msg = lastError();
+                throw new RuntimeException(msg.isEmpty() ? "smile_gru_forward failed" : msg);
+            }
+            MemorySegment outSeg = check(outputOut.get(ValueLayout.ADDRESS, 0));
+            MemorySegment hnSeg = hnOut.get(ValueLayout.ADDRESS, 0);
+            if (hnSeg == null || hnSeg.address() == 0) {
+                smile_torch_h.smile_tensor_free(outSeg);
+                String msg = lastError();
+                throw new RuntimeException(msg.isEmpty()
+                        ? "smile_gru_forward returned null hidden state" : msg);
+            }
+            Tensor out = null;
+            Tensor hn = null;
+            try {
+                out = new Tensor(outSeg);
+                hn = new Tensor(hnSeg);
+                return new Tensor[]{out, hn};
+            } catch (RuntimeException | Error e) {
+                if (out != null) {
+                    out.close();
+                } else {
+                    smile_torch_h.smile_tensor_free(outSeg);
+                }
+                if (hn != null) {
+                    hn.close();
+                } else {
+                    smile_torch_h.smile_tensor_free(hnSeg);
+                }
+                throw e;
+            }
+        }
+    }
+
+    /**
+     * Runs a GRU forward pass on a {@code PackedSequence} input with an optional
+     * initial hidden state, returning raw native handles {@code {ST_PackedSequence, ST_Tensor}}.
+     *
+     * @param gru         the {@code ST_GRU} handle.
+     * @param packedInput the {@code ST_PackedSequence} input handle.
+     * @param h0          optional 3D initial hidden state (may be {@code null} for zeros).
+     * @return a 2-element array {@code {outPackedHandle, hnHandle}}.
+     */
+    public static MemorySegment[] gruForwardPacked(MemorySegment gru, MemorySegment packedInput, Tensor h0) {
+        if (gru == null || gru.address() == 0) {
+            throw new IllegalArgumentException("GRU handle is null");
+        }
+        if (packedInput == null || packedInput.address() == 0) {
+            throw new IllegalArgumentException("PackedSequence handle is null");
+        }
+        if (Bindings.GRU_FORWARD_PACKED == null) {
+            throw new IllegalStateException(
+                    "smile_gru_forward_packed not in libsmile_torch (rebuild the native library)");
+        }
+        try (Arena arena = Arena.ofConfined()) {
+            MemorySegment outputOut = arena.allocate(ValueLayout.ADDRESS);
+            MemorySegment hnOut = arena.allocate(ValueLayout.ADDRESS);
+            MemorySegment hxHandle = h0 == null ? MemorySegment.NULL : h0.handle();
+            int rc;
+            try {
+                rc = (int) Bindings.GRU_FORWARD_PACKED.invokeExact(
+                        gru, packedInput, hxHandle, outputOut, hnOut);
+            } catch (Throwable t) {
+                throw new RuntimeException("smile_gru_forward_packed failed", t);
+            }
+            if (rc != 0) {
+                String msg = lastError();
+                throw new RuntimeException(msg.isEmpty() ? "smile_gru_forward_packed failed" : msg);
+            }
+            MemorySegment outPsSeg = check(outputOut.get(ValueLayout.ADDRESS, 0));
+            MemorySegment hnSeg = hnOut.get(ValueLayout.ADDRESS, 0);
+            if (hnSeg == null || hnSeg.address() == 0) {
+                packedSequenceFree(outPsSeg);
+                String msg = lastError();
+                throw new RuntimeException(msg.isEmpty()
+                        ? "smile_gru_forward_packed returned null hidden state" : msg);
+            }
+            return new MemorySegment[]{outPsSeg, hnSeg};
+        }
+    }
+
+    /**
+     * Releases a native {@code ST_PackedSequence} handle.
+     *
+     * @param ps the {@code ST_PackedSequence} handle.
+     */
+    public static void packedSequenceFree(MemorySegment ps) {
+        if (ps == null || ps.address() == 0 || Bindings.PACKED_SEQUENCE_FREE == null) {
+            return;
+        }
+        try {
+            Bindings.PACKED_SEQUENCE_FREE.invokeExact(ps);
+        } catch (Throwable ignored) {
+            // best-effort during cleanup
+        }
+    }
+
+    /**
+     * Returns the packed data tensor from a native {@code ST_PackedSequence}.
+     *
+     * @param ps the {@code ST_PackedSequence} handle.
+     * @return the packed data tensor.
+     */
+    public static Tensor packedSequenceData(MemorySegment ps) {
+        if (ps == null || ps.address() == 0) {
+            throw new IllegalArgumentException("PackedSequence handle is null");
+        }
+        if (Bindings.PACKED_SEQUENCE_DATA == null) {
+            throw new IllegalStateException(
+                    "smile_packed_sequence_data not in libsmile_torch (rebuild the native library)");
+        }
+        MemorySegment t;
+        try {
+            t = (MemorySegment) Bindings.PACKED_SEQUENCE_DATA.invokeExact(ps);
+        } catch (Throwable ex) {
+            throw new RuntimeException("smile_packed_sequence_data failed", ex);
+        }
+        return new Tensor(check(t));
+    }
+
+    /**
+     * Returns the CPU int64 {@code batch_sizes} tensor from a native {@code ST_PackedSequence}.
+     *
+     * @param ps the {@code ST_PackedSequence} handle.
+     * @return the batch sizes tensor.
+     */
+    public static Tensor packedSequenceBatchSizes(MemorySegment ps) {
+        if (ps == null || ps.address() == 0) {
+            throw new IllegalArgumentException("PackedSequence handle is null");
+        }
+        if (Bindings.PACKED_SEQUENCE_BATCH_SIZES == null) {
+            throw new IllegalStateException(
+                    "smile_packed_sequence_batch_sizes not in libsmile_torch (rebuild the native library)");
+        }
+        MemorySegment t;
+        try {
+            t = (MemorySegment) Bindings.PACKED_SEQUENCE_BATCH_SIZES.invokeExact(ps);
+        } catch (Throwable ex) {
+            throw new RuntimeException("smile_packed_sequence_batch_sizes failed", ex);
+        }
+        return new Tensor(check(t));
+    }
+
+    /**
+     * Returns the optional {@code sorted_indices} tensor from a native {@code ST_PackedSequence},
+     * or {@code null} if undefined (e.g. when {@code enforceSorted = true}).
+     *
+     * @param ps the {@code ST_PackedSequence} handle.
+     * @return the sorted indices tensor, or {@code null}.
+     */
+    public static Tensor packedSequenceSortedIndices(MemorySegment ps) {
+        if (ps == null || ps.address() == 0) {
+            throw new IllegalArgumentException("PackedSequence handle is null");
+        }
+        if (Bindings.PACKED_SEQUENCE_SORTED_INDICES == null) {
+            throw new IllegalStateException(
+                    "smile_packed_sequence_sorted_indices not in libsmile_torch (rebuild the native library)");
+        }
+        MemorySegment t;
+        try {
+            t = (MemorySegment) Bindings.PACKED_SEQUENCE_SORTED_INDICES.invokeExact(ps);
+        } catch (Throwable ex) {
+            throw new RuntimeException("smile_packed_sequence_sorted_indices failed", ex);
+        }
+        if (t == null || t.address() == 0) {
+            String err = lastError();
+            if (!err.isEmpty()) {
+                throw new RuntimeException(err);
+            }
+            return null;
+        }
+        return new Tensor(t);
+    }
+
+    /**
+     * Returns the optional {@code unsorted_indices} tensor from a native {@code ST_PackedSequence},
+     * or {@code null} if undefined (e.g. when {@code enforceSorted = true}).
+     *
+     * @param ps the {@code ST_PackedSequence} handle.
+     * @return the unsorted indices tensor, or {@code null}.
+     */
+    public static Tensor packedSequenceUnsortedIndices(MemorySegment ps) {
+        if (ps == null || ps.address() == 0) {
+            throw new IllegalArgumentException("PackedSequence handle is null");
+        }
+        if (Bindings.PACKED_SEQUENCE_UNSORTED_INDICES == null) {
+            throw new IllegalStateException(
+                    "smile_packed_sequence_unsorted_indices not in libsmile_torch (rebuild the native library)");
+        }
+        MemorySegment t;
+        try {
+            t = (MemorySegment) Bindings.PACKED_SEQUENCE_UNSORTED_INDICES.invokeExact(ps);
+        } catch (Throwable ex) {
+            throw new RuntimeException("smile_packed_sequence_unsorted_indices failed", ex);
+        }
+        if (t == null || t.address() == 0) {
+            String err = lastError();
+            if (!err.isEmpty()) {
+                throw new RuntimeException(err);
+            }
+            return null;
+        }
+        return new Tensor(t);
+    }
+
+    /**
+     * Moves and/or casts a native {@code ST_PackedSequence} to the given device and optional dtype.
+     *
+     * @param ps        the {@code ST_PackedSequence} handle.
+     * @param device    the native {@code ST_Device} handle (or {@link MemorySegment#NULL} to keep device).
+     * @param dtypeCode the {@code ST_DType} code (or {@link smile_torch_h#ST_DTYPE_UNDEFINED()} to keep dtype).
+     * @return a new {@code ST_PackedSequence} handle.
+     */
+    public static MemorySegment packedSequenceTo(MemorySegment ps, MemorySegment device, int dtypeCode) {
+        if (ps == null || ps.address() == 0) {
+            throw new IllegalArgumentException("PackedSequence handle is null");
+        }
+        if (Bindings.PACKED_SEQUENCE_TO == null) {
+            throw new IllegalStateException(
+                    "smile_packed_sequence_to not in libsmile_torch (rebuild the native library)");
+        }
+        MemorySegment devHandle = device == null ? MemorySegment.NULL : device;
+        MemorySegment out;
+        try {
+            out = (MemorySegment) Bindings.PACKED_SEQUENCE_TO.invokeExact(ps, devHandle, dtypeCode);
+        } catch (Throwable t) {
+            throw new RuntimeException("smile_packed_sequence_to failed", t);
+        }
+        return check(out);
+    }
+
+    /**
+     * Packs a padded batch tensor into a native {@code ST_PackedSequence}.
+     *
+     * @param input         padded sequence tensor.
+     * @param lengths       1D sequence lengths tensor.
+     * @param batchFirst    whether {@code input} has shape {@code (N, L, *)}.
+     * @param enforceSorted whether sequences are already sorted by decreasing length.
+     * @return a new {@code ST_PackedSequence} handle.
+     */
+    public static MemorySegment rnnPackPaddedSequence(
+            Tensor input, Tensor lengths, boolean batchFirst, boolean enforceSorted) {
+        java.util.Objects.requireNonNull(input, "input");
+        java.util.Objects.requireNonNull(lengths, "lengths");
+        if (Bindings.RNN_PACK_PADDED_SEQUENCE == null) {
+            throw new IllegalStateException(
+                    "smile_rnn_pack_padded_sequence not in libsmile_torch (rebuild the native library)");
+        }
+        MemorySegment out;
+        try {
+            out = (MemorySegment) Bindings.RNN_PACK_PADDED_SEQUENCE.invokeExact(
+                    input.handle(), lengths.handle(), batchFirst ? 1 : 0, enforceSorted ? 1 : 0);
+        } catch (Throwable t) {
+            throw new RuntimeException("smile_rnn_pack_padded_sequence failed", t);
+        }
+        return check(out);
+    }
+
+    /**
+     * Pads a packed sequence back into a dense tensor and returns {@code {paddedOutput, lengths}}.
+     *
+     * @param sequence     the {@code ST_PackedSequence} handle.
+     * @param batchFirst   whether output should have shape {@code (N, L, *)}.
+     * @param paddingValue value used to fill padded positions.
+     * @param totalLength  minimum output sequence length ({@code <= 0} to omit).
+     * @return a 2-element array {@code {paddedOutput, lengths}}.
+     */
+    public static Tensor[] rnnPadPackedSequence(
+            MemorySegment sequence, boolean batchFirst, double paddingValue, long totalLength) {
+        if (sequence == null || sequence.address() == 0) {
+            throw new IllegalArgumentException("PackedSequence handle is null");
+        }
+        if (Bindings.RNN_PAD_PACKED_SEQUENCE == null) {
+            throw new IllegalStateException(
+                    "smile_rnn_pad_packed_sequence not in libsmile_torch (rebuild the native library)");
+        }
+        try (Arena arena = Arena.ofConfined()) {
+            MemorySegment outputOut = arena.allocate(ValueLayout.ADDRESS);
+            MemorySegment lengthsOut = arena.allocate(ValueLayout.ADDRESS);
+            int rc;
+            try {
+                rc = (int) Bindings.RNN_PAD_PACKED_SEQUENCE.invokeExact(
+                        sequence, batchFirst ? 1 : 0, paddingValue, totalLength, outputOut, lengthsOut);
+            } catch (Throwable t) {
+                throw new RuntimeException("smile_rnn_pad_packed_sequence failed", t);
+            }
+            if (rc != 0) {
+                String msg = lastError();
+                throw new RuntimeException(msg.isEmpty() ? "smile_rnn_pad_packed_sequence failed" : msg);
+            }
+            MemorySegment outSeg = check(outputOut.get(ValueLayout.ADDRESS, 0));
+            MemorySegment lenSeg = lengthsOut.get(ValueLayout.ADDRESS, 0);
+            if (lenSeg == null || lenSeg.address() == 0) {
+                smile_torch_h.smile_tensor_free(outSeg);
+                String msg = lastError();
+                throw new RuntimeException(msg.isEmpty()
+                        ? "smile_rnn_pad_packed_sequence returned null lengths" : msg);
+            }
+            Tensor out = null;
+            Tensor lens = null;
+            try {
+                out = new Tensor(outSeg);
+                lens = new Tensor(lenSeg);
+                return new Tensor[]{out, lens};
+            } catch (RuntimeException | Error e) {
+                if (out != null) {
+                    out.close();
+                } else {
+                    smile_torch_h.smile_tensor_free(outSeg);
+                }
+                if (lens != null) {
+                    lens.close();
+                } else {
+                    smile_torch_h.smile_tensor_free(lenSeg);
+                }
+                throw e;
+            }
+        }
+    }
+
+    /**
+     * Packs a list of variable-length tensors into a native {@code ST_PackedSequence}.
+     *
+     * @param sequences     non-empty list of sequence tensors of shape {@code (L_i, *)}.
+     * @param enforceSorted whether sequences are already sorted by decreasing length.
+     * @return a new {@code ST_PackedSequence} handle.
+     */
+    public static MemorySegment rnnPackSequence(java.util.List<Tensor> sequences, boolean enforceSorted) {
+        java.util.Objects.requireNonNull(sequences, "sequences");
+        if (sequences.isEmpty()) {
+            throw new IllegalArgumentException("sequences must not be empty");
+        }
+        if (Bindings.RNN_PACK_SEQUENCE == null) {
+            throw new IllegalStateException(
+                    "smile_rnn_pack_sequence not in libsmile_torch (rebuild the native library)");
+        }
+        MemorySegment vec = check(smile_torch_h.smile_tensor_vec_create());
+        try {
+            for (Tensor seq : sequences) {
+                java.util.Objects.requireNonNull(seq, "sequence element");
+                smile_torch_h.smile_tensor_vec_push(vec, seq.handle());
+            }
+            MemorySegment out;
+            try {
+                out = (MemorySegment) Bindings.RNN_PACK_SEQUENCE.invokeExact(vec, enforceSorted ? 1 : 0);
+            } catch (Throwable t) {
+                throw new RuntimeException("smile_rnn_pack_sequence failed", t);
+            }
+            return check(out);
+        } finally {
+            smile_torch_h.smile_tensor_vec_free(vec);
+        }
+    }
+
+    /**
+     * Pads a list of variable-length tensors to equal length and stacks them.
+     *
+     * @param sequences    non-empty list of sequence tensors of shape {@code (L_i, *)}.
+     * @param batchFirst   whether output has shape {@code (N, L_max, *)}.
+     * @param paddingValue value used to fill padded positions.
+     * @param paddingSide  {@code "right"} or {@code "left"}.
+     * @return the padded dense tensor.
+     */
+    public static Tensor rnnPadSequence(
+            java.util.List<Tensor> sequences, boolean batchFirst, double paddingValue, String paddingSide) {
+        java.util.Objects.requireNonNull(sequences, "sequences");
+        if (sequences.isEmpty()) {
+            throw new IllegalArgumentException("sequences must not be empty");
+        }
+        java.util.Objects.requireNonNull(paddingSide, "paddingSide");
+        if (Bindings.RNN_PAD_SEQUENCE == null) {
+            throw new IllegalStateException(
+                    "smile_rnn_pad_sequence not in libsmile_torch (rebuild the native library)");
+        }
+        MemorySegment vec = check(smile_torch_h.smile_tensor_vec_create());
+        try (Arena arena = Arena.ofConfined()) {
+            for (Tensor seq : sequences) {
+                java.util.Objects.requireNonNull(seq, "sequence element");
+                smile_torch_h.smile_tensor_vec_push(vec, seq.handle());
+            }
+            MemorySegment side = arena.allocateFrom(paddingSide);
+            MemorySegment out;
+            try {
+                out = (MemorySegment) Bindings.RNN_PAD_SEQUENCE.invokeExact(
+                        vec, batchFirst ? 1 : 0, paddingValue, side);
+            } catch (Throwable t) {
+                throw new RuntimeException("smile_rnn_pad_sequence failed", t);
+            }
+            return new Tensor(check(out));
+        } finally {
+            smile_torch_h.smile_tensor_vec_free(vec);
+        }
+    }
+
+    /** Frees an {@code ST_PackedSequence} handle exactly once. Used as a cleaning action. */
+    public record FreePackedSequence(MemorySegment handle) implements Runnable {
+        @Override public void run() {
+            packedSequenceFree(handle);
         }
     }
 

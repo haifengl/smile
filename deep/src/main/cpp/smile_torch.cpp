@@ -187,6 +187,8 @@ struct ST_GroupNorm_     { torch::nn::GroupNorm mod; };
 struct ST_MaxPool2d_     { torch::nn::MaxPool2d mod; };
 struct ST_AvgPool2d_     { torch::nn::AvgPool2d mod; };
 struct ST_AdaptiveAvgPool2d_ { torch::nn::AdaptiveAvgPool2d mod; };
+struct ST_GRU_           { torch::nn::GRU mod; };
+struct ST_PackedSequence_{ torch::nn::utils::rnn::PackedSequence ps; };
 struct ST_Optimizer_     { std::unique_ptr<torch::optim::Optimizer> opt; };
 struct ST_InputArchive_  { torch::serialize::InputArchive  archive; };
 struct ST_OutputArchive_ { torch::serialize::OutputArchive archive; };
@@ -1417,6 +1419,21 @@ ST_TensorVec smile_module_parameters(ST_Module m) {
     return nullptr;
 }
 
+ST_Tensor smile_module_parameter(ST_Module m, const char *name) {
+    if (!m || !name) {
+        set_error("smile_module_parameter: null module or name");
+        return nullptr;
+    }
+    ST_TRY_BEGIN
+        auto params = m->m->named_parameters(/*recurse=*/true);
+        if (auto *p = params.find(name)) {
+            return new ST_Tensor_{ *p };
+        }
+        return nullptr; // not found (no error set; caller checks null)
+    ST_TRY_END
+    return nullptr;
+}
+
 void smile_module_train(ST_Module m, int mode) {
     if (m) { ST_TRY_BEGIN m->m->train(static_cast<bool>(mode)); ST_TRY_END }
 }
@@ -1838,6 +1855,310 @@ ST_Tensor smile_adaptive_avgpool2d_forward(ST_AdaptiveAvgPool2d p, ST_Tensor i) 
 }
 ST_Module smile_adaptive_avgpool2d_as_module(ST_AdaptiveAvgPool2d p) {
     if (!p) return nullptr; BORROW_MODULE(p, mod);
+}
+
+// =============================================================================
+// GRU
+// =============================================================================
+
+ST_GRU smile_gru_create(int64_t input_size, int64_t hidden_size,
+                        int64_t num_layers, int bias, int batch_first,
+                        double dropout, int bidirectional) {
+    if (input_size <= 0 || hidden_size <= 0 || num_layers <= 0) {
+        set_error("smile_gru_create: input_size, hidden_size, and num_layers must be positive");
+        return nullptr;
+    }
+    if (std::isnan(dropout) || dropout < 0.0 || dropout > 1.0) {
+        set_error("smile_gru_create: dropout must be in [0.0, 1.0]");
+        return nullptr;
+    }
+    ST_TRY_BEGIN
+        auto opts = torch::nn::GRUOptions(input_size, hidden_size)
+                        .num_layers(num_layers)
+                        .bias(bias != 0)
+                        .batch_first(batch_first != 0)
+                        .dropout(dropout)
+                        .bidirectional(bidirectional != 0);
+        return new ST_GRU_{ torch::nn::GRU(opts) };
+    ST_TRY_END
+    return nullptr;
+}
+
+void smile_gru_free(ST_GRU g) { delete g; }
+
+int smile_gru_forward(ST_GRU g, ST_Tensor input, ST_Tensor hx,
+                      ST_Tensor *output_out, ST_Tensor *hn_out) {
+    if (!g || !input || !output_out) {
+        set_error("smile_gru_forward: null argument");
+        return -1;
+    }
+    *output_out = nullptr;
+    if (hn_out) *hn_out = nullptr;
+
+    ST_TRY_BEGIN
+        const auto &x_in = input->t;
+        if (!x_in.defined()) {
+            set_error("smile_gru_forward: input tensor is undefined");
+            return -1;
+        }
+        const int64_t ndim = x_in.dim();
+        if (ndim != 2 && ndim != 3) {
+            set_error("GRU input must be 2D (unbatched) or 3D (batched), got "
+                      + std::to_string(ndim) + "D");
+            return -1;
+        }
+
+        const bool is_batched = (ndim == 3);
+        const int64_t batch_dim = g->mod->options.batch_first() ? 0 : 1;
+
+        at::Tensor x = is_batched ? x_in : x_in.unsqueeze(batch_dim);
+        at::Tensor h0;
+        if (hx && hx->t.defined()) {
+            const int64_t expected_h_dim = is_batched ? 3 : 2;
+            if (hx->t.dim() != expected_h_dim) {
+                set_error("For " + std::string(is_batched ? "batched 3D" : "unbatched 2D")
+                          + " input, h_0 must be " + std::to_string(expected_h_dim)
+                          + "D, got " + std::to_string(hx->t.dim()) + "D");
+                return -1;
+            }
+            h0 = is_batched ? hx->t : hx->t.unsqueeze(1);
+        }
+
+        auto [out, hn] = g->mod->forward(x, h0);
+        if (!is_batched) {
+            out = out.squeeze(batch_dim);
+            hn = hn.squeeze(1);
+        }
+
+        auto *out_ptr = new ST_Tensor_{ std::move(out) };
+        if (hn_out) {
+            try {
+                *hn_out = new ST_Tensor_{ std::move(hn) };
+            } catch (...) {
+                delete out_ptr;
+                throw;
+            }
+        }
+        *output_out = out_ptr;
+        return 0;
+    ST_TRY_END
+    return -1;
+}
+
+void smile_gru_flatten_parameters(ST_GRU g) {
+    if (!g) {
+        set_error("smile_gru_flatten_parameters: null GRU handle");
+        return;
+    }
+    ST_TRY_BEGIN
+        g->mod->flatten_parameters();
+    ST_TRY_END
+}
+
+ST_Module smile_gru_as_module(ST_GRU g) {
+    if (!g) {
+        set_error("smile_gru_as_module: null GRU handle");
+        return nullptr;
+    }
+    BORROW_MODULE(g, mod);
+}
+
+// =============================================================================
+// PackedSequence & RNN utilities
+// =============================================================================
+
+void smile_packed_sequence_free(ST_PackedSequence ps) { delete ps; }
+
+ST_Tensor smile_packed_sequence_data(ST_PackedSequence ps) {
+    if (!ps) {
+        set_error("smile_packed_sequence_data: null PackedSequence");
+        return nullptr;
+    }
+    ST_TRY_BEGIN
+        return new ST_Tensor_{ ps->ps.data() };
+    ST_TRY_END
+    return nullptr;
+}
+
+ST_Tensor smile_packed_sequence_batch_sizes(ST_PackedSequence ps) {
+    if (!ps) {
+        set_error("smile_packed_sequence_batch_sizes: null PackedSequence");
+        return nullptr;
+    }
+    ST_TRY_BEGIN
+        return new ST_Tensor_{ ps->ps.batch_sizes() };
+    ST_TRY_END
+    return nullptr;
+}
+
+ST_Tensor smile_packed_sequence_sorted_indices(ST_PackedSequence ps) {
+    if (!ps) {
+        set_error("smile_packed_sequence_sorted_indices: null PackedSequence");
+        return nullptr;
+    }
+    ST_TRY_BEGIN
+        const auto &idx = ps->ps.sorted_indices();
+        if (!idx.defined()) return nullptr;
+        return new ST_Tensor_{ idx };
+    ST_TRY_END
+    return nullptr;
+}
+
+ST_Tensor smile_packed_sequence_unsorted_indices(ST_PackedSequence ps) {
+    if (!ps) {
+        set_error("smile_packed_sequence_unsorted_indices: null PackedSequence");
+        return nullptr;
+    }
+    ST_TRY_BEGIN
+        const auto &idx = ps->ps.unsorted_indices();
+        if (!idx.defined()) return nullptr;
+        return new ST_Tensor_{ idx };
+    ST_TRY_END
+    return nullptr;
+}
+
+ST_PackedSequence smile_packed_sequence_to(ST_PackedSequence ps,
+                                           ST_Device device,
+                                           ST_DType dtype) {
+    if (!ps) {
+        set_error("smile_packed_sequence_to: null PackedSequence");
+        return nullptr;
+    }
+    ST_TRY_BEGIN
+        at::TensorOptions opts;
+        if (device) {
+            opts = opts.device(device->d);
+        }
+        c10::ScalarType st = to_scalar_type(dtype);
+        if (st != c10::ScalarType::Undefined) {
+            opts = opts.dtype(st);
+        }
+        return new ST_PackedSequence_{ ps->ps.to(opts) };
+    ST_TRY_END
+    return nullptr;
+}
+
+ST_PackedSequence smile_rnn_pack_padded_sequence(ST_Tensor input,
+                                                 ST_Tensor lengths,
+                                                 int batch_first,
+                                                 int enforce_sorted) {
+    if (!input || !lengths) {
+        set_error("smile_rnn_pack_padded_sequence: null input or lengths");
+        return nullptr;
+    }
+    ST_TRY_BEGIN
+        at::Tensor cpu_lengths = lengths->t.to(torch::kCPU, torch::kInt64);
+        auto packed = torch::nn::utils::rnn::pack_padded_sequence(
+            input->t,
+            std::move(cpu_lengths),
+            batch_first != 0,
+            enforce_sorted != 0);
+        return new ST_PackedSequence_{ std::move(packed) };
+    ST_TRY_END
+    return nullptr;
+}
+
+int smile_rnn_pad_packed_sequence(ST_PackedSequence sequence,
+                                  int batch_first,
+                                  double padding_value,
+                                  int64_t total_length,
+                                  ST_Tensor *output_out,
+                                  ST_Tensor *lengths_out) {
+    if (!sequence || !output_out || !lengths_out) {
+        set_error("smile_rnn_pad_packed_sequence: null argument");
+        return -1;
+    }
+    *output_out = nullptr;
+    *lengths_out = nullptr;
+    ST_TRY_BEGIN
+        std::optional<int64_t> total_len =
+            (total_length > 0) ? std::optional<int64_t>(total_length) : std::nullopt;
+        auto [padded, lengths] = torch::nn::utils::rnn::pad_packed_sequence(
+            sequence->ps,
+            batch_first != 0,
+            padding_value,
+            total_len);
+        auto *out_ptr = new ST_Tensor_{ std::move(padded) };
+        try {
+            *lengths_out = new ST_Tensor_{ std::move(lengths) };
+        } catch (...) {
+            delete out_ptr;
+            throw;
+        }
+        *output_out = out_ptr;
+        return 0;
+    ST_TRY_END
+    return -1;
+}
+
+ST_PackedSequence smile_rnn_pack_sequence(ST_TensorVec sequences,
+                                          int enforce_sorted) {
+    if (!sequences || sequences->vec.empty()) {
+        set_error("smile_rnn_pack_sequence: null or empty sequences");
+        return nullptr;
+    }
+    ST_TRY_BEGIN
+        auto packed = torch::nn::utils::rnn::pack_sequence(
+            sequences->vec, enforce_sorted != 0);
+        return new ST_PackedSequence_{ std::move(packed) };
+    ST_TRY_END
+    return nullptr;
+}
+
+ST_Tensor smile_rnn_pad_sequence(ST_TensorVec sequences,
+                                 int batch_first,
+                                 double padding_value,
+                                 const char *padding_side) {
+    if (!sequences || sequences->vec.empty()) {
+        set_error("smile_rnn_pad_sequence: null or empty sequences");
+        return nullptr;
+    }
+    ST_TRY_BEGIN
+        std::string_view side = padding_side ? std::string_view(padding_side)
+                                             : std::string_view("right");
+        return new ST_Tensor_{
+            torch::nn::utils::rnn::pad_sequence(
+                sequences->vec, batch_first != 0, padding_value, side)
+        };
+    ST_TRY_END
+    return nullptr;
+}
+
+int smile_gru_forward_packed(ST_GRU g,
+                             ST_PackedSequence input,
+                             ST_Tensor hx,
+                             ST_PackedSequence *output_out,
+                             ST_Tensor *hn_out) {
+    if (!g || !input || !output_out) {
+        set_error("smile_gru_forward_packed: null argument");
+        return -1;
+    }
+    *output_out = nullptr;
+    if (hn_out) *hn_out = nullptr;
+    ST_TRY_BEGIN
+        at::Tensor h0;
+        if (hx && hx->t.defined()) {
+            if (hx->t.dim() != 3) {
+                set_error("For PackedSequence input, h_0 must be 3D, got "
+                          + std::to_string(hx->t.dim()) + "D");
+                return -1;
+            }
+            h0 = hx->t;
+        }
+        auto [out_ps, hn] = g->mod->forward_with_packed_input(input->ps, h0);
+        auto *out_ptr = new ST_PackedSequence_{ std::move(out_ps) };
+        if (hn_out) {
+            try {
+                *hn_out = new ST_Tensor_{ std::move(hn) };
+            } catch (...) {
+                delete out_ptr;
+                throw;
+            }
+        }
+        *output_out = out_ptr;
+        return 0;
+    ST_TRY_END
+    return -1;
 }
 
 // =============================================================================

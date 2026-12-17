@@ -48,7 +48,7 @@ public abstract class ModuleLayer implements Layer, AutoCloseable {
     final MemorySegment module;
     /** Releases the native handles once this layer becomes unreachable. */
     private final Cleaner.Cleanable cleanable;
-    private boolean closed;
+    private volatile boolean closed;
 
     /**
      * Constructor.
@@ -60,8 +60,27 @@ public abstract class ModuleLayer implements Layer, AutoCloseable {
         this.cleanable = Native.CLEANER.register(this, handles.cleanup());
     }
 
+    /**
+     * Returns {@code true} if {@link #close()} has been called on this layer.
+     * @return {@code true} if closed.
+     */
+    boolean isClosed() {
+        return closed;
+    }
+
+    /**
+     * Verifies this layer has not been closed before crossing into native code.
+     * @throws IllegalStateException if this layer has already been closed.
+     */
+    void ensureOpen() {
+        if (closed) {
+            throw new IllegalStateException(getClass().getSimpleName() + " is closed");
+        }
+    }
+
     @Override
     public MemorySegment module() {
+        ensureOpen();
         return module;
     }
 
@@ -79,6 +98,6 @@ public abstract class ModuleLayer implements Layer, AutoCloseable {
 
     @Override
     public String toString() {
-        return name();
+        return closed ? getClass().getSimpleName() + "(closed)" : name();
     }
 }

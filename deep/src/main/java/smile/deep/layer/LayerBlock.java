@@ -107,6 +107,7 @@ public abstract class LayerBlock implements Layer {
      * Returns true if the layer block is in training mode.
      * @return true if the layer block is in training mode.
      */
+    @Override
     public boolean isTraining() {
         return smile_module_is_training(module) != 0;
     }
@@ -114,6 +115,7 @@ public abstract class LayerBlock implements Layer {
     /**
      * Sets the layer block in the training mode.
      */
+    @Override
     public void train() {
         smile_module_train(module, 1);
     }
@@ -121,6 +123,7 @@ public abstract class LayerBlock implements Layer {
     /**
      * Sets the layer block in the evaluation/inference mode.
      */
+    @Override
     public void eval() {
         smile_module_eval(module);
     }
