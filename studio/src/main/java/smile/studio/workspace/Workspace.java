@@ -578,7 +578,7 @@ public class Workspace extends JSplitPane {
      * Opens a service {@link ProcessPanel} tab in {@link #editorTabs}, keeping
      * {@code Bot Activities} focused if it is currently the active tab.
      *
-     * @param title the tab title (e.g. {@code "Inference Service"} or {@code "Agent Hub"}).
+     * @param title the tab title (e.g. {@code "Serve Engine"} or {@code "Agent Hub"}).
      * @param panel the process output panel.
      */
     public void openServicePanel(String title, ProcessPanel panel) {
@@ -588,7 +588,7 @@ public class Workspace extends JSplitPane {
     /**
      * Opens a service {@link ProcessPanel} tab in {@link #editorTabs}.
      *
-     * @param title  the tab title (e.g. {@code "Inference Service"} or {@code "Agent Hub"}).
+     * @param title  the tab title (e.g. {@code "Serve Engine"} or {@code "Agent Hub"}).
      * @param panel  the process output panel.
      * @param select whether to make the tab the selected tab. A background attach
      *               passes {@code false} so an engine appearing elsewhere does not

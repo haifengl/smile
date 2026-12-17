@@ -50,10 +50,16 @@ public class SearchResourceBundleTest {
             Locale.FRANCE,
             Locale.of("es", "ES"));
 
-    /** Keys the Find and Replace menu and Agent Hub menu read at runtime. */
+    /** Keys the Find and Replace, Serve, and Agent Hub menus read at runtime. */
     private static final List<String> REQUIRED_KEYS = List.of(
             "AutoSave", "DarkTheme",
             "FindMenu", "Search", "NoActiveFile", "Find", "Replace",
+            "Inference", "StartInference", "StopInference", "RestartInference",
+            "InferenceHealth", "InferenceMetrics", "LoadModel", "ReloadModel",
+            "UnloadModel", "OpenInferenceUI", "InferenceNotRunning",
+            "InferenceStarted", "InferenceStopped", "InferenceStartFailed",
+            "InferenceAttached", "InferenceDriftTitle", "InferenceDriftMessage",
+            "InferenceRemoteManagement", "InferenceNoModels",
             "AgentHub", "StartAgentHub", "StopAgentHub", "RestartAgentHub",
             "ConfigureBots", "BotActivity", "AgentHubNotRunning",
             "AgentHubStarted", "AgentHubStopped", "AgentHubStartFailed");
@@ -240,7 +246,26 @@ public class SearchResourceBundleTest {
 
     /** Keys the KernelExplorer reads when confirming a destructive action on a shared engine. */
     private static final List<String> KERNEL_EXPLORER_UNLOAD_KEYS = List.of(
-            "UnloadAttachedTitle", "UnloadAttachedMessage");
+            "UnloadAttachedTitle", "UnloadAttachedMessage", "InferenceRemoteManagement");
+
+    @Test
+    public void testServeEngineBrandingAcrossBundles() {
+        System.out.println("Studio bundles: Serve menu and Serve Engine labels match product branding");
+        // Given / When / Then: menu and tab titles use "Serve" and "Serve Engine" across all locales.
+        for (Locale locale : LOCALES) {
+            ResourceBundle studio = ResourceBundle.getBundle(SmileStudio.class.getName(), locale);
+            assertEquals("Serve", studio.getString("Inference"), locale + " Serve menu title");
+            assertTrue(studio.getString("StartInference").contains("Serve Engine"), locale + " StartInference");
+            assertTrue(studio.getString("StopInference").contains("Serve Engine"), locale + " StopInference");
+            assertTrue(studio.getString("RestartInference").contains("Serve Engine"), locale + " RestartInference");
+
+            ResourceBundle workspace = ResourceBundle.getBundle(Workspace.class.getName(), locale);
+            assertEquals("Serve Engine", workspace.getString("InferenceServiceTab"), locale + " Workspace tab title");
+
+            ResourceBundle settings = ResourceBundle.getBundle(SettingsDialog.class.getName(), locale);
+            assertEquals("Serve Engine", settings.getString("TabInferenceServer"), locale + " Settings tab title");
+        }
+    }
 
     private static void assertBundleKeysPresent(String baseName, List<String> keys) {
         ResourceBundle baseBundle = ResourceBundle.getBundle(baseName, Locale.ROOT);

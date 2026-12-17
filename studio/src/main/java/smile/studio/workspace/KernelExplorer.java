@@ -270,7 +270,7 @@ public class KernelExplorer extends JPanel {
             popup.add(openUiItem);
             popup.addSeparator();
 
-            JMenuItem loadItem = new JMenuItem("Load into Inference Service");
+            JMenuItem loadItem = new JMenuItem("Load into Serve Engine");
             loadItem.setEnabled(manageable);
             loadItem.addActionListener(ev -> loadModelAsync(modelFile.path(), false));
             popup.add(loadItem);
@@ -333,7 +333,7 @@ public class KernelExplorer extends JPanel {
                 var manager = ServeManager.getInstance();
                 var config = StudioConfig.inferenceServer();
                 if (!manager.isRunning()) {
-                    SmileStudio.setStatus(this, "Starting Inference Service…");
+                    SmileStudio.setStatus(this, "Starting Serve Engine…");
                     if (!manager.start(config.host(), config.port())) {
                         showError(bundle.getString("ServiceStartFailed"));
                         return;
@@ -352,7 +352,7 @@ public class KernelExplorer extends JPanel {
                 final String targetId = modelId;
                 SwingUtilities.invokeLater(() -> {
                     tree.repaint();
-                    SmileStudio.setStatus(this, "Loaded model '" + targetId + "' into Inference Service.");
+                    SmileStudio.setStatus(this, "Loaded model '" + targetId + "' into Serve Engine.");
                 });
 
                 if (openBrowser) {

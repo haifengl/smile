@@ -140,19 +140,19 @@ final class ServeSupport {
      * @return the text to display.
      */
     static String attachedPanelText(String baseUrl, List<String> models, String llm, String host) {
-        StringBuilder sb = new StringBuilder("[Inference Service] Attached to a running service at ")
+        StringBuilder sb = new StringBuilder("[Serve Engine] Attached to a running engine at ")
                 .append(baseUrl).append('\n');
         if (models == null || models.isEmpty()) {
-            sb.append("[Inference Service] No models are currently loaded.\n");
+            sb.append("[Serve Engine] No models are currently loaded.\n");
         } else {
-            sb.append("[Inference Service] Loaded models: ").append(String.join(", ", models)).append('\n');
+            sb.append("[Serve Engine] Loaded models: ").append(String.join(", ", models)).append('\n');
         }
         if (driftWarning(models, llm).isPresent()) {
-            sb.append("[Inference Service] The configured model '").append(llm)
+            sb.append("[Serve Engine] The configured model '").append(llm)
                     .append("' is not loaded in this engine.\n");
         }
         if (!LocalHosts.isLocalHost(host)) {
-            sb.append("[Inference Service] Remote engine: model load, reload, and unload are restricted to localhost.\n");
+            sb.append("[Serve Engine] Remote engine: model load, reload, and unload are restricted to localhost.\n");
         }
         return sb.toString();
     }

@@ -30,9 +30,9 @@
 8. [Kernel & Bots Explorers](#8-kernel--bots-explorers)
    - 8.1 [Inspecting Variables](#81-inspecting-variables)
    - 8.2 [Saving Models](#82-saving-models)
-   - 8.3 [Starting an Inference Service](#83-starting-an-inference-service)
-   - 8.4 [Inference Menu](#84-inference-menu)
-   - 8.5 [Inference Server Configuration](#85-inference-server-configuration)
+   - 8.3 [Starting Serve Engine](#83-starting-serve-engine)
+   - 8.4 [Serve Menu](#84-serve-menu)
+   - 8.5 [Serve Engine Configuration](#85-serve-engine-configuration)
    - 8.6 [Plugin Marketplace Configuration](#86-plugin-marketplace-configuration)
    - 8.7 [Bots Explorer & Agent Hub Workspace](#87-bots-explorer--agent-hub-workspace)
 9. [AI Agent Panel](#9-ai-agent-panel)
@@ -53,7 +53,7 @@
    - 9.15 [Reasoning Effort](#915-reasoning-effort)
    - 9.16 [Auto-Compact](#916-auto-compact)
 10. [Notepad](#10-notepad)
-11. [Settings — AI Services, Agent Hub, Inference Server & Email](#11-settings--ai-services-agent-hub-inference-server--email)
+11. [Settings — AI Services, Agent Hub, Serve Engine & Email](#11-settings--ai-services-agent-hub-serve-engine--email)
 12. [Status Bar](#12-status-bar)
 13. [Font Size](#13-font-size)
 14. [MCP (Model Context Protocol) Integration](#14-mcp-model-context-protocol-integration)
@@ -137,7 +137,7 @@ out what you want to do in natural language!
 
 ```
 ┌───────────────────────────────────────────────────────────────────────────┐
-│  Menu Bar:  File | Find | Cell | Inference | Agent Hub | Help             │
+│  Menu Bar:  File | Find | Cell | Serve | Agent Hub | Help                 │
 ├──────────────────────────────┬────────────────────────────────────────────┤
 │  Explorer Tabs               │  Agent Tabs                                │
 │  ┌─────────┬────────┬──────┐ │  🤝 Frank | 🎯 Steve | 📣 Julien | 💼 Mike │
@@ -442,13 +442,13 @@ dfWindow.setTitle("df");
 
 Double-click a **Models** leaf node to open a **Save dialog**. Studio serializes the selected model variable using `smile.io.Write.object(model, path)` and saves it to a `.sml` file. After saving, if the model is a `ClassificationModel` or `RegressionModel`, it is automatically registered under the **Services** node with its schema.
 
-### 8.3 Starting an Inference Service
+### 8.3 Starting Serve Engine
 
-Studio runs **one** inference service for the whole session, no matter how many
-models you train. The **Services** node contains a single **Inference Service**
+Studio runs **one** Serve Engine for the whole session, no matter how many
+models you train. The **Services** node contains a single **Serve Engine**
 child; every saved model appears beneath it as a load candidate.
 
-- **Double-click the Inference Service node** to open the **Start Service**
+- **Double-click the Serve Engine node** to open the **Start Serve Engine**
   dialog (host and port) and connect. The service starts empty.
 - **Double-click a saved model** to load it into the running service, connecting
   first if it is not already running. Loading a second model reuses the same JVM
@@ -488,20 +488,20 @@ destination, so the client connects to `127.0.0.1` instead. Any other configured
 Studio also polls the configured target in the background, so an engine started
 later from a terminal is picked up automatically without stealing focus.
 
-### 8.4 Inference Menu
+### 8.4 Serve Menu
 
-The **Inference** menu manages the service lifecycle:
+The **Serve** menu manages the Serve Engine lifecycle:
 
 | Item | Action |
 |------|--------|
-| **Start Inference Service** | Attach to an engine at the configured host and port, or start one |
-| **Stop Inference Service** | Stop an engine Studio started; detach from one it did not |
-| **Restart Inference Service** | Stop, then start again |
+| **Start Serve Engine** | Attach to an engine at the configured host and port, or start one |
+| **Stop Serve Engine** | Stop an engine Studio started; detach from one it did not |
+| **Restart Serve Engine** | Stop, then start again |
 | **Health** | Open `/q/health` in the browser |
 | **Metrics** | Open `/q/metrics` (Prometheus) in the browser |
 | **Open Web UI** | Open the service's web interface |
 
-### 8.5 Inference Server Configuration
+### 8.5 Serve Engine Configuration
 
 The service can be started automatically when Studio starts. Configure it in
 `studio.json`, read from `$SMILE_HOME/conf/studio.json` or `~/.smile/studio.json`
@@ -530,7 +530,7 @@ consulted, because a server binding is machine-wide):
 which is also where the agents look for `input/` and `output/`. The service is
 started only when `autoStart` is `true` **and** `modelPath` exists on disk; a
 project with no `model/` directory is left alone, and you can start the service
-later from the **Inference** menu or by double-clicking a model in the Kernel tree.
+later from the **Serve** menu or by double-clicking a model in the Kernel tree.
 `modelPath` is loaded only into an engine this session started; Studio never loads
 it into an engine it merely attached to.
 
@@ -538,7 +538,7 @@ If `llm` is configured but the engine Studio attached to is not serving that
 model, Studio attaches anyway and warns once, listing the models that *are*
 loaded. It never stops the engine, never swaps its model behind your back, and the
 warning is informational only: to load the configured model, use **Load into
-Inference Service** on the model in the Kernel tree. If the engine's catalog cannot
+Serve Engine** on the model in the Kernel tree. If the engine's catalog cannot
 be read at all, no warning is shown — a transient network failure is not reported
 as a model mismatch.
 
@@ -839,7 +839,7 @@ The **Notepad** is a text editor tab in the workspace, opened for non-notebook f
 
 ---
 
-## 11. Settings — AI Services, Agent Hub, Inference Server & Email
+## 11. Settings — AI Services, Agent Hub, Serve Engine & Email
 
 Open via **File > Settings…**. The Settings dialog is organized into four tabs:
 
@@ -867,10 +867,10 @@ Non-secret settings (`defaultService`, `defaultModel`, and the `services` list o
 Configure how Studio starts or attaches to **Agent Hub** (`smile hub`):
 - **Auto-start Agent Hub on launch** (default `true`), bind **Host** (`localhost`), **Port** (`8890`), **Admin Token** (stored in `SecretStore`), and **Keep Agent Hub running when Studio exits** (`keepAliveOnExit`).
 
-### 11.3 Inference Server Tab (`conf/studio.json`)
+### 11.3 Serve Engine Tab (`conf/studio.json`)
 
 Configure the built-in **SMILE Serve** instance:
-- **Auto-start Inference Server on launch**, **Host** (`localhost`), **Port** (`8888`), **Model Path** (`./model`), and **LLM Model (HF ID)** for local chat completions.
+- **Start Serve Engine when Studio starts**, **Host** (`localhost`), **Port** (`8888`), **Model Path** (`./model`), and **LLM Model (HF ID)** for local chat completions.
 
 ### 11.4 Email Accounts Tab (`conf/email.json`)
 
