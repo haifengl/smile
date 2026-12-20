@@ -309,6 +309,7 @@ public class WorkspaceStartupTest {
                         "architect",
                         "java-coder",
                         "python-coder",
+                        "ux-engineer",
                         "desktop-operator"),
                 Workspace.TAB_ORDER);
     }
