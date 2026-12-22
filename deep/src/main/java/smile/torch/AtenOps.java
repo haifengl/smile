@@ -41,6 +41,7 @@ public final class AtenOps {
     public static final String ROLL = "aten::roll";
     public static final String REFLECTION_PAD2D = "aten::reflection_pad2d";
     public static final String VIEW_AS_REAL = "aten::view_as_real";
+    public static final String VIEW_DTYPE = "aten::view.dtype";
     // matrix products
     public static final String BMM = "aten::bmm";
     public static final String EINSUM = "aten::einsum";
@@ -56,6 +57,13 @@ public final class AtenOps {
     public static final String CROSS_ENTROPY_LOSS = "aten::cross_entropy_loss";
     public static final String CTC_LOSS_INTLIST = "aten::ctc_loss.IntList";
     public static final String LOG_SOFTMAX_INT = "aten::log_softmax.int";
+
+    // random sampling (in place, with an optional generator)
+    public static final String UNIFORM_ = "aten::uniform_";
+    public static final String NORMAL_ = "aten::normal_";
+    public static final String RANDOM_FROM_ = "aten::random_.from";
+    public static final String BERNOULLI_FLOAT_ = "aten::bernoulli_.float";
+    public static final String MULTINOMIAL = "aten::multinomial";
 
     private AtenOps() {
     }

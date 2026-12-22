@@ -1206,6 +1206,28 @@ SMILE_API void smile_set_default_dtype(ST_DType dtype);
 /** Seeds the global RNG for reproducible sampling. */
 SMILE_API void smile_manual_seed(int64_t seed);
 
+/* Random generators (at::Generator). device_type follows ST_DeviceType; a negative index means the current device.
+ * A generator handle must be released with smile_generator_free, which leaves a default generator itself intact. */
+typedef struct ST_Generator_ *ST_Generator;
+
+/** A new, independent generator seeded with {@code seed}; NULL on error. */
+SMILE_API ST_Generator smile_generator_create(int device_type, int index, int64_t seed);
+/** A handle to the default (global) generator of a device; NULL on error. */
+SMILE_API ST_Generator smile_generator_default(int device_type, int index);
+SMILE_API void smile_generator_free(ST_Generator g);
+/** Reseeds the generator. Returns 0 on success. */
+SMILE_API int smile_generator_manual_seed(ST_Generator g, int64_t seed);
+/** The seed the generator was last seeded with. */
+SMILE_API int64_t smile_generator_initial_seed(ST_Generator g);
+/** The generator state as a 1-D uint8 CPU tensor; NULL on error. */
+SMILE_API ST_Tensor smile_generator_get_state(ST_Generator g);
+/** Restores a state returned by smile_generator_get_state on the same device type. Returns 0 on success. */
+SMILE_API int smile_generator_set_state(ST_Generator g, const uint8_t *state, int64_t n);
+
+/** torch.use_deterministic_algorithms, plus cuDNN deterministic mode. */
+SMILE_API void smile_set_deterministic(int on, int warn_only);
+SMILE_API int smile_is_deterministic(void);
+
 /* =========================================================================
  * Tensor parallelism (single-process multi-GPU collectives)
  * ========================================================================= */
@@ -1636,6 +1658,9 @@ SMILE_API void smile_aten_args_push_ints(ST_AtenArgs args, const int64_t *v, int
 SMILE_API void smile_aten_args_push_tensors(ST_AtenArgs args, const ST_Tensor *v, int64_t n);
 /** Pushes a Tensor?[] argument (null handles become None), as taken by aten::index. */
 SMILE_API void smile_aten_args_push_opt_tensors(ST_AtenArgs args, const ST_Tensor *v, int64_t n);
+/** Appends a torch.Generator argument. */
+SMILE_API void smile_aten_args_push_generator(ST_AtenArgs a, ST_Generator g);
+
 /**
  * Runs the operator. Returns the number of tensor outputs written to {@code outputs} (at most {@code max_outputs}),
  * or -1 on error (see smile_last_error).

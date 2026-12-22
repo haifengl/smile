@@ -77,6 +77,8 @@ public final class Aten {
                 FunctionDescriptor.ofVoid(ValueLayout.ADDRESS, ValueLayout.ADDRESS, ValueLayout.JAVA_LONG));
         static final MethodHandle OPT_TENSORS = h("smile_aten_args_push_opt_tensors",
                 FunctionDescriptor.ofVoid(ValueLayout.ADDRESS, ValueLayout.ADDRESS, ValueLayout.JAVA_LONG));
+        static final MethodHandle GENERATOR = h("smile_aten_args_push_generator",
+                FunctionDescriptor.ofVoid(ValueLayout.ADDRESS, ValueLayout.ADDRESS));
         static final MethodHandle CALL = h("smile_aten_call", FunctionDescriptor.of(ValueLayout.JAVA_INT,
                 ValueLayout.ADDRESS, ValueLayout.ADDRESS, ValueLayout.ADDRESS, ValueLayout.ADDRESS, ValueLayout.JAVA_INT));
 
@@ -255,6 +257,12 @@ public final class Aten {
         switch (arg) {
             case null -> B.NONE.invokeExact(a);
             case Tensor t -> B.TENSOR.invokeExact(a, t.handle());
+            case smile.deep.Generator g -> {
+                if (B.GENERATOR == null) {
+                    throw new UnsupportedOperationException("smile_aten_args_push_generator is not available");
+                }
+                B.GENERATOR.invokeExact(a, g.handle());
+            }
             case Boolean b -> B.BOOL.invokeExact(a, b ? 1 : 0);
             case Integer i -> B.INT.invokeExact(a, (long) i);
             case Long l -> B.INT.invokeExact(a, (long) l);

@@ -3061,6 +3061,74 @@ public class Tensor implements AutoCloseable {
         return factory(Tensor::onesNative, options, shape);
     }
 
+    /** A tensor of the given shape on the generator's device, to be filled in place. */
+    private static Tensor blank(smile.deep.Generator generator, ScalarType dtype, long[] shape) {
+        var options = new Options().device(generator.device());
+        if (dtype != null) options.dtype(dtype);
+        return zeros(options, shape);
+    }
+
+    /**
+     * Returns a tensor of uniform random numbers in [0, 1) drawn from a generator, on its device.
+     * @param generator the random number generator.
+     * @param shape the tensor shape.
+     * @return the tensor.
+     */
+    public static Tensor rand(smile.deep.Generator generator, long... shape) {
+        Tensor t = blank(generator, defaultOptions == null ? null : defaultOptions.dtype, shape);
+        smile.torch.Aten.one(smile.torch.AtenOps.UNIFORM_, t, 0.0, 1.0, generator).close();
+        return t;
+    }
+
+    /**
+     * Returns a tensor of standard normal random numbers drawn from a generator, on its device.
+     * @param generator the random number generator.
+     * @param shape the tensor shape.
+     * @return the tensor.
+     */
+    public static Tensor randn(smile.deep.Generator generator, long... shape) {
+        Tensor t = blank(generator, defaultOptions == null ? null : defaultOptions.dtype, shape);
+        smile.torch.Aten.one(smile.torch.AtenOps.NORMAL_, t, 0.0, 1.0, generator).close();
+        return t;
+    }
+
+    /**
+     * Returns a tensor of random integers in [low, high) drawn from a generator, on its device.
+     * @param generator the random number generator.
+     * @param low the inclusive lower bound.
+     * @param high the exclusive upper bound.
+     * @param shape the tensor shape.
+     * @return an int64 tensor.
+     */
+    public static Tensor randint(smile.deep.Generator generator, long low, long high, long... shape) {
+        if (low >= high) throw new IllegalArgumentException("low must be less than high: " + low + " >= " + high);
+        Tensor t = blank(generator, ScalarType.Int64, shape);
+        smile.torch.Aten.one(smile.torch.AtenOps.RANDOM_FROM_, t, low, high, generator).close();
+        return t;
+    }
+
+    /**
+     * Fills this tensor in place with ones with probability p and zeros otherwise, drawing from a generator.
+     * @param p the probability of one.
+     * @param generator a generator on the device of this tensor.
+     * @return this tensor.
+     */
+    public Tensor bernoulli_(double p, smile.deep.Generator generator) {
+        smile.torch.Aten.one(smile.torch.AtenOps.BERNOULLI_FLOAT_, this, p, generator).close();
+        return this;
+    }
+
+    /**
+     * Draws indices from the multinomial distribution given by the weights in this vector or the rows of this matrix.
+     * @param numSamples the number of draws per distribution.
+     * @param replacement whether an index may be drawn more than once.
+     * @param generator a generator on the device of this tensor.
+     * @return an int64 tensor of indices.
+     */
+    public Tensor multinomial(long numSamples, boolean replacement, smile.deep.Generator generator) {
+        return smile.torch.Aten.one(smile.torch.AtenOps.MULTINOMIAL, this, numSamples, replacement, generator);
+    }
+
     /**
      * Returns a tensor filled with values drawn from a uniform distribution on [0, 1).
      * @param shape the dimensional shape of the resulting tensor.

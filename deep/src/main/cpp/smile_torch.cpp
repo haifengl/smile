@@ -2775,6 +2775,98 @@ void smile_manual_seed(int64_t seed) {
     ST_TRY_BEGIN torch::manual_seed(static_cast<uint64_t>(seed)); ST_TRY_END
 }
 
+} // extern "C"
+
+struct ST_Generator_ { at::Generator g; };
+
+// The default generator of a device, initializing the backend if needed.
+static at::Generator default_generator(int device_type, int index) {
+    const auto type = static_cast<c10::DeviceType>(device_type);
+    at::globalContext().lazyInitDevice(type);
+#ifdef USE_CUDA
+    if (type == c10::DeviceType::CUDA && index < 0) index = at::cuda::current_device();
+#endif
+    if (type == c10::DeviceType::CPU) return at::globalContext().defaultGenerator(c10::Device(type));
+    return at::globalContext().defaultGenerator(
+        c10::Device(type, static_cast<c10::DeviceIndex>(index < 0 ? 0 : index)));
+}
+
+extern "C" {
+
+ST_Generator smile_generator_create(int device_type, int index, int64_t seed) {
+    ST_TRY_BEGIN
+        const at::Generator def = default_generator(device_type, index);
+        at::Generator g;
+        {
+            std::lock_guard<std::mutex> lock(const_cast<at::Generator &>(def).mutex());
+            g = def.clone();
+        }
+        g.set_current_seed(static_cast<uint64_t>(seed));
+        return new ST_Generator_{ g };
+    ST_TRY_END
+    return nullptr;
+}
+
+ST_Generator smile_generator_default(int device_type, int index) {
+    ST_TRY_BEGIN
+        return new ST_Generator_{ default_generator(device_type, index) };
+    ST_TRY_END
+    return nullptr;
+}
+
+void smile_generator_free(ST_Generator g) { delete g; }
+
+int smile_generator_manual_seed(ST_Generator g, int64_t seed) {
+    if (!g) { set_error("smile_generator_manual_seed: null generator"); return -1; }
+    ST_TRY_BEGIN
+        std::lock_guard<std::mutex> lock(g->g.mutex());
+        g->g.set_current_seed(static_cast<uint64_t>(seed));
+        return 0;
+    ST_TRY_END
+    return -1;
+}
+
+int64_t smile_generator_initial_seed(ST_Generator g) {
+    if (!g) { set_error("smile_generator_initial_seed: null generator"); return 0; }
+    ST_TRY_BEGIN
+        std::lock_guard<std::mutex> lock(g->g.mutex());
+        return static_cast<int64_t>(g->g.current_seed());
+    ST_TRY_END
+    return 0;
+}
+
+ST_Tensor smile_generator_get_state(ST_Generator g) {
+    if (!g) { set_error("smile_generator_get_state: null generator"); return nullptr; }
+    ST_TRY_BEGIN
+        std::lock_guard<std::mutex> lock(g->g.mutex());
+        return new ST_Tensor_{ g->g.get_state() };
+    ST_TRY_END
+    return nullptr;
+}
+
+int smile_generator_set_state(ST_Generator g, const uint8_t *state, int64_t n) {
+    if (!g || !state || n <= 0) { set_error("smile_generator_set_state: invalid arguments"); return -1; }
+    ST_TRY_BEGIN
+        auto t = at::empty({n}, at::TensorOptions().dtype(at::kByte));
+        std::memcpy(t.mutable_data_ptr<uint8_t>(), state, static_cast<size_t>(n));
+        std::lock_guard<std::mutex> lock(g->g.mutex());
+        g->g.set_state(t);
+        return 0;
+    ST_TRY_END
+    return -1;
+}
+
+void smile_set_deterministic(int on, int warn_only) {
+    ST_TRY_BEGIN
+        at::globalContext().setDeterministicAlgorithms(on != 0, warn_only != 0);
+        at::globalContext().setDeterministicCuDNN(on != 0);
+    ST_TRY_END
+}
+
+int smile_is_deterministic(void) {
+    return at::globalContext().deterministicAlgorithms() ? 1 : 0;
+}
+
 // =============================================================================
 // Tensor parallelism collectives (NCCL primary, peer-copy fallback)
 // =============================================================================
@@ -4201,6 +4293,9 @@ struct ST_AtenArgs_ { std::vector<c10::IValue> v; };
 
 ST_AtenArgs smile_aten_args_create(void) { return new ST_AtenArgs_{}; }
 void smile_aten_args_free(ST_AtenArgs a) { delete a; }
+void smile_aten_args_push_generator(ST_AtenArgs a, ST_Generator g) {
+    a->v.emplace_back(g ? c10::IValue(g->g) : c10::IValue());
+}
 void smile_aten_args_push_tensor(ST_AtenArgs a, ST_Tensor t) {
     if (t) a->v.emplace_back(t->t); else a->v.emplace_back();
 }
