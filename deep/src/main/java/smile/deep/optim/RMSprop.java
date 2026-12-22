@@ -19,7 +19,6 @@ package smile.deep.optim;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
-import smile.deep.Optimizer;
 import smile.deep.tensor.Tensor;
 
 /**
@@ -27,7 +26,7 @@ import smile.deep.tensor.Tensor;
  *
  * @author Haifeng Li
  */
-public class RMSprop extends Optimizer {
+public class RMSprop extends SlotOptimizer {
     /**
      * Constructor.
      * @param groups the parameter groups.
@@ -45,13 +44,6 @@ public class RMSprop extends Optimizer {
         options.put("momentum", 0.0);
         options.put("centered", 0.0);
         return options;
-    }
-
-    private static Tensor[] slot(State[] states, String name, Tensor[] like, java.util.function.UnaryOperator<Tensor> init) {
-        return Slots.of(new Slots.Access() {
-            @Override public Tensor get(int i) { return states[i].get(name); }
-            @Override public Tensor put(int i, Tensor t) { return states[i].put(name, t); }
-        }, like, init);
     }
 
     @Override

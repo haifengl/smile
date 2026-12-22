@@ -19,7 +19,6 @@ package smile.deep.optim;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
-import smile.deep.Optimizer;
 import smile.deep.tensor.Tensor;
 
 /**
@@ -28,7 +27,7 @@ import smile.deep.tensor.Tensor;
  *
  * @author Haifeng Li
  */
-public class AdamW extends Optimizer {
+public class AdamW extends SlotOptimizer {
     /**
      * Constructor.
      * @param groups the parameter groups.
@@ -51,13 +50,6 @@ public class AdamW extends Optimizer {
     /** Whether weight decay is applied to the parameters instead of being added to the gradients. */
     private boolean decoupled() {
         return true;
-    }
-
-    private static Tensor[] slot(State[] states, String name, Tensor[] like, java.util.function.UnaryOperator<Tensor> init) {
-        return Slots.of(new Slots.Access() {
-            @Override public Tensor get(int i) { return states[i].get(name); }
-            @Override public Tensor put(int i, Tensor t) { return states[i].put(name, t); }
-        }, like, init);
     }
 
     @Override

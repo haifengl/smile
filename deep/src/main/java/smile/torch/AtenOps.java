@@ -79,6 +79,23 @@ public final class AtenOps {
     public static final String FOREACH_ADDCDIV_ = "aten::_foreach_addcdiv_.Scalar";
     public static final String FOREACH_SQRT = "aten::_foreach_sqrt";
     public static final String FOREACH_MAXIMUM_ = "aten::_foreach_maximum_.List";
+    public static final String DOT = "aten::dot";
+    public static final String ADD_ = "aten::add_.Tensor";
+    public static final String SUB_TENSOR = "aten::sub.Tensor";
+    public static final String MUL_SCALAR = "aten::mul.Scalar";
+    public static final String NEG = "aten::neg";
+    public static final String ABS = "aten::abs";
+    public static final String AMAX = "aten::amax";
+    public static final String SUM = "aten::sum";
+    public static final String COPY_ = "aten::copy_";
+    public static final String RESHAPE = "aten::reshape";
+    public static final String NARROW = "aten::narrow";
+    public static final String FOREACH_ADD_SCALAR = "aten::_foreach_add.Scalar";
+    public static final String FOREACH_MUL = "aten::_foreach_mul.Scalar";
+    public static final String FOREACH_MUL_LIST_ = "aten::_foreach_mul_.List";
+    public static final String FOREACH_DIV_LIST_ = "aten::_foreach_div_.List";
+    public static final String FOREACH_ABS = "aten::_foreach_abs";
+    public static final String FOREACH_SIGN = "aten::_foreach_sign";
 
     private AtenOps() {
     }

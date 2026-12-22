@@ -72,6 +72,30 @@ final class Foreach {
         return Aten.call(AtenOps.FOREACH_SQRT, (Object) x);
     }
 
+    static Tensor[] addScalar(Tensor[] x, double value) {
+        return Aten.call(AtenOps.FOREACH_ADD_SCALAR, x, value);
+    }
+
+    static Tensor[] mul(Tensor[] x, double value) {
+        return Aten.call(AtenOps.FOREACH_MUL, x, value);
+    }
+
+    static void mul_(Tensor[] x, Tensor[] y) {
+        run(AtenOps.FOREACH_MUL_LIST_, x, y);
+    }
+
+    static void div_(Tensor[] x, Tensor[] y) {
+        run(AtenOps.FOREACH_DIV_LIST_, x, y);
+    }
+
+    static Tensor[] abs(Tensor[] x) {
+        return Aten.call(AtenOps.FOREACH_ABS, (Object) x);
+    }
+
+    static Tensor[] sign(Tensor[] x) {
+        return Aten.call(AtenOps.FOREACH_SIGN, (Object) x);
+    }
+
     static void maximum_(Tensor[] x, Tensor[] y) {
         run(AtenOps.FOREACH_MAXIMUM_, x, y);
     }

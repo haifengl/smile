@@ -30,6 +30,7 @@ import smile.deep.layer.SequentialBlock;
 import smile.deep.tensor.Device;
 import smile.deep.tensor.SafeTensors;
 import smile.deep.tensor.Tensor;
+import smile.util.AutoScope;
 
 import static org.junit.jupiter.api.Assertions.*;
 
@@ -44,12 +45,15 @@ public class OptimizerTest {
     }
 
     private static void step(SequentialBlock net, Optimizer optimizer) {
-        try (var x = Tensor.of(new float[]{1, 2, 3, -1, 0, 1, 2, -2, 0.5f, 0, 1, -1}, 4, 3);
-             var out = net.apply(x); var s = out.mul(out); var loss = s.mean()) {
+        optimizer.step(() -> {
             optimizer.zeroGrad(true);
-            loss.backward();
-            optimizer.step();
-        }
+            try (var x = Tensor.of(new float[]{1, 2, 3, -1, 0, 1, 2, -2, 0.5f, 0, 1, -1}, 4, 3);
+                 var out = net.apply(x); var s = out.mul(out)) {
+                var loss = s.mean();
+                loss.backward();
+                return loss;
+            }
+        });
     }
 
     private static float[] values(SequentialBlock net) {
@@ -120,14 +124,26 @@ public class OptimizerTest {
         }
     }
 
-    @Test
-    void testGivenSavedStateThenAResumedRunMatchesAnUninterruptedOne(@TempDir Path dir) throws IOException {
-        List<BiFunction<SequentialBlock, Double, Optimizer>> factories = List.of(
+    private static List<BiFunction<SequentialBlock, Double, Optimizer>> factories() {
+        return List.of(
                 (n, lr) -> Optimizer.sgd(n, lr).option("momentum", 0.9).build(),
                 (n, lr) -> Optimizer.adam(n, lr).option("amsgrad", 1).build(),
                 (n, lr) -> Optimizer.adamW(n, lr).build(),
-                (n, lr) -> Optimizer.rmsprop(n, lr).option("momentum", 0.5).option("centered", 1).build());
-        for (var factory : factories) {
+                (n, lr) -> Optimizer.rmsprop(n, lr).option("momentum", 0.5).option("centered", 1).build(),
+                (n, lr) -> Optimizer.adagrad(n, lr).option("initial_accumulator_value", 0.1).build(),
+                (n, lr) -> Optimizer.adadelta(n, lr).build(),
+                (n, lr) -> Optimizer.adamax(n, lr).build(),
+                (n, lr) -> Optimizer.nadam(n, lr).build(),
+                (n, lr) -> Optimizer.radam(n, lr).build(),
+                (n, lr) -> Optimizer.lion(n, lr).build(),
+                // a history shorter than the run, so that the ring buffer wraps around
+                (n, lr) -> Optimizer.lbfgs(n, lr).option("max_iter", 3).option("history_size", 4)
+                        .option("strong_wolfe", 1).build());
+    }
+
+    @Test
+    void testGivenSavedStateThenAResumedRunMatchesAnUninterruptedOne(@TempDir Path dir) throws IOException {
+        for (var factory : factories()) {
             var full = net();
             var first = net();
             first.loadWeights(full.weights(), true);
@@ -169,6 +185,36 @@ public class OptimizerTest {
                     () -> Optimizer.adam(Layer.linear(2, 2), 0.01).build().loadState(state));
         }
         assertArrayEquals(new double[]{0.02}, sgd.learningRates());
+    }
+
+    @Test
+    void testGivenLbfgsThenItTakesOneGroupAndNeedsAClosure() {
+        var net = net();
+        var optimizer = Optimizer.lbfgs(net, 1).build();
+        assertThrows(UnsupportedOperationException.class, optimizer::step);
+        assertThrows(IllegalArgumentException.class,
+                () -> Optimizer.lbfgs(net, 1).group(Parameters.NamedParameter::isBias, g -> {}).build());
+    }
+
+    @Test
+    void testGivenACallerScopeThenLbfgsStateOutlivesIt() {
+        var net = net();
+        var optimizer = Optimizer.lbfgs(net, 1).option("strong_wolfe", 1).build();
+        for (int i = 0; i < 3; i++) {
+            var scope = new AutoScope();
+            Tensor.push(scope);
+            try {
+                step(net, optimizer);
+            } finally {
+                Tensor.pop();
+            }
+        }
+        try (var state = optimizer.state()) {
+            assertTrue(state.tensors().containsKey("0.d"));
+            assertTrue(state.tensors().containsKey("0.s.0"));
+            state.tensors().values().forEach(t -> t.floatArray());
+        }
+        optimizer.close();
     }
 
     @Test

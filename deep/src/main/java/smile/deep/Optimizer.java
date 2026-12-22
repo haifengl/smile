@@ -17,6 +17,7 @@
 package smile.deep;
 
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.HashSet;
 import java.util.IdentityHashMap;
 import java.util.LinkedHashMap;
@@ -49,6 +50,29 @@ public abstract class Optimizer implements AutoCloseable {
     protected static final class State {
         private long step;
         private final Map<String, Tensor> slots = new LinkedHashMap<>();
+        private final Map<String, Double> values = new LinkedHashMap<>();
+
+        private State() {
+        }
+
+        /**
+         * Returns a state scalar.
+         * @param name the name.
+         * @param otherwise the value if it has not been set.
+         * @return the value.
+         */
+        public double value(String name, double otherwise) {
+            return values.getOrDefault(name, otherwise);
+        }
+
+        /**
+         * Stores a state scalar.
+         * @param name the name, other than "step".
+         * @param value the value.
+         */
+        public void set(String name, double value) {
+            values.put(name, value);
+        }
 
         /**
          * Returns a state tensor.
@@ -79,7 +103,7 @@ public abstract class Optimizer implements AutoCloseable {
     }
 
     /** Parameters that can be updated together by one multi-tensor kernel. */
-    private record Bucket(long step, String device, String dtype, Set<String> slots) {
+    private record Bucket(long step, String device, String dtype, Set<String> slots, Map<String, Double> values) {
     }
 
     private final List<ParamGroup> groups;
@@ -118,6 +142,29 @@ public abstract class Optimizer implements AutoCloseable {
      */
     protected abstract void update(ParamGroup group, Tensor[] params, Tensor[] grads, State[] states, long step);
 
+    /**
+     * Returns the state of a parameter, creating it on first use. For algorithms that override {@link #step}.
+     *
+     * @param parameter a parameter of one of the groups.
+     * @return its state.
+     */
+    protected State state(Tensor parameter) {
+        return states.computeIfAbsent(parameter, key -> new State());
+    }
+
+    /**
+     * Returns whether a tensor given to {@link #loadState} can be a state slot of a parameter. By default it must
+     * have the shape of the parameter.
+     *
+     * @param parameter the parameter.
+     * @param slot the slot name.
+     * @param tensor the tensor.
+     * @return true if the tensor fits.
+     */
+    protected boolean fits(Tensor parameter, String slot, Tensor tensor) {
+        return Arrays.equals(parameter.shape(), tensor.shape());
+    }
+
     /** Updates the parameters that have a gradient. */
     public void step() {
         AutoScope scope = new AutoScope();
@@ -133,7 +180,7 @@ public abstract class Optimizer implements AutoCloseable {
                     pending.put(p, state);
                     Device device = p.device();
                     var bucket = new Bucket(state.step + 1, device.type() + ":" + device.index(), p.dtype().name(),
-                            Set.copyOf(state.slots.keySet()));
+                            Set.copyOf(state.slots.keySet()), Map.copyOf(state.values));
                     buckets.computeIfAbsent(bucket, key -> new ArrayList<>()).add(new Tensor[]{p, grad});
                 }
                 buckets.forEach((bucket, list) -> {
@@ -229,6 +276,9 @@ public abstract class Optimizer implements AutoCloseable {
                 State state = states.get(p);
                 if (state != null) {
                     scalars.put(index + ".step", Long.toString(state.step));
+                    for (var value : state.values.entrySet()) {
+                        scalars.put(index + "." + value.getKey(), Double.toString(value.getValue()));
+                    }
                     for (var slot : state.slots.entrySet()) {
                         Tensor copy = Aten.one(AtenOps.CLONE, slot.getValue());
                         copy.detachFromScopes();
@@ -266,7 +316,7 @@ public abstract class Optimizer implements AutoCloseable {
             String key = entry.getKey();
             int index = Integer.parseInt(key.substring(0, key.indexOf('.')));
             require(index >= 0 && index < params.size()
-                            && java.util.Arrays.equals(params.get(index).shape(), entry.getValue().shape())
+                            && fits(params.get(index), key.substring(key.indexOf('.') + 1), entry.getValue())
                             && scalars.containsKey(index + ".step"),
                     "State tensor does not fit the parameters: " + key);
         }
@@ -284,6 +334,12 @@ public abstract class Optimizer implements AutoCloseable {
             if (step == null) continue;
             State s = new State();
             s.step = Long.parseLong(step);
+            String prefix = i + ".";
+            scalars.forEach((key, value) -> {
+                if (key.startsWith(prefix) && !key.equals(prefix + "step")) {
+                    s.values.put(key.substring(prefix.length()), Double.parseDouble(value));
+                }
+            });
             states.put(params.get(i), s);
         }
         state.tensors().forEach((key, tensor) -> {
@@ -421,6 +477,76 @@ public abstract class Optimizer implements AutoCloseable {
      */
     public static Builder<RMSprop> rmsprop(Layer layer, double lr) {
         return new Builder<>(layer, lr, RMSprop::new);
+    }
+
+    /**
+     * Returns a builder of Adagrad.
+     * @param layer the module to optimize.
+     * @param lr the learning rate.
+     * @return the builder.
+     */
+    public static Builder<Adagrad> adagrad(Layer layer, double lr) {
+        return new Builder<>(layer, lr, Adagrad::new);
+    }
+
+    /**
+     * Returns a builder of Adadelta.
+     * @param layer the module to optimize.
+     * @param lr the learning rate.
+     * @return the builder.
+     */
+    public static Builder<Adadelta> adadelta(Layer layer, double lr) {
+        return new Builder<>(layer, lr, Adadelta::new);
+    }
+
+    /**
+     * Returns a builder of Adamax.
+     * @param layer the module to optimize.
+     * @param lr the learning rate.
+     * @return the builder.
+     */
+    public static Builder<Adamax> adamax(Layer layer, double lr) {
+        return new Builder<>(layer, lr, Adamax::new);
+    }
+
+    /**
+     * Returns a builder of NAdam.
+     * @param layer the module to optimize.
+     * @param lr the learning rate.
+     * @return the builder.
+     */
+    public static Builder<NAdam> nadam(Layer layer, double lr) {
+        return new Builder<>(layer, lr, NAdam::new);
+    }
+
+    /**
+     * Returns a builder of RAdam.
+     * @param layer the module to optimize.
+     * @param lr the learning rate.
+     * @return the builder.
+     */
+    public static Builder<RAdam> radam(Layer layer, double lr) {
+        return new Builder<>(layer, lr, RAdam::new);
+    }
+
+    /**
+     * Returns a builder of Lion.
+     * @param layer the module to optimize.
+     * @param lr the learning rate.
+     * @return the builder.
+     */
+    public static Builder<Lion> lion(Layer layer, double lr) {
+        return new Builder<>(layer, lr, Lion::new);
+    }
+
+    /**
+     * Returns a builder of L-BFGS, which takes a single group and is stepped with a closure.
+     * @param layer the module to optimize.
+     * @param lr the learning rate.
+     * @return the builder.
+     */
+    public static Builder<LBFGS> lbfgs(Layer layer, double lr) {
+        return new Builder<>(layer, lr, LBFGS::new);
     }
 
     /**

@@ -24,12 +24,15 @@ import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.MethodSource;
+import smile.deep.CUDA;
 import smile.deep.Model;
 import smile.deep.Optimizer;
 import smile.deep.layer.Layer;
 import smile.deep.layer.SequentialBlock;
+import smile.deep.tensor.Device;
 import smile.deep.tensor.ParityFixtures;
 import smile.deep.tensor.Tensor;
+import smile.util.AutoScope;
 
 import static org.junit.jupiter.api.Assertions.*;
 import static smile.torch.smile_torch_h.*;
@@ -66,12 +69,96 @@ public class OptimizerParityTest {
                         "amsgrad", 1),
                 new Case("rmsprop", RMSprop::new, "lr", 0.005),
                 new Case("rmsprop_centered", RMSprop::new, "lr", 0.005, "momentum", 0.9, "weight_decay", 0.01,
-                        "centered", 1));
+                        "centered", 1),
+                new Case("adagrad", Adagrad::new, "lr", 0.1),
+                new Case("adagrad_decay", Adagrad::new, "lr", 0.1, "lr_decay", 0.05, "weight_decay", 0.01,
+                        "initial_accumulator_value", 0.1),
+                new Case("adadelta", Adadelta::new),
+                new Case("adadelta_decay", Adadelta::new, "lr", 0.5, "rho", 0.8, "weight_decay", 0.01),
+                new Case("adamax", Adamax::new, "lr", 0.01),
+                new Case("adamax_decay", Adamax::new, "lr", 0.01, "weight_decay", 0.05),
+                new Case("nadam", NAdam::new, "lr", 0.01),
+                new Case("nadam_decay", NAdam::new, "lr", 0.01, "weight_decay", 0.05, "momentum_decay", 0.01),
+                new Case("nadam_decoupled", NAdam::new, "lr", 0.01, "weight_decay", 0.05,
+                        "decoupled_weight_decay", 1),
+                new Case("radam", RAdam::new, "lr", 0.01),
+                new Case("radam_decay", RAdam::new, "lr", 0.01, "beta1", 0.8, "beta2", 0.9, "weight_decay", 0.05),
+                new Case("radam_decoupled", RAdam::new, "lr", 0.01, "weight_decay", 0.05,
+                        "decoupled_weight_decay", 1),
+                new Case("lion", Lion::new, "lr", 0.01),
+                new Case("lion_decay", Lion::new, "lr", 0.01, "beta1", 0.8, "beta2", 0.9, "weight_decay", 0.1));
+    }
+
+    static Stream<Case> lbfgsCases() {
+        return Stream.of(
+                new Case("lbfgs", LBFGS::new, "lr", 0.5, "max_iter", 4, "history_size", 3),
+                new Case("lbfgs_wolfe", LBFGS::new, "lr", 10, "max_iter", 4, "history_size", 3, "strong_wolfe", 1));
+    }
+
+    @ParameterizedTest(name = "{0}")
+    @MethodSource("lbfgsCases")
+    void testGivenPyTorchGoldenThenLbfgsMatchesAfter3Steps(Case c) {
+        devices().forEach(device -> lbfgs(c, device));
+    }
+
+    private static void lbfgs(Case c, Device device) {
+        try (var fixtures = ParityFixtures.load("optimizers");
+             var x = fixtures.get("x").to(device); var y = fixtures.get("y").to(device);
+             var w = parameter(fixtures.get("w0"), device); var b = parameter(fixtures.get("b0"), device);
+             var optimizer = c.create(List.of(new ParamGroup(List.of(w, b))))) {
+            for (int i = 0; i < 3; i++) {
+                optimizer.step(() -> {
+                    optimizer.zeroGrad(true);
+                    var loss = loss(x, y, w, b);
+                    loss.backward();
+                    return loss;
+                });
+            }
+            assertGolden(fixtures, c.name() + ".w", w);
+            assertGolden(fixtures, c.name() + ".b", b);
+        }
+    }
+
+    @Test
+    void testGivenRosenbrockThenTheLineSearchMatchesPyTorch() {
+        devices().forEach(OptimizerParityTest::rosenbrock);
+    }
+
+    private static void rosenbrock(Device device) {
+        try (var fixtures = ParityFixtures.load("optimizers");
+             var p = parameter(fixtures.get("rosenbrock0"), device);
+             var optimizer = new LBFGS(List.of(new ParamGroup(List.of(p))
+                     .set("max_iter", 5).set("history_size", 4).set("strong_wolfe", 1)))) {
+            for (int i = 0; i < 4; i++) {
+                optimizer.step(() -> {
+                    optimizer.zeroGrad(true);
+                    try (var scope = new AutoScope()) {
+                        var u = scope.add(p.narrow(0, 0, 1));
+                        var v = scope.add(p.narrow(0, 1, 1));
+                        var a = scope.add(scope.add(u.neg()).add(1.0));
+                        var square = scope.add(u.mul(u));
+                        var d = scope.add(v.sub(square));
+                        var first = scope.add(a.mul(a));
+                        var second = scope.add(scope.add(d.mul(d)).mul(100.0));
+                        var loss = scope.add(first.add(second)).sum();
+                        loss.backward();
+                        return loss;
+                    }
+                });
+            }
+            assertGolden(fixtures, "rosenbrock", p);
+        }
     }
 
     /** Least squares, y ~ x w + b. */
+    private static Tensor loss(Tensor x, Tensor y, Tensor w, Tensor b) {
+        try (var xw = x.matmul(w); var p = xw.add(b); var e = p.sub(y); var s = e.mul(e)) {
+            return s.mean();
+        }
+    }
+
     private static void backward(Tensor x, Tensor y, Tensor w, Tensor b) {
-        try (var xw = x.matmul(w); var p = xw.add(b); var e = p.sub(y); var s = e.mul(e); var loss = s.mean()) {
+        try (var loss = loss(x, y, w, b)) {
             loss.backward();
         }
     }
@@ -82,9 +169,31 @@ public class OptimizerParityTest {
         }
     }
 
+    /** Every case on the CPU, and on the GPU if there is one. */
+    private static List<Device> devices() {
+        return CUDA.isAvailable() ? List.of(Device.CPU(), Device.CUDA()) : List.of(Device.CPU());
+    }
+
+    private static Tensor parameter(Tensor value, Device device) {
+        try (var placed = value.to(device)) {
+            return parameter(placed);
+        }
+    }
+
+    private static void assertGolden(ParityFixtures fixtures, String name, Tensor actual) {
+        try (var host = actual.detach().to(Device.CPU())) {
+            fixtures.assertClose(name, host, ParityFixtures.Kind.OPTIMIZER);
+        }
+    }
+
     private static void train(Function<List<ParamGroup>, Optimizer> factory, String name) {
+        devices().forEach(device -> train(factory, name, device));
+    }
+
+    private static void train(Function<List<ParamGroup>, Optimizer> factory, String name, Device device) {
         try (var fixtures = ParityFixtures.load("optimizers");
-             var w = parameter(fixtures.get("w0")); var b = parameter(fixtures.get("b0"))) {
+             var x = fixtures.get("x").to(device); var y = fixtures.get("y").to(device);
+             var w = parameter(fixtures.get("w0"), device); var b = parameter(fixtures.get("b0"), device)) {
             List<ParamGroup> groups = name.equals("adamw_groups")
                     ? List.of(new ParamGroup(List.of(w)).set("lr", 0.01).set("weight_decay", 0.2),
                               new ParamGroup(List.of(b)).set("lr", 0.002).set("weight_decay", 0))
@@ -92,12 +201,12 @@ public class OptimizerParityTest {
             try (var optimizer = factory.apply(groups)) {
                 for (int i = 0; i < 100; i++) {
                     optimizer.zeroGrad(true);
-                    backward(fixtures.get("x"), fixtures.get("y"), w, b);
+                    backward(x, y, w, b);
                     optimizer.step();
                 }
             }
-            fixtures.assertClose(name + ".w", w.detach(), ParityFixtures.Kind.OPTIMIZER);
-            fixtures.assertClose(name + ".b", b.detach(), ParityFixtures.Kind.OPTIMIZER);
+            assertGolden(fixtures, name + ".w", w);
+            assertGolden(fixtures, name + ".b", b);
         }
     }
 
