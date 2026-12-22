@@ -25,6 +25,12 @@ import smile.deep.optim.lr.ReduceLROnPlateau;
 import smile.deep.optim.lr.StepUnit;
 import smile.deep.layer.LayerBlock;
 import smile.deep.metric.Metric;
+import smile.util.AutoScope;
+import smile.deep.train.Callback;
+import smile.deep.train.ProgressLogger;
+import smile.deep.train.TrainContext;
+import smile.deep.train.TrainStep;
+import smile.deep.train.Trainer;
 import smile.deep.tensor.Device;
 import smile.deep.tensor.ScalarType;
 import smile.deep.tensor.Tensor;
@@ -35,7 +41,6 @@ import smile.deep.tensor.Tensor;
  * @author Haifeng Li
  */
 public class Model implements Function<Tensor, Tensor> {
-    private static final org.slf4j.Logger logger = org.slf4j.LoggerFactory.getLogger(Model.class);
     /** The neural network. */
     private final LayerBlock net;
     /** The data preprocessing function. */
@@ -219,7 +224,9 @@ public class Model implements Function<Tensor, Tensor> {
     }
 
     /**
-     * Trains the model.
+     * Trains the model. This is a shorthand for {@link Trainer}, which offers
+     * more options. It logs the loss every 100 steps and, with validation data,
+     * the metrics after each epoch.
      * @param epochs the number of training epochs.
      * @param optimizer the optimization algorithm.
      * @param loss the loss function.
@@ -238,106 +245,65 @@ public class Model implements Function<Tensor, Tensor> {
             throw new IllegalArgumentException("The scheduler schedules another optimizer");
         }
 
+        var builder = Trainer.<SampleBatch>builder(net)
+                .optimizer(optimizer)
+                .scheduler(scheduler)
+                .step(step(loss))
+                .epochs(epochs)
+                .callback(new ProgressLogger());
+        if (checkpoint != null) {
+            builder.callback(new Callback() {
+                @Override
+                public void onEpochEnd(TrainContext context) {
+                    save(String.format("%s-%d.safetensors", checkpoint, context.epoch() + 1));
+                }
+            });
+        }
+
         train(); // training mode
-        int batchIndex = 0;
-        double lossValue = 0.0;
-        for (int epoch = 1; epoch <= epochs; ++epoch) {
-            // Iterate the data loader to yield batches from the dataset.
-            for (SampleBatch batch : train) {
-                Tensor batchData = batch.data();
-                Tensor batchTarget = batch.target();
-                Tensor data = null;
-                Tensor target = null;
-                try {
-                    data = device == null ? batchData : (dtype == null ? batchData.to(device) : batchData.to(device, dtype));
-                    target = device == null ? batchTarget : batchTarget.to(device);
-
-                    if (transform != null) {
-                        Tensor transformed = transform.apply(data);
-                        if (data != batchData) {
-                            data.close();
-                        }
-                        data = transformed;
-                    }
-
-                    Tensor input = data;
-                    Tensor expected = target;
-                    // The optimizer may evaluate the closure more than once, e.g. LBFGS.
-                    lossValue += optimizer.step(() -> {
-                        optimizer.zeroGrad();
-                        try (Tensor prediction = net.apply(input)) {
-                            Tensor error = loss.apply(prediction, expected);
-                            error.backward();
-                            return error;
-                        }
-                    });
-                } finally {
-                    if (data != null && data != batchData) data.close();
-                    if (target != null && target != batchTarget) target.close();
-                    batch.close();
-                }
-
-                ++batchIndex;
-                if (scheduler != null && scheduler.unit() == StepUnit.BATCH) {
-                    scheduler.step();
-                }
-
-                if (batchIndex % 100 == 0) {
-                    String msg = String.format("Epoch: %d | Batch: %d | Loss: %.4f", epoch, batchIndex, lossValue / 100);
-                    if (scheduler != null) {
-                        msg += String.format(" | LR: %.5f", optimizer.learningRates()[0]);
-                    }
-
-                    if (test != null && batchIndex % 1000 == 0) {
-                        Map<String, Double> result = eval(test, metrics);
-                        StringBuilder sb = new StringBuilder(msg);
-                        train(); // return to training mode
-                        for (var metric : metrics) {
-                            String name = metric.name();
-                            sb.append(String.format(" | %s: %.2f%%", name, 100 * result.get(name)));
-                            metric.reset();
-                        }
-                        msg = sb.toString();
-                    }
-
-                    logger.info(msg);
-                    lossValue = 0.0;
-                    free();
-                }
-            }
-
-            // Output the validation metrics.
-            if (test != null) {
-                String msg = String.format("Epoch: %d | Batch: %d", epoch, batchIndex);
-                Map<String, Double> result = eval(test, metrics);
-                StringBuilder sb = new StringBuilder(msg);
-                train(); // return to training mode
-                for (var metric : metrics) {
-                    String name = metric.name();
-                    sb.append(String.format(" | %s: %.2f%%", name, 100 * result.get(name)));
-                    metric.reset();
-                }
-                msg = sb.toString();
-                logger.info(msg);
-            }
-
-            if (scheduler != null && scheduler.unit() == StepUnit.EPOCH) {
-                scheduler.step();
-            }
-
-            if (checkpoint != null) {
-                save(String.format("%s-%d.safetensors", checkpoint, epoch));
-            }
-            free();
+        try (var trainer = builder.build()) {
+            trainer.fit(train, test, metrics);
         }
     }
 
-    /**
-     * Free up tensors that was not managed by AutoScope.
-     * For example, SequentialBlock doesn't release input
-     * in case that it is used again in ResNet. */
-    private void free() {
-        System.gc();
+    /** The training step, which applies the data type and the preprocessing of this model. */
+    private TrainStep<SampleBatch> step(Loss loss) {
+        return new TrainStep<>() {
+            @Override
+            public Tensor loss(TrainContext context, SampleBatch batch) {
+                return loss.apply(net.apply(prepare(batch.data())), batch.target());
+            }
+
+            @Override
+            public Tensor evaluate(TrainContext context, SampleBatch batch, Metric[] metrics) {
+                Tensor output;
+                Tensor error;
+                var scope = new AutoScope();
+                Tensor.push(scope);
+                try {
+                    output = net.apply(prepare(batch.data()));
+                    error = loss.apply(output, batch.target());
+                    output.detachFromScopes();
+                    error.detachFromScopes();
+                } finally {
+                    Tensor.pop();
+                }
+
+                // Outside the scope, as metrics keep tensors across batches.
+                try (output) {
+                    for (var metric : metrics) {
+                        metric.update(output, batch.target());
+                    }
+                }
+                return error;
+            }
+        };
+    }
+
+    /** Converts and preprocesses the data, within an AutoScope that releases the result. */
+    private Tensor prepare(Tensor data) {
+        if (dtype != null) data = data.to(device, dtype);
+        return transform == null ? data : transform.apply(data);
     }
 
     /**

@@ -39,7 +39,7 @@ import smile.deep.tensor.Tensor;
 import static org.junit.jupiter.api.Assertions.*;
 
 /**
- * Pins the observable behaviour of {@link Model#train} before it is refactored into a trainer (ADR-005): the loss
+ * Pins the observable behaviour of {@link Model#train}, a shorthand over {@code Trainer}: the loss
  * trajectory, when the learning rate schedule is consulted, the log lines and their cadence, train/eval mode, and the
  * checkpoint files. The expected values come from a plain Java implementation of the same logistic regression.
  *
@@ -95,6 +95,17 @@ public class ModelTrainCharacterizationTest {
                 b[c] -= lr * g;
             }
             return -Math.log(p[y]);
+        }
+
+        /** The mean loss over the samples. */
+        double loss() {
+            double sum = 0;
+            for (int i = 0; i < X.length; i++) {
+                double[] z = logits(X[i]);
+                int y = (int) Y[i];
+                sum += Math.log1p(Math.exp(z[1 - y] - z[y]));
+            }
+            return sum / X.length;
         }
 
         double accuracy() {
@@ -154,10 +165,14 @@ public class ModelTrainCharacterizationTest {
 
         List<Double> losses = new ArrayList<>();
         Loss nll = Loss.nll();
+        int[] validationCalls = {0};
         Loss recording = (input, target) -> {
-            assertTrue(model.isTraining(), "batch " + (losses.size() + 1) + " ran in eval mode");
             Tensor error = nll.apply(input, target);
-            losses.add((double) error.floatValue());
+            if (model.isTraining()) {
+                losses.add((double) error.floatValue());
+            } else {
+                validationCalls[0]++;   // the validation loss
+            }
             return error;
         };
 
@@ -188,32 +203,33 @@ public class ModelTrainCharacterizationTest {
                 lr = rate(++step);
                 expectedCalls.add(step);
                 if (step % 100 == 0) {
-                    String line = String.format("Epoch: %d | Batch: %d | Loss: # | LR: %.5f", epoch, step, lr);
-                    if (step % 1000 == 0) line += String.format(" | Accuracy: %.2f%%", 100 * reference.accuracy());
+                    String line = String.format("Epoch: %d | Step: %d | Loss: # | LR: %.5f", epoch, step, lr);
                     expectedLines.add(line);
                     expectedLineLosses.add(running / 100);
                     running = 0;
                 }
             }
-            expectedLines.add(String.format("Epoch: %d | Batch: %d | Accuracy: %.2f%%", epoch, step, 100 * reference.accuracy()));
+            expectedLines.add(String.format("Epoch: %d | Step: %d | Accuracy: %.4f | loss: #", epoch, step, reference.accuracy()));
+            expectedLineLosses.add(reference.loss());
             if (epoch == 1) afterFirstEpoch = reference.parameters();
         }
 
-        assertEquals(EPOCHS * BATCHES, losses.size());
+        assertEquals(EPOCHS * BATCHES, losses.size(), "training batches run in training mode");
+        assertEquals(EPOCHS * X.length, validationCalls[0]);
         assertEquals(expectedCalls, scheduleCalls);
         assertTrue(model.isTraining(), "the model is left in training mode");
 
-        Pattern lossField = Pattern.compile("Loss: (\\d+[.,]\\d{4})");
+        Pattern lossField = Pattern.compile("([Ll]oss): (\\d+[.,]\\d{4})");
         List<String> lines = captured.toString(StandardCharsets.UTF_8).lines()
-                .filter(l -> l.contains("smile.deep.Model - "))
+                .filter(l -> l.contains("smile.deep.train.ProgressLogger - "))
                 .map(l -> l.substring(l.indexOf("Epoch:")))
                 .toList();
         List<Double> lineLosses = new ArrayList<>();
         List<String> masked = lines.stream().map(l -> {
             var m = lossField.matcher(l);
             if (!m.find()) return l;
-            lineLosses.add(Double.parseDouble(m.group(1).replace(',', '.')));
-            return m.replaceFirst("Loss: #");
+            lineLosses.add(Double.parseDouble(m.group(2).replace(',', '.')));
+            return m.replaceFirst("$1: #");
         }).toList();
         assertEquals(expectedLines, masked);
         for (int i = 0; i < lineLosses.size(); i++) {

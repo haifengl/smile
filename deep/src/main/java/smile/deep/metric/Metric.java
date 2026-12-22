@@ -54,4 +54,13 @@ public interface Metric {
      * this is called at the end of every epoch to clean up metric states.
      */
     void reset();
+
+    /**
+     * Returns whether a larger value of the metric is better, as early stopping
+     * and checkpoint selection need to know.
+     * @return true if larger is better.
+     */
+    default boolean higherIsBetter() {
+        return true;
+    }
 }

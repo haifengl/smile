@@ -40,6 +40,7 @@ ONNX Runtime inference (`smile.onnx`) out of the box — plus ONNX GenAI
 6. [Loss Functions (`smile.deep.Loss`)](#loss-functions-smiledeeploss)
 7. [Optimizers (`smile.deep.Optimizer`)](#optimizers-smiledeepoptimizer)
 8. [Model API (`smile.deep.Model`)](#model-api-smiledeepmodel)
+   - [Trainer](#trainer-smiledeeptrain)
 9. [Metrics (`smile.deep.metric`)](#metrics-smiledeepmetric)
 10. [Data Loading (`smile.deep.Dataset`)](#data-loading-smiledeepdataset)
 11. [CUDA Utilities (`smile.deep.CUDA`)](#cuda-utilities-smiledeepcuda)
@@ -111,6 +112,7 @@ smile.deep
 ├── Loss.java      Static factory for all standard loss functions
 ├── Optimizer.java Optimizer SPI and builders (optim/: algorithms, optim/lr: schedules)
 ├── Model.java     Abstract base class for trainable models
+├── train/         Trainer, TrainStep, callbacks, resumable checkpoints
 ├── Dataset.java   Dataset interface, factories for arrays, tensors and MNIST
 ├── SampleBatch.java
 ├── data/          DataLoader, SampleSource, Sampler, Collate, Batch
@@ -558,6 +560,39 @@ The `Model.train(...)` method handles:
 - one pass over the dataset per epoch (`Dataset.of` shuffles each epoch)
 - optimizer reset / forward / backward / step
 - metric accumulation and logging per epoch
+
+It is a shorthand for `Trainer`.
+
+---
+
+## Trainer (`smile.deep.train`)
+
+```java
+model.net().to(device);                       // before creating the optimizer
+try (var trainer = Trainer.<SampleBatch>builder(model.net())
+        .optimizer(optimizer)
+        .loss(Loss.crossEntropy())
+        .epochs(10)
+        .accumulate(4)                        // mini-batches per optimizer step
+        .gradClipNorm(1.0)
+        .ema(0.999, 2000)                     // evaluate the average of the weights
+        .checkpointDir(Path.of("checkpoints"))
+        .callback(new ProgressLogger())
+        .callback(new EarlyStopping("loss", 3, 0))
+        .callback(new ModelCheckpoint(Path.of("best.safetensors"), "Accuracy"))
+        .build()) {
+    trainer.fit(train, validation, new Accuracy());
+}
+```
+
+For a model whose loss isn't `loss(model(data), target)`, give a `TrainStep<B>`
+with your own `Batch` type instead of `loss`.
+
+To continue an interrupted run, configure a new trainer the same way and call
+`trainer.resume(Path.of("checkpoints"))` before `fit`. Resuming in the middle of
+an epoch needs training data that is `Resumable`, such as a `Dataset.of(...)`.
+The random number generator of `MathEx`, which some image transforms use, isn't
+saved.
 
 ---
 
