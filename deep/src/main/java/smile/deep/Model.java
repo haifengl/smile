@@ -20,12 +20,14 @@ import java.lang.foreign.MemorySegment;
 import java.util.Map;
 import java.util.TreeMap;
 import java.util.function.Function;
+import smile.deep.optim.lr.LRScheduler;
+import smile.deep.optim.lr.ReduceLROnPlateau;
+import smile.deep.optim.lr.StepUnit;
 import smile.deep.layer.LayerBlock;
 import smile.deep.metric.Metric;
 import smile.deep.tensor.Device;
 import smile.deep.tensor.ScalarType;
 import smile.deep.tensor.Tensor;
-import smile.util.function.TimeFunction;
 
 /**
  * The deep learning models.
@@ -42,8 +44,8 @@ public class Model implements Function<Tensor, Tensor> {
     private Device device;
     /** The data type. */
     private ScalarType dtype;
-    /** The learning rate schedule. */
-    private TimeFunction learningRateSchedule;
+    /** The learning rate scheduler. */
+    private LRScheduler scheduler;
 
     /**
      * Constructor.
@@ -68,8 +70,11 @@ public class Model implements Function<Tensor, Tensor> {
         return net.toString();
     }
 
-    /** The network, for the optimizer factories. */
-    LayerBlock net() {
+    /**
+     * Returns the neural network, e.g. to build an optimizer of its parameters.
+     * @return the network.
+     */
+    public LayerBlock net() {
         return net;
     }
 
@@ -188,11 +193,18 @@ public class Model implements Function<Tensor, Tensor> {
     }
 
     /**
-     * Sets the learning rate schedule.
-     * @param learningRateSchedule the learning rate schedule.
+     * Sets the learning rate scheduler, which {@link #train} steps after each batch or each epoch according to its
+     * {@link LRScheduler#unit unit}. It must schedule the optimizer given to {@code train}.
+     *
+     * @param scheduler the scheduler, or null for none.
+     * @throws IllegalArgumentException for {@link ReduceLROnPlateau}, which needs a metric that this loop does not
+     * provide.
      */
-    public void setLearningRateSchedule(TimeFunction learningRateSchedule) {
-        this.learningRateSchedule = learningRateSchedule;
+    public void setScheduler(LRScheduler scheduler) {
+        if (scheduler instanceof ReduceLROnPlateau) {
+            throw new IllegalArgumentException("train() does not support ReduceLROnPlateau");
+        }
+        this.scheduler = scheduler;
     }
 
     /**
@@ -222,6 +234,10 @@ public class Model implements Function<Tensor, Tensor> {
             throw new IllegalArgumentException("Validation dataset is provided without metrics");
         }
 
+        if (scheduler != null && scheduler.optimizer() != optimizer) {
+            throw new IllegalArgumentException("The scheduler schedules another optimizer");
+        }
+
         train(); // training mode
         int batchIndex = 0;
         double lossValue = 0.0;
@@ -232,8 +248,6 @@ public class Model implements Function<Tensor, Tensor> {
                 Tensor batchTarget = batch.target();
                 Tensor data = null;
                 Tensor target = null;
-                Tensor prediction = null;
-                Tensor error = null;
                 try {
                     data = device == null ? batchData : (dtype == null ? batchData.to(device) : batchData.to(device, dtype));
                     target = device == null ? batchTarget : batchTarget.to(device);
@@ -246,36 +260,32 @@ public class Model implements Function<Tensor, Tensor> {
                         data = transformed;
                     }
 
-                    // Reset gradients.
-                    optimizer.reset();
-                    // Execute the model on the input data.
-                    prediction = net.apply(data);
-                    // Compute a loss value to judge the prediction of our model.
-                    error = loss.apply(prediction, target);
-                    lossValue += error.floatValue();
-                    // Compute gradients of the loss w.r.t. the parameters of our model.
-                    error.backward();
-                    // Update the parameters based on the calculated gradients.
-                    optimizer.step();
+                    Tensor input = data;
+                    Tensor expected = target;
+                    // The optimizer may evaluate the closure more than once, e.g. LBFGS.
+                    lossValue += optimizer.step(() -> {
+                        optimizer.zeroGrad();
+                        try (Tensor prediction = net.apply(input)) {
+                            Tensor error = loss.apply(prediction, expected);
+                            error.backward();
+                            return error;
+                        }
+                    });
                 } finally {
-                    if (error != null) error.close();
-                    if (prediction != null) prediction.close();
                     if (data != null && data != batchData) data.close();
                     if (target != null && target != batchTarget) target.close();
                     batch.close();
                 }
 
                 ++batchIndex;
-                if (learningRateSchedule != null) {
-                    double rate = learningRateSchedule.apply(batchIndex);
-                    optimizer.setLearningRate(rate);
+                if (scheduler != null && scheduler.unit() == StepUnit.BATCH) {
+                    scheduler.step();
                 }
 
                 if (batchIndex % 100 == 0) {
                     String msg = String.format("Epoch: %d | Batch: %d | Loss: %.4f", epoch, batchIndex, lossValue / 100);
-                    if (learningRateSchedule != null) {
-                        double rate = learningRateSchedule.apply(batchIndex);
-                        msg += String.format(" | LR: %.5f", rate);
+                    if (scheduler != null) {
+                        msg += String.format(" | LR: %.5f", optimizer.learningRates()[0]);
                     }
 
                     if (test != null && batchIndex % 1000 == 0) {
@@ -309,6 +319,10 @@ public class Model implements Function<Tensor, Tensor> {
                 }
                 msg = sb.toString();
                 logger.info(msg);
+            }
+
+            if (scheduler != null && scheduler.unit() == StepUnit.EPOCH) {
+                scheduler.step();
             }
 
             if (checkpoint != null) {

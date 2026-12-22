@@ -148,7 +148,7 @@ public class ModuleIntrospectionTest {
         assertThrows(IllegalArgumentException.class, () -> net.freeze("0.wei"));
         net.freeze("0");
         assertEquals(3, net.numParameters(true));
-        var optimizer = Optimizer.SGD(new Model(net), 0.1);
+        var optimizer = Optimizer.sgd(net, 0.1).build();
         // weights() returns views of the live tensors, so copy the values out.
         var before = values(net);
         try (var x = Tensor.ones(4, 2); var y = Tensor.zeros(4, 1); var out = net.apply(x);

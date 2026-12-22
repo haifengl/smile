@@ -226,7 +226,7 @@ public abstract class Optimizer implements AutoCloseable {
     }
 
     /** Drops the gradients, as {@code zeroGrad(true)}. */
-    public void reset() {
+    public void zeroGrad() {
         zeroGrad(true);
     }
 
@@ -547,108 +547,5 @@ public abstract class Optimizer implements AutoCloseable {
      */
     public static Builder<LBFGS> lbfgs(Layer layer, double lr) {
         return new Builder<>(layer, lr, LBFGS::new);
-    }
-
-    /**
-     * Returns a stochastic gradient descent optimizer without momentum.
-     * @param model the model to be optimized.
-     * @param rate the learning rate.
-     * @return the optimizer.
-     */
-    public static Optimizer SGD(Model model, double rate) {
-        return SGD(model, rate, 0.0, 0.0, 0.0, false);
-    }
-
-    /**
-     * Returns a stochastic gradient descent optimizer.
-     * @param model the model to be optimized.
-     * @param rate the learning rate.
-     * @param momentum the momentum factor.
-     * @param decay the weight decay (L2 penalty).
-     * @param dampening dampening for momentum.
-     * @param nesterov enables Nesterov momentum.
-     * @return the optimizer.
-     */
-    public static Optimizer SGD(Model model, double rate, double momentum, double decay, double dampening, boolean nesterov) {
-        return sgd(model.net(), rate).option("momentum", momentum).weightDecay(decay)
-                .option("dampening", dampening).option("nesterov", nesterov ? 1 : 0).build();
-    }
-
-    /**
-     * Returns an Adam optimizer.
-     * @param model the model to be optimized.
-     * @param rate the learning rate.
-     * @return the optimizer.
-     */
-    public static Optimizer Adam(Model model, double rate) {
-        return Adam(model, rate, 0.9, 0.999, 1E-08, 0, false);
-    }
-
-    /**
-     * Returns an Adam optimizer.
-     * @param model the model to be optimized.
-     * @param rate the learning rate.
-     * @param beta1 the decay of the running average of the gradient.
-     * @param beta2 the decay of the running average of its square.
-     * @param eps the term added to the denominator.
-     * @param decay the weight decay (L2 penalty).
-     * @param amsgrad whether to use the AMSGrad variant.
-     * @return the optimizer.
-     */
-    public static Optimizer Adam(Model model, double rate, double beta1, double beta2, double eps, double decay, boolean amsgrad) {
-        return adam(model.net(), rate).option("beta1", beta1).option("beta2", beta2).option("eps", eps)
-                .weightDecay(decay).option("amsgrad", amsgrad ? 1 : 0).build();
-    }
-
-    /**
-     * Returns an AdamW optimizer without weight decay.
-     * @param model the model to be optimized.
-     * @param rate the learning rate.
-     * @return the optimizer.
-     */
-    public static Optimizer AdamW(Model model, double rate) {
-        return AdamW(model, rate, 0.9, 0.999, 1E-08, 0, false);
-    }
-
-    /**
-     * Returns an AdamW optimizer.
-     * @param model the model to be optimized.
-     * @param rate the learning rate.
-     * @param beta1 the decay of the running average of the gradient.
-     * @param beta2 the decay of the running average of its square.
-     * @param eps the term added to the denominator.
-     * @param decay the decoupled weight decay.
-     * @param amsgrad whether to use the AMSGrad variant.
-     * @return the optimizer.
-     */
-    public static Optimizer AdamW(Model model, double rate, double beta1, double beta2, double eps, double decay, boolean amsgrad) {
-        return adamW(model.net(), rate).option("beta1", beta1).option("beta2", beta2).option("eps", eps)
-                .weightDecay(decay).option("amsgrad", amsgrad ? 1 : 0).build();
-    }
-
-    /**
-     * Returns an RMSprop optimizer.
-     * @param model the model to be optimized.
-     * @param rate the learning rate.
-     * @return the optimizer.
-     */
-    public static Optimizer RMSprop(Model model, double rate) {
-        return RMSprop(model, rate, 0.99, 1E-08, 0, 0, false);
-    }
-
-    /**
-     * Returns an RMSprop optimizer.
-     * @param model the model to be optimized.
-     * @param rate the learning rate.
-     * @param alpha the smoothing constant.
-     * @param eps the term added to the denominator.
-     * @param decay the weight decay (L2 penalty).
-     * @param momentum the momentum factor.
-     * @param centered whether to normalize by an estimate of the variance.
-     * @return the optimizer.
-     */
-    public static Optimizer RMSprop(Model model, double rate, double alpha, double eps, double decay, double momentum, boolean centered) {
-        return rmsprop(model.net(), rate).option("alpha", alpha).option("eps", eps).weightDecay(decay)
-                .option("momentum", momentum).option("centered", centered ? 1 : 0).build();
     }
 }

@@ -67,13 +67,7 @@ public class OptimizerTest {
     }
 
     @Test
-    void testGivenFactoriesThenTheyReturnTheJavaOptimizers() {
-        var model = new Model(net());
-        assertInstanceOf(SGD.class, Optimizer.SGD(model, 0.1));
-        assertInstanceOf(Adam.class, Optimizer.Adam(model, 0.1));
-        assertInstanceOf(AdamW.class, Optimizer.AdamW(model, 0.1));
-        assertInstanceOf(RMSprop.class, Optimizer.RMSprop(model, 0.1));
-        assertEquals(0.0, Optimizer.AdamW(model, 0.1).paramGroups().getFirst().get("weight_decay"));
+    void testGivenAdamWThenItDecaysWeightsByDefault() {
         assertEquals(0.01, Optimizer.adamW(net(), 0.1).build().paramGroups().getFirst().get("weight_decay"));
     }
 

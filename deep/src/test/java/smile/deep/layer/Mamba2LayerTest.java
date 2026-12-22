@@ -350,7 +350,7 @@ public class Mamba2LayerTest {
                     Layer.linear(12, 4)
             );
             Model model = new Model(net);
-            Optimizer opt = Optimizer.Adam(model, 0.03);
+            Optimizer opt = Optimizer.adam(model.net(), 0.03).build();
             Loss mse = Loss.mse();
 
             float[] dSkipBefore = toFloatArray(mamba.parameter("d_skip"));
@@ -360,7 +360,7 @@ public class Mamba2LayerTest {
             float initialLoss = Float.NaN;
             float finalLoss = Float.NaN;
             for (int step = 0; step < 50; step++) {
-                opt.reset();
+                opt.zeroGrad();
                 try (Tensor pred = net.forward(x);
                      Tensor loss = mse.apply(pred, target)) {
                     float v = loss.floatValue();

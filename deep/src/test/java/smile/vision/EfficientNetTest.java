@@ -20,6 +20,7 @@ import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import javax.imageio.ImageIO;
+import smile.deep.optim.lr.LRScheduler;
 import smile.deep.Loss;
 import smile.deep.Optimizer;
 import smile.deep.metric.Accuracy;
@@ -79,8 +80,9 @@ public class EfficientNetTest {
             var schedule = TimeFunction.piecewise(new int[]{50000},
                     TimeFunction.linear(0.0001, 50000, 0.01),
                     TimeFunction.cosine(0.0001, 50000, 0.01));
-            model.setLearningRateSchedule(schedule);
-            Optimizer optimizer = Optimizer.RMSprop(model, 0.0001, 0.9, 1E-07, 1E-05, 0.9, false);
+            Optimizer optimizer = Optimizer.rmsprop(model.net(), 0.0001).option("alpha", 0.9).option("eps", 1E-07)
+                    .weightDecay(1E-05).option("momentum", 0.9).build();
+            model.setScheduler(LRScheduler.schedule(optimizer, schedule));
             // Should complete without throwing
             assertDoesNotThrow(() -> model.train(1, optimizer, Loss.nll(), data.sample(640), test.sample(160), null, new Accuracy()));
         }

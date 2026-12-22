@@ -320,7 +320,7 @@ public class GatedDeltaNetLayerTest {
                     Layer.linear(12, 4)
             );
             Model model = new Model(net);
-            Optimizer opt = Optimizer.Adam(model, 0.03);
+            Optimizer opt = Optimizer.adam(model.net(), 0.03).build();
             Loss mse = Loss.mse();
 
             float[] aLogBefore = toFloatArray(gdn.parameter("a_log"));
@@ -330,7 +330,7 @@ public class GatedDeltaNetLayerTest {
             float initialLoss = Float.NaN;
             float finalLoss = Float.NaN;
             for (int step = 0; step < 50; step++) {
-                opt.reset();
+                opt.zeroGrad();
                 try (Tensor pred = net.forward(x);
                      Tensor loss = mse.apply(pred, target)) {
                     float v = loss.floatValue();

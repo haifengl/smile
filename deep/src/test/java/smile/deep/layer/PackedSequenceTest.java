@@ -315,7 +315,7 @@ public class PackedSequenceTest {
         // Given: variable-length packed sequences, predict zero target on packed data steps
         PackedClassifier net = new PackedClassifier(3, 6);
         Model model = new Model(net);
-        Optimizer optimizer = Optimizer.Adam(model, 0.05);
+        Optimizer optimizer = Optimizer.adam(model.net(), 0.05).build();
         Loss mse = Loss.mse();
 
         try (Tensor s0 = Tensor.randn(4, 3);
@@ -329,7 +329,7 @@ public class PackedSequenceTest {
 
             // When
             for (int step = 0; step < 40; step++) {
-                optimizer.reset();
+                optimizer.zeroGrad();
                 try (Tensor pred = net.forwardPacked(packed);
                      Tensor loss = mse.apply(pred, target)) {
                     float val = loss.floatValue();

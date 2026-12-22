@@ -109,7 +109,7 @@ smile.deep
 ├── activation/    ActivationFunction and ~14 activation modules
 ├── metric/        Accuracy, Precision, Recall, F1Score, Averaging
 ├── Loss.java      Static factory for all standard loss functions
-├── Optimizer.java Static factory for SGD, Adam, AdamW, RMSprop
+├── Optimizer.java Optimizer SPI and builders (optim/: algorithms, optim/lr: schedules)
 ├── Model.java     Abstract base class for trainable models
 ├── Dataset.java   Dataset interface
 ├── DatasetImpl.java, DataSampler.java, SampleBatch.java
@@ -491,15 +491,20 @@ Tensor tmLoss = Loss.tripleMarginRanking(anchor, positive, negative);
 ```java
 import smile.deep.Optimizer;
 
-Optimizer sgd   = Optimizer.SGD(model, 0.01);
-Optimizer adam  = Optimizer.Adam(model, 1e-3);
-Optimizer adamW = Optimizer.AdamW(model, 1e-3);
-Optimizer rms   = Optimizer.RMSprop(model, 1e-3);
+Optimizer sgd   = Optimizer.sgd(model.net(), 0.01).option("momentum", 0.9).build();
+Optimizer adam  = Optimizer.adam(model.net(), 1e-3).build();
+Optimizer adamW = Optimizer.adamW(model.net(), 1e-3).weightDecay(0.05)
+        .group(p -> p.isBias() || p.isNorm(), g -> g.set("weight_decay", 0))
+        .build();
+// also rmsprop, adagrad, adadelta, adamax, nadam, radam, lbfgs, lion
 
 // Per step
-optimizer.reset();
+optimizer.zeroGrad();
 loss.backward();
 optimizer.step();
+
+// Learning rate schedules (smile.deep.optim.lr); Model.train steps the one set here
+model.setScheduler(LRScheduler.warmupCosine(adamW, 500, 10_000, 0.01));
 ```
 
 ---
@@ -534,7 +539,7 @@ Model model = new Model(net);
 ### Training Loop
 
 ```java
-Optimizer optimizer = Optimizer.Adam(model, 1e-3);
+Optimizer optimizer = Optimizer.adam(model.net(), 1e-3).build();
 Loss criterion = Loss.crossEntropy();
 
 model.train(
@@ -643,13 +648,13 @@ SequentialBlock mlp = new SequentialBlock(
 Model model = new Model(mlp);
 
 // 2. Optimizer + loss
-Optimizer optimizer = Optimizer.Adam(model, 1e-3);
+Optimizer optimizer = Optimizer.adam(model.net(), 1e-3).build();
 Loss criterion = Loss.nll();
 
 // 3. Training loop
 for (int epoch = 0; epoch < 5; epoch++) {
     for (SampleBatch batch : trainSampler) {
-        optimizer.reset();
+        optimizer.zeroGrad();
         Tensor logp  = model.forward(batch.data());
         Tensor loss  = criterion.apply(logp, batch.target());
         loss.backward();
@@ -691,7 +696,7 @@ LayerBlock net = new LayerBlock("LeNet") {
 Model lenet = new Model(net);
 lenet.train(
     10,
-    Optimizer.SGD(lenet, 0.01, 0.9, 0.0, 0.0, false),
+    Optimizer.sgd(lenet.net(), 0.01).option("momentum", 0.9).build(),
     Loss.nll(),
     mnistTrainDataset,
     mnistTestDataset,

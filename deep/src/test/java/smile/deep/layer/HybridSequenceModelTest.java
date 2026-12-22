@@ -164,7 +164,7 @@ public class HybridSequenceModelTest {
         try (var scope = scoped()) {
             HybridSequenceNet net = new HybridSequenceNet(6, 16, 4);
             Model model = new Model(net);
-            Optimizer opt = Optimizer.AdamW(model, 0.02, 0.9, 0.999, 1e-8, 0.01, false);
+            Optimizer opt = Optimizer.adamW(model.net(), 0.02).build();
             Loss mse = Loss.mse();
 
             Tensor x = Tensor.randn(4, 10, 6);
@@ -173,7 +173,7 @@ public class HybridSequenceModelTest {
             float initialLoss = Float.NaN;
             float finalLoss = Float.NaN;
             for (int step = 0; step < 50; step++) {
-                opt.reset();
+                opt.zeroGrad();
                 try (Tensor pred = net.forward(x);
                      Tensor loss = mse.apply(pred, target)) {
                     float v = loss.floatValue();
@@ -222,9 +222,9 @@ public class HybridSequenceModelTest {
             for (Layer mixer : mixers) {
                 HybridResidualBlock block = new HybridResidualBlock(dim, mixer);
                 Model model = new Model(block);
-                Optimizer opt = Optimizer.AdamW(model, 0.02);
+                Optimizer opt = Optimizer.adamW(model.net(), 0.02).weightDecay(0).build();
 
-                opt.reset();
+                opt.zeroGrad();
                 Tensor y = block.forward(x);
                 assertArrayEquals(new long[]{2, 9, dim}, y.shape(),
                         "Uniform (N, L, D) contract for " + mixer.getClass().getSimpleName());
@@ -322,7 +322,7 @@ public class HybridSequenceModelTest {
         int baseDepth = Tensor.scopeDepth();
         HybridSequenceNet net = new HybridSequenceNet(4, 8, 2);
         Model model = new Model(net);
-        Optimizer opt = Optimizer.AdamW(model, 0.01);
+        Optimizer opt = Optimizer.adamW(model.net(), 0.01).weightDecay(0).build();
         Loss mse = Loss.mse();
 
         for (int step = 0; step < 100; step++) {
@@ -331,7 +331,7 @@ public class HybridSequenceModelTest {
             try {
                 Tensor x = Tensor.randn(2, 6, 4);
                 Tensor y = Tensor.randn(2, 6, 2);
-                opt.reset();
+                opt.zeroGrad();
                 Tensor pred = net.forward(x);
                 Tensor loss = mse.apply(pred, y);
                 loss.backward();

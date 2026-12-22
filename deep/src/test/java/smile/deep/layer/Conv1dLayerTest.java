@@ -331,11 +331,11 @@ public class Conv1dLayerTest {
             SequentialBlock net = new SequentialBlock(conv);
             Tensor x = Tensor.randn(3, 4, 8);
             Tensor target = x.mul(2.0).add(0.5);
-            Optimizer opt = Optimizer.Adam(new Model(net), 0.1);
+            Optimizer opt = Optimizer.adam(net, 0.1).build();
             float initialLoss = Loss.mse().apply(net.forward(x), target).floatValue();
             float finalLoss = initialLoss;
             for (int i = 0; i < 60; i++) {
-                opt.reset();
+                opt.zeroGrad();
                 Tensor loss = Loss.mse().apply(net.forward(x), target);
                 finalLoss = loss.floatValue();
                 loss.backward();

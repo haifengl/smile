@@ -380,10 +380,10 @@ public class LSTMLayerTest {
             assertTrue(lstm.weightHh(0).grad().isPresent(), "weight_hh grad must be populated");
             assertTrue(lstm.weightHr(0).grad().isPresent(), "weight_hr grad must be populated");
 
-            Optimizer opt = Optimizer.Adam(new Model(net), 0.05);
+            Optimizer opt = Optimizer.adam(net, 0.05).build();
             float finalLoss = initialLoss;
             for (int step = 0; step < 30; step++) {
-                opt.reset();
+                opt.zeroGrad();
                 Tensor pred = net.forward(x.detach());
                 Tensor loss = Loss.mse().apply(pred, target);
                 finalLoss = loss.floatValue();

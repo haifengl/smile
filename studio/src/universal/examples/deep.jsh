@@ -26,7 +26,7 @@ Dataset data = Dataset.mnist("data/mnist", true, 64);
 Dataset test = Dataset.mnist("data/mnist", false, 64);
 
 // Instantiate an SGD optimization algorithm to update our model's parameters.
-Optimizer optimizer = Optimizer.SGD(net, 0.01);
+Optimizer optimizer = Optimizer.sgd(net.net(), 0.01).build();
 Loss loss = Loss.nll();
 net.train(10, optimizer, loss, data, test, null, new Accuracy(),
         new Precision(Averaging.Micro),
@@ -55,7 +55,7 @@ try (var guard = Tensor.noGradGuard()) {
 }
 
 // Serialize the model as a checkpoint.
-net.save("mnist.pt");
+net.save("mnist.safetensors");
 
 // Loads the model from checkpoint.
 Model model = new Model(new SequentialBlock(
@@ -65,6 +65,6 @@ Model model = new Model(new SequentialBlock(
         input -> input.reshape(input.size(0), 784)
 );
 
-model.load("mnist.pt").to(device).eval();
+model.load("mnist.safetensors").to(device).eval();
 var accuracy = model.eval(test, new Accuracy()).get("Accuracy");
 IO.println("accuracy = " + accuracy);

@@ -28,6 +28,9 @@ import java.util.Map;
 import java.util.regex.Pattern;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
+import smile.deep.optim.lr.LRScheduler;
+import smile.deep.optim.lr.ReduceLROnPlateau;
+import smile.deep.optim.lr.StepLR;
 import smile.deep.layer.Layer;
 import smile.deep.layer.SequentialBlock;
 import smile.deep.metric.Accuracy;
@@ -137,17 +140,17 @@ public class ModelTrainCharacterizationTest {
     }
 
     @Test
-    void testGivenFixedDataThenTrainingBehaviourIsUnchanged(@TempDir Path dir) throws Exception {
+    void testGivenFixedDataThenTrainingFollowsTheReference(@TempDir Path dir) throws Exception {
         SequentialBlock block = net();
         initialize(block);
         Model model = new Model(block);
-        Optimizer optimizer = Optimizer.SGD(model, INITIAL_RATE);
+        Optimizer optimizer = Optimizer.sgd(model.net(), INITIAL_RATE).build();
 
         List<Integer> scheduleCalls = new ArrayList<>();
-        model.setLearningRateSchedule(t -> {
+        model.setScheduler(LRScheduler.schedule(optimizer, t -> {
             scheduleCalls.add(t);
             return rate(t);
-        });
+        }));
 
         List<Double> losses = new ArrayList<>();
         Loss nll = Loss.nll();
@@ -185,7 +188,6 @@ public class ModelTrainCharacterizationTest {
                 lr = rate(++step);
                 expectedCalls.add(step);
                 if (step % 100 == 0) {
-                    expectedCalls.add(step);
                     String line = String.format("Epoch: %d | Batch: %d | Loss: # | LR: %.5f", epoch, step, lr);
                     if (step % 1000 == 0) line += String.format(" | Accuracy: %.2f%%", 100 * reference.accuracy());
                     expectedLines.add(line);
@@ -230,4 +232,28 @@ public class ModelTrainCharacterizationTest {
                     "checkpoint of epoch " + epoch);
         }
     }
+
+    @Test
+    void testGivenLbfgsAndAnEpochSchedulerThenTrainStepsBoth() throws Exception {
+        var block = net();
+        initialize(block);
+        var model = new Model(block);
+        var optimizer = Optimizer.lbfgs(model.net(), 0.5).option("max_iter", 3).build();
+        var scheduler = new StepLR(optimizer, 1, 0.5);
+        model.setScheduler(scheduler);
+        double[] before = parameters(block);
+        try (var train = dataset(X.length)) {
+            model.train(2, optimizer, Loss.nll(), train);
+        }
+        assertArrayEquals(new double[]{0.125}, optimizer.learningRates(), 1E-12);
+        assertFalse(Arrays.equals(before, parameters(block)));
+
+        assertThrows(IllegalArgumentException.class,
+                () -> model.setScheduler(ReduceLROnPlateau.builder(optimizer).build()));
+        var other = Optimizer.sgd(model.net(), 0.1).build();
+        try (var train = dataset(X.length)) {
+            assertThrows(IllegalArgumentException.class, () -> model.train(1, other, Loss.nll(), train));
+        }
+    }
 }
+

@@ -352,7 +352,7 @@ public class MinGRULayerTest {
                     Layer.linear(12, 1)
             );
             Model model = new Model(net);
-            Optimizer opt = Optimizer.Adam(model, 0.05);
+            Optimizer opt = Optimizer.adam(model.net(), 0.05).build();
             Loss mse = Loss.mse();
 
             // Synthetic running-average target
@@ -363,7 +363,7 @@ public class MinGRULayerTest {
             float initialLoss = Float.NaN;
             float finalLoss = Float.NaN;
             for (int step = 0; step < 60; step++) {
-                opt.reset();
+                opt.zeroGrad();
                 try (Tensor pred = net.forward(x);
                      Tensor loss = mse.apply(pred, target)) {
                     float v = loss.floatValue();

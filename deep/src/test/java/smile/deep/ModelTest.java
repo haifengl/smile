@@ -62,7 +62,7 @@ public class ModelTest {
         Dataset test = Dataset.mnist("data/mnist", false, 64);
 
         // Instantiate an SGD optimization algorithm to update our model's parameters.
-        Optimizer optimizer = Optimizer.SGD(net, 0.01);
+        Optimizer optimizer = Optimizer.sgd(net.net(), 0.01).build();
         Loss loss = Loss.nll();
         net.train(10, optimizer, loss, data, test, null, new Accuracy(),
                 new Precision(Averaging.Micro),
@@ -157,7 +157,7 @@ public class ModelTest {
         float[][] x = {{1f, 2f}};
         int[] y = {0};
         try (Dataset ds = Dataset.of(x, y, 1)) {
-            Optimizer opt = Optimizer.SGD(net, 0.01);
+            Optimizer opt = Optimizer.sgd(net.net(), 0.01).build();
             assertThrows(IllegalArgumentException.class,
                     () -> net.train(0, opt, Loss.mse(), ds));
         }
@@ -169,7 +169,7 @@ public class ModelTest {
         float[][] x = {{1f, 2f}};
         int[] y = {0};
         try (Dataset ds = Dataset.of(x, y, 1)) {
-            Optimizer opt = Optimizer.SGD(net, 0.01);
+            Optimizer opt = Optimizer.sgd(net.net(), 0.01).build();
             assertThrows(IllegalArgumentException.class,
                     () -> net.train(-1, opt, Loss.mse(), ds));
         }
@@ -182,7 +182,7 @@ public class ModelTest {
         int[] y = {0};
         try (Dataset train = Dataset.of(x, y, 1);
              Dataset test = Dataset.of(x, y, 1)) {
-            Optimizer opt = Optimizer.SGD(net, 0.01);
+            Optimizer opt = Optimizer.sgd(net.net(), 0.01).build();
             assertThrows(IllegalArgumentException.class,
                     () -> net.train(1, opt, Loss.mse(), train, test, null));
         }
@@ -198,7 +198,7 @@ public class ModelTest {
         float[][] x = {{1f, 0f}, {0f, 1f}, {1f, 1f}, {0f, 0f}};
         int[] y = {0, 1, 0, 1};
         try (Dataset ds = Dataset.of(x, y, 4)) {
-            Optimizer opt = Optimizer.SGD(net, 0.01);
+            Optimizer opt = Optimizer.sgd(net.net(), 0.01).build();
             net.train(1, opt, Loss.nll(), ds);
             Map<String, Double> metrics = net.eval(ds, new Accuracy());
             assertNotNull(metrics);

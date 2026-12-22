@@ -640,7 +640,7 @@ public class GRULayerTest {
 
         SequenceSumNet net = new SequenceSumNet(Hin, H);
         Model model = new Model(net);
-        Optimizer optimizer = Optimizer.Adam(model, 0.05);
+        Optimizer optimizer = Optimizer.adam(model.net(), 0.05).build();
         Loss mse = Loss.mse();
 
         float[] wIhBefore;
@@ -659,7 +659,7 @@ public class GRULayerTest {
 
             // When
             for (int step = 0; step < 80; step++) {
-                optimizer.reset();
+                optimizer.zeroGrad();
                 try (Tensor pred = net.forward(x);
                      Tensor loss = mse.apply(pred, y)) {
                     float val = loss.floatValue();
@@ -692,7 +692,7 @@ public class GRULayerTest {
                 Layer.gru(GRULayer.options(Hin, H).batchFirst(true))
         );
         Model model = new Model(net);
-        Optimizer optimizer = Optimizer.Adam(model, 0.05);
+        Optimizer optimizer = Optimizer.adam(model.net(), 0.05).build();
         Loss mse = Loss.mse();
 
         try (Tensor x = Tensor.randn(L, Hin);
@@ -702,7 +702,7 @@ public class GRULayerTest {
 
             // When
             for (int step = 0; step < 30; step++) {
-                optimizer.reset();
+                optimizer.zeroGrad();
                 try (Tensor out = net.forward(x);
                      Tensor loss = mse.apply(out, target)) {
                     float val = loss.floatValue();

@@ -155,10 +155,10 @@ public class LayerNormLayerTest {
             assertTrue(ln.weight().grad().isPresent());
             assertTrue(ln.bias().grad().isPresent());
 
-            Optimizer opt = Optimizer.Adam(new Model(net), 0.1);
+            Optimizer opt = Optimizer.adam(net, 0.1).build();
             float finalLoss = initialLoss;
             for (int i = 0; i < 40; i++) {
-                opt.reset();
+                opt.zeroGrad();
                 Tensor loss = Loss.mse().apply(net.forward(x.detach()), target);
                 finalLoss = loss.floatValue();
                 loss.backward();

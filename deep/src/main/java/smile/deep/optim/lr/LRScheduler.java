@@ -156,6 +156,14 @@ public abstract class LRScheduler {
     }
 
     /**
+     * Returns the optimizer whose rates this scheduler sets.
+     * @return the optimizer.
+     */
+    public Optimizer optimizer() {
+        return optimizer;
+    }
+
+    /**
      * Returns the rates set last.
      * @return the learning rate of each group.
      */
@@ -244,8 +252,8 @@ public abstract class LRScheduler {
     }
 
     /**
-     * Returns a scheduler that sets the learning rate of every group to a function of the step number, as
-     * {@code Model.setLearningRateSchedule} does: the rate after the n-th step is {@code rate.apply(n)}, and creating
+     * Returns a scheduler that sets the learning rate of every group to a function of the step number: the rate
+     * after the n-th step is {@code rate.apply(n)}, and creating
      * it changes nothing. To scale the initial rates instead, use {@link LambdaLR}.
      *
      * @param optimizer the optimizer to schedule.

@@ -31,25 +31,25 @@ public class OptimizerTest {
     @Test
     public void testGivenOptimizerWhenSetLearningRateWithZeroThenThrows() {
         Model net = new Model(new SequentialBlock(Layer.linear(2, 2)));
-        Optimizer opt = Optimizer.SGD(net, 0.01);
+        Optimizer opt = Optimizer.sgd(net.net(), 0.01).build();
         assertThrows(IllegalArgumentException.class, () -> opt.setLearningRate(0.0));
     }
 
     @Test
     public void testGivenOptimizerWhenSetLearningRateWithNegativeThenThrows() {
         Model net = new Model(new SequentialBlock(Layer.linear(2, 2)));
-        Optimizer opt = Optimizer.SGD(net, 0.01);
+        Optimizer opt = Optimizer.sgd(net.net(), 0.01).build();
         assertThrows(IllegalArgumentException.class, () -> opt.setLearningRate(-0.01));
     }
 
     @Test
     public void testGivenAdamOptimizerWhenCreatedThenStepDoesNotThrow() {
         Model net = new Model(new SequentialBlock(Layer.linear(2, 2)));
-        Optimizer opt = Optimizer.Adam(net, 0.001);
+        Optimizer opt = Optimizer.adam(net.net(), 0.001).build();
         Tensor input = Tensor.ones(1, 2);
         Tensor target = Tensor.zeros(1, 2);
         net.train();
-        opt.reset();
+        opt.zeroGrad();
         Tensor output = net.forward(input);
         Tensor loss = Loss.mse().apply(output, target);
         assertDoesNotThrow(() -> {
@@ -62,11 +62,11 @@ public class OptimizerTest {
     @Test
     public void testGivenAdamWOptimizerWhenCreatedThenStepDoesNotThrow() {
         Model net = new Model(new SequentialBlock(Layer.linear(2, 2)));
-        Optimizer opt = Optimizer.AdamW(net, 0.001);
+        Optimizer opt = Optimizer.adamW(net.net(), 0.001).build();
         Tensor input = Tensor.ones(1, 2);
         Tensor target = Tensor.zeros(1, 2);
         net.train();
-        opt.reset();
+        opt.zeroGrad();
         Tensor output = net.forward(input);
         Tensor loss = Loss.mse().apply(output, target);
         assertDoesNotThrow(() -> {
@@ -79,11 +79,11 @@ public class OptimizerTest {
     @Test
     public void testGivenRMSpropOptimizerWhenCreatedThenStepDoesNotThrow() {
         Model net = new Model(new SequentialBlock(Layer.linear(2, 2)));
-        Optimizer opt = Optimizer.RMSprop(net, 0.001);
+        Optimizer opt = Optimizer.rmsprop(net.net(), 0.001).build();
         Tensor input = Tensor.ones(1, 2);
         Tensor target = Tensor.zeros(1, 2);
         net.train();
-        opt.reset();
+        opt.zeroGrad();
         Tensor output = net.forward(input);
         Tensor loss = Loss.mse().apply(output, target);
         assertDoesNotThrow(() -> {

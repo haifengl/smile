@@ -60,7 +60,7 @@ public class TorchTest {
 
         try (Dataset dataset = Dataset.mnist("data/mnist", true, 64);
              Dataset test = Dataset.mnist("data/mnist", false, 64)) {
-            Optimizer optimizer = Optimizer.SGD(net, 0.01);
+            Optimizer optimizer = Optimizer.sgd(net.net(), 0.01).build();
             Loss loss = Loss.nll();
             net.train(10, optimizer, loss, dataset);
 

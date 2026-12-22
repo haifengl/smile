@@ -21,7 +21,6 @@ import java.util.function.Function;
 import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
 import smile.deep.CUDA;
-import smile.deep.Model;
 import smile.deep.Optimizer;
 import smile.deep.layer.Layer;
 import smile.deep.layer.SequentialBlock;
@@ -69,13 +68,13 @@ public class OptimizerSpeedTest {
     }
 
     private static void compare(String name, Function<MemorySegment, MemorySegment> nativeFactory,
-                                Function<Model, Optimizer> javaFactory) {
+                                Function<SequentialBlock, Optimizer> javaFactory) {
         var reference = net();
         var net = net();
         MemorySegment params = smile_module_parameters(reference.module());
         MemorySegment optimizer = nativeFactory.apply(params);
         smile_tensor_vec_free(params);
-        try (var java = javaFactory.apply(new Model(net))) {
+        try (var java = javaFactory.apply(net)) {
             double nativeMillis = millis(() -> smile_optimizer_step(optimizer), reference.parameters().getFirst());
             double javaMillis = millis(java::step, net.parameters().getFirst());
             System.out.printf("%s step: native %.2f ms, java %.2f ms%n", name, nativeMillis, javaMillis);
@@ -91,11 +90,11 @@ public class OptimizerSpeedTest {
     void testGivenCudaThenStepIsNotSlowerThanNative() {
         assumeTrue(CUDA.isAvailable(), "CUDA is not available");
         compare("SGD", p -> smile_sgd_create(p, 0.01, 0.9, 1E-4, 0, 0),
-                m -> Optimizer.SGD(m, 0.01, 0.9, 1E-4, 0, false));
-        compare("Adam", p -> smile_adam_create(p, 1E-3, 0.9, 0.999, 1E-8, 0, 0), m -> Optimizer.Adam(m, 1E-3));
+                m -> Optimizer.sgd(m, 0.01).option("momentum", 0.9).weightDecay(1E-4).build());
+        compare("Adam", p -> smile_adam_create(p, 1E-3, 0.9, 0.999, 1E-8, 0, 0), m -> Optimizer.adam(m, 1E-3).build());
         compare("AdamW", p -> smile_adamw_create(p, 1E-3, 0.9, 0.999, 1E-8, 0.01, 0),
-                m -> Optimizer.AdamW(m, 1E-3, 0.9, 0.999, 1E-8, 0.01, false));
+                m -> Optimizer.adamW(m, 1E-3).build());
         compare("RMSprop", p -> smile_rmsprop_create(p, 1E-3, 0.99, 1E-8, 0, 0, 0),
-                m -> Optimizer.RMSprop(m, 1E-3));
+                m -> Optimizer.rmsprop(m, 1E-3).option("alpha", 0.99).build());
     }
 }

@@ -25,7 +25,6 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.MethodSource;
 import smile.deep.CUDA;
-import smile.deep.Model;
 import smile.deep.Optimizer;
 import smile.deep.layer.Layer;
 import smile.deep.layer.SequentialBlock;
@@ -221,22 +220,24 @@ public class OptimizerParityTest {
         train(AdamW::new, "adamw_groups");
     }
 
-    /** Native optimizer against the Java one returned by the factory of the same signature. */
+    /** Native optimizer against the Java one returned by a builder with the same options. */
     private record Pair(String name, Function<MemorySegment, MemorySegment> nativeFactory,
-                        Function<Model, Optimizer> javaFactory) {
+                        Function<Layer, Optimizer> javaFactory) {
         @Override public String toString() { return name; }
     }
 
     static Stream<Pair> pairs() {
         return Stream.of(
                 new Pair("SGD", p -> smile_sgd_create(p, 0.01, 0.9, 0.01, 0, 1),
-                        m -> Optimizer.SGD(m, 0.01, 0.9, 0.01, 0, true)),
+                        net -> Optimizer.sgd(net, 0.01).option("momentum", 0.9).weightDecay(0.01)
+                                .option("nesterov", 1).build()),
                 new Pair("Adam", p -> smile_adam_create(p, 0.001, 0.9, 0.999, 1E-8, 0.01, 1),
-                        m -> Optimizer.Adam(m, 0.001, 0.9, 0.999, 1E-8, 0.01, true)),
+                        net -> Optimizer.adam(net, 0.001).weightDecay(0.01).option("amsgrad", 1).build()),
                 new Pair("AdamW", p -> smile_adamw_create(p, 0.001, 0.9, 0.999, 1E-8, 0.01, 0),
-                        m -> Optimizer.AdamW(m, 0.001, 0.9, 0.999, 1E-8, 0.01, false)),
+                        net -> Optimizer.adamW(net, 0.001).build()),
                 new Pair("RMSprop", p -> smile_rmsprop_create(p, 0.001, 0.99, 1E-8, 0.01, 0.9, 1),
-                        m -> Optimizer.RMSprop(m, 0.001, 0.99, 1E-8, 0.01, 0.9, true)));
+                        net -> Optimizer.rmsprop(net, 0.001).weightDecay(0.01).option("momentum", 0.9)
+                                .option("centered", 1).build()));
     }
 
     @ParameterizedTest(name = "{0}")
@@ -247,7 +248,7 @@ public class OptimizerParityTest {
         var javaNet = new SequentialBlock(Layer.linear(4, 8), Layer.linear(8, 2));
         javaNet.loadWeights(nativeNet.weights(), true);
         try (var x = Tensor.randn(32, 4); var y = Tensor.randn(32, 2);
-             var optimizer = pair.javaFactory().apply(new Model(javaNet))) {
+             var optimizer = pair.javaFactory().apply(javaNet)) {
             MemorySegment params = smile_module_parameters(nativeNet.module());
             MemorySegment reference = pair.nativeFactory().apply(params);
             smile_tensor_vec_free(params);
@@ -256,7 +257,7 @@ public class OptimizerParityTest {
                     smile_optimizer_zero_grad(reference);
                     mse(nativeNet, x, y);
                     smile_optimizer_step(reference);
-                    optimizer.reset();
+                    optimizer.zeroGrad();
                     mse(javaNet, x, y);
                     optimizer.step();
                 }
