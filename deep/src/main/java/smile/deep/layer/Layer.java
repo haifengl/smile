@@ -17,6 +17,7 @@
 package smile.deep.layer;
 
 import java.lang.foreign.MemorySegment;
+import java.util.Map;
 import java.util.Objects;
 import java.util.function.Function;
 import smile.deep.activation.*;
@@ -61,6 +62,26 @@ public interface Layer extends Function<Tensor, Tensor> {
             return getClass().getSimpleName();
         }
         return name.reinterpret(Long.MAX_VALUE).getString(0);
+    }
+
+    /**
+     * Returns the parameters and buffers of this layer by name, recursively, in registration order. The tensors share
+     * storage with the layer and do not require grad. This is the content persisted by {@code save} as safetensors.
+     *
+     * @return the weights.
+     */
+    default Map<String, Tensor> weights() {
+        return smile.torch.NamedTensors.list(module(), true);
+    }
+
+    /**
+     * Copies tensors into the parameters and buffers of this layer by name. Dtype and device are converted.
+     *
+     * @param weights the weights by name.
+     * @param strict  if true, missing or unexpected keys are an error that names them.
+     */
+    default void loadWeights(Map<String, Tensor> weights, boolean strict) {
+        smile.torch.NamedTensors.load(module(), weights, strict);
     }
 
     /**

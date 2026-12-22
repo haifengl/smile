@@ -90,6 +90,7 @@ typedef struct ST_NoGradGuard_   *ST_NoGradGuard;
 typedef struct ST_TensorIndex_   *ST_TensorIndex;
 typedef struct ST_TensorIndexVec_ *ST_TensorIndexVec;
 typedef struct ST_TensorVec_     *ST_TensorVec;
+typedef struct ST_NamedTensors_  *ST_NamedTensors;
 typedef struct ST_Slice_         *ST_Slice;
 
 /* =========================================================================
@@ -782,6 +783,20 @@ SMILE_API ST_TensorVec smile_module_parameters(ST_Module m);
  * ST_Tensor handle and must free it), or NULL if no parameter matches.
  */
 SMILE_API ST_Tensor smile_module_parameter(ST_Module m, const char *name);
+
+/** Named tensors of a module in registration order, recursively: parameters, then (if include_buffers) buffers. */
+SMILE_API ST_NamedTensors smile_module_named_tensors(ST_Module m, int include_buffers);
+SMILE_API int64_t         smile_named_tensors_size(ST_NamedTensors v);
+/** The name at index i; valid until smile_named_tensors_free. */
+SMILE_API const char     *smile_named_tensors_name(ST_NamedTensors v, int64_t i);
+/** A new handle (sharing storage) of the tensor at index i; the caller frees it. */
+SMILE_API ST_Tensor       smile_named_tensors_tensor(ST_NamedTensors v, int64_t i);
+SMILE_API void            smile_named_tensors_free(ST_NamedTensors v);
+/**
+ * Copies tensors into the module's parameters AND buffers by name (dtype and device are converted by copy_).
+ * With strict, a missing or unexpected key is an error; the message lists the offending keys. Returns 0, or -1 on error.
+ */
+SMILE_API int smile_module_load_weights(ST_Module m, const char **names, ST_Tensor *tensors, int64_t n, int strict);
 
 SMILE_API void smile_module_train(ST_Module m, int mode);
 SMILE_API void smile_module_eval (ST_Module m);

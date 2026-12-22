@@ -166,60 +166,174 @@ public record SafeTensors(Map<String, Tensor> tensors, Map<String, String> metad
      * Parses the safetensors JSON header and returns tensor descriptors without
      * reading the data region.
      */
+    /** Largest accepted JSON header (same cap as the reference implementation). */
+    static final long MAX_HEADER_BYTES = 100L * 1000 * 1000;
+    /** Largest accepted number of tensors in one file. */
+    static final int MAX_TENSORS = 1_000_000;
+    /** Largest accepted tensor rank. */
+    static final int MAX_RANK = 32;
+
+    private static final ObjectMapper HEADER_MAPPER = tools.jackson.databind.json.JsonMapper.builder(
+            tools.jackson.core.json.JsonFactory.builder()
+                    .enable(tools.jackson.core.StreamReadFeature.STRICT_DUPLICATE_DETECTION)
+                    .streamReadConstraints(tools.jackson.core.StreamReadConstraints.builder()
+                            .maxNestingDepth(8).build())
+                    .build()).build();
+
+    /** Bytes per element of a safetensors dtype, or -1 if the dtype is not supported. */
+    private static int elementSize(String dtype) {
+        return switch (dtype) {
+            case "BOOL", "I8", "U8", "F8_E4M3", "F8_E5M2" -> 1;
+            case "I16", "U16", "F16", "BF16" -> 2;
+            case "I32", "U32", "F32" -> 4;
+            case "I64", "U64", "F64" -> 8;
+            default -> -1;
+        };
+    }
+
+    /**
+     * Reads and validates the header. The file is untrusted: every offset, size
+     * and count is checked before any allocation or read that depends on it.
+     */
     private static Header readHeader(FileChannel channel) throws IOException {
-        // 1. Read the 8-byte header length (little-endian).
+        long fileSize = channel.size();
+        if (fileSize < 8) {
+            throw new IOException("Invalid safetensors file: " + fileSize + " bytes is shorter than the 8-byte prefix");
+        }
         ByteBuffer lengthBuffer = ByteBuffer.allocate(8).order(ByteOrder.LITTLE_ENDIAN);
         readFully(channel, lengthBuffer, 0);
         lengthBuffer.flip();
         long headerLength = lengthBuffer.getLong();
-        if (headerLength < 0 || headerLength > Integer.MAX_VALUE) {
-            throw new IOException("Invalid safetensors header length: " + headerLength);
+        if (headerLength < 2 || headerLength > MAX_HEADER_BYTES || headerLength > fileSize - 8) {
+            throw new IOException("Invalid safetensors header length: " + headerLength
+                    + " (file has " + fileSize + " bytes)");
         }
 
-        // 2. Read the JSON header.
-        ByteBuffer headerBuffer = ByteBuffer.allocate((int) headerLength).order(ByteOrder.LITTLE_ENDIAN);
+        ByteBuffer headerBuffer = ByteBuffer.allocate((int) headerLength);
         readFully(channel, headerBuffer, 8);
         headerBuffer.flip();
-        String jsonHeader = StandardCharsets.UTF_8.decode(headerBuffer).toString();
-
+        String jsonHeader;
+        try {
+            jsonHeader = StandardCharsets.UTF_8.newDecoder()
+                    .onMalformedInput(java.nio.charset.CodingErrorAction.REPORT)
+                    .onUnmappableCharacter(java.nio.charset.CodingErrorAction.REPORT)
+                    .decode(headerBuffer).toString();
+        } catch (java.nio.charset.CharacterCodingException e) {
+            throw new IOException("Invalid safetensors header: not valid UTF-8", e);
+        }
+        if (jsonHeader.charAt(0) != '{') {
+            throw new IOException("Invalid safetensors header: does not start with '{'");
+        }
         long dataStartOffset = 8 + headerLength;
-        JsonNode root = new ObjectMapper().readTree(jsonHeader);
+        long dataSize = fileSize - dataStartOffset;
+
+        JsonNode root;
+        try {
+            root = HEADER_MAPPER.readTree(jsonHeader);
+        } catch (RuntimeException e) {
+            throw new IOException("Invalid safetensors header JSON: " + e.getMessage(), e);
+        }
+        if (root == null || !root.isObject()) {
+            throw new IOException("Invalid safetensors header: not a JSON object");
+        }
+
         Map<String, TensorInfo> tensors = new LinkedHashMap<>();
         Map<String, String> metadata = new HashMap<>();
         for (var entry : root.properties()) {
             String name = entry.getKey();
             JsonNode node = entry.getValue();
-
             if (name.equals("__metadata__")) {
+                if (!node.isObject()) {
+                    throw new IOException("Invalid safetensors header: __metadata__ is not an object");
+                }
                 for (var meta : node.properties()) {
+                    if (!meta.getValue().isString()) {
+                        throw new IOException("Invalid safetensors header: metadata value of '"
+                                + meta.getKey() + "' is not a string");
+                    }
                     metadata.put(meta.getKey(), meta.getValue().asString());
                 }
                 continue;
             }
-
-            String dtype = node.get("dtype").asString();
-            JsonNode shapeNode = node.get("shape");
-            long[] shape = new long[shapeNode.size()];
-            for (int i = 0; i < shape.length; i++) {
-                shape[i] = shapeNode.get(i).asLong();
+            if (tensors.size() >= MAX_TENSORS) {
+                throw new IOException("Invalid safetensors header: more than " + MAX_TENSORS + " tensors");
             }
-
+            if (!node.isObject()) {
+                throw new IOException("Invalid safetensors header: entry '" + name + "' is not an object");
+            }
+            JsonNode dtypeNode = node.get("dtype");
+            if (dtypeNode == null || !dtypeNode.isString()) {
+                throw new IOException("Invalid safetensors header: tensor '" + name + "' has no dtype");
+            }
+            String dtype = dtypeNode.asString();
+            int elemSize = elementSize(dtype);
+            if (elemSize < 0) {
+                throw new IOException("Unsupported safetensors dtype '" + dtype + "' for tensor '" + name + "'");
+            }
+            JsonNode shapeNode = node.get("shape");
+            if (shapeNode == null || !shapeNode.isArray() || shapeNode.size() > MAX_RANK) {
+                throw new IOException("Invalid shape for tensor '" + name + "'");
+            }
+            long[] shape = new long[shapeNode.size()];
+            long numel = 1;
+            for (int i = 0; i < shape.length; i++) {
+                JsonNode d = shapeNode.get(i);
+                if (!d.isIntegralNumber() || !d.canConvertToLong() || d.asLong() < 0) {
+                    throw new IOException("Invalid shape for tensor '" + name + "'");
+                }
+                shape[i] = d.asLong();
+                try {
+                    numel = Math.multiplyExact(numel, shape[i]);
+                } catch (ArithmeticException e) {
+                    throw new IOException("Shape of tensor '" + name + "' overflows", e);
+                }
+            }
+            long expected;
+            try {
+                expected = Math.multiplyExact(numel, (long) elemSize);
+            } catch (ArithmeticException e) {
+                throw new IOException("Size of tensor '" + name + "' overflows", e);
+            }
             JsonNode offsets = node.get("data_offsets");
+            if (offsets == null || !offsets.isArray() || offsets.size() != 2
+                    || !offsets.get(0).isIntegralNumber() || !offsets.get(1).isIntegralNumber()
+                    || !offsets.get(0).canConvertToLong() || !offsets.get(1).canConvertToLong()) {
+                throw new IOException("Invalid data_offsets for tensor '" + name + "'");
+            }
             long begin = offsets.get(0).asLong();
             long end = offsets.get(1).asLong();
-            if (begin < 0 || end < begin) {
-                throw new IOException("Invalid data_offsets for tensor '" + name + "': [" + begin + ", " + end + "]");
+            if (begin < 0 || end < begin || end > dataSize) {
+                throw new IOException("Invalid data_offsets for tensor '" + name + "': [" + begin + ", " + end
+                        + "] (data block has " + dataSize + " bytes)");
+            }
+            if (end - begin != expected) {
+                throw new IOException("Tensor '" + name + "' spans " + (end - begin) + " bytes but "
+                        + dtype + " " + java.util.Arrays.toString(shape) + " needs " + expected);
             }
             tensors.put(name, new TensorInfo(dtype, shape, begin, end));
+        }
+
+        // The data block must be exactly covered: sorted, contiguous, no overlap, no holes, no trailing bytes.
+        var ordered = new ArrayList<>(tensors.entrySet());
+        ordered.sort((x, y) -> {
+            int c = Long.compare(x.getValue().begin, y.getValue().begin);
+            return c != 0 ? c : Long.compare(x.getValue().end, y.getValue().end);
+        });
+        long cursor = 0;
+        for (var e : ordered) {
+            TensorInfo t = e.getValue();
+            if (t.begin != cursor) {
+                throw new IOException("Tensor '" + e.getKey() + "' starts at " + t.begin
+                        + " but the previous data ends at " + cursor + " (overlap or hole)");
+            }
+            cursor = t.end;
+        }
+        if (cursor != dataSize) {
+            throw new IOException("Safetensors data block is " + dataSize + " bytes but tensors cover " + cursor);
         }
         return new Header(dataStartOffset, tensors, metadata);
     }
 
-    /**
-     * Reads {@code length} bytes starting at absolute file {@code position}
-     * into a little-endian heap buffer. Only for payloads that fit in a
-     * {@link ByteBuffer}.
-     */
     private static ByteBuffer readRange(FileChannel channel, long position, long length)
             throws IOException {
         if (length < 0) {

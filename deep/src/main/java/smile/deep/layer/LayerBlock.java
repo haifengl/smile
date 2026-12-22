@@ -184,10 +184,50 @@ public abstract class LayerBlock implements Layer {
     }
 
     /**
-     * Loads a checkpoint.
+     * Loads a checkpoint. A path ending in {@code .safetensors} is read as safetensors (the default format) and applied
+     * strictly: a missing file, a missing key or an unexpected key is an error. A path ending in {@code .pt} or {@code .pth}
+     * is the legacy LibTorch archive and is accepted only for existing files with a deprecation warning; prefer
+     * {@code .safetensors}. Any other extension is rejected.
+     *
      * @param path the checkpoint file path.
+     * @throws java.io.UncheckedIOException if the file does not exist or cannot be read.
+     * @throws IllegalArgumentException if the extension is not supported.
      */
     public void load(String path) {
+        requireReadable(path);
+        String lower = path.toLowerCase(java.util.Locale.ROOT);
+        if (lower.endsWith(".safetensors")) {
+            try {
+                var st = smile.deep.tensor.SafeTensors.read(path, device);
+                try {
+                    loadWeights(st.tensors(), true);
+                } finally {
+                    st.tensors().values().forEach(Tensor::close);
+                }
+            } catch (java.io.IOException e) {
+                throw new java.io.UncheckedIOException("Failed to read " + path, e);
+            }
+            if (device != null) device.emptyCache();
+        } else if (lower.endsWith(".pt") || lower.endsWith(".pth")) {
+            loadLegacy(path);
+        } else {
+            throw new IllegalArgumentException("Unsupported checkpoint format (use .safetensors): " + path);
+        }
+    }
+
+    /**
+     * Loads a legacy LibTorch {@code .pt} archive. LibTorch parses this pickle-style format natively; use it only for
+     * files from a trusted source and convert them to safetensors.
+     *
+     * @param path the checkpoint file path.
+     * @throws java.io.UncheckedIOException if the file does not exist or cannot be read.
+     * @deprecated use {@link #load(String)} with a {@code .safetensors} file.
+     */
+    @Deprecated(since = "7.5", forRemoval = false)
+    public void loadLegacy(String path) {
+        requireReadable(path);
+        org.slf4j.LoggerFactory.getLogger(LayerBlock.class)
+                .warn("Loading legacy .pt checkpoint {}; prefer .safetensors", path);
         MemorySegment archive = check(smile_input_archive_create());
         MemorySegment d = device != null ? device.toNative() : MemorySegment.NULL;
         try (Arena arena = Arena.ofConfined()) {
@@ -198,6 +238,14 @@ public abstract class LayerBlock implements Layer {
             if (d.address() != 0) smile_device_free(d);
         }
         if (device != null) device.emptyCache();
+    }
+
+    private static void requireReadable(String path) {
+        java.nio.file.Path p = java.nio.file.Path.of(path);
+        if (!java.nio.file.Files.isRegularFile(p) || !java.nio.file.Files.isReadable(p)) {
+            throw new java.io.UncheckedIOException(new java.nio.file.NoSuchFileException(path, null,
+                    "checkpoint is missing or not a readable file"));
+        }
     }
 
     /**
@@ -214,10 +262,46 @@ public abstract class LayerBlock implements Layer {
     }
 
     /**
-     * Serialize the layer block as a checkpoint.
+     * Serializes the weights. A path ending in {@code .safetensors} writes safetensors (the default format) atomically
+     * (temporary file, then rename). A {@code .pt} or {@code .pth} path writes the legacy LibTorch archive and is deprecated.
+     *
      * @param path the checkpoint file path.
+     * @throws java.io.UncheckedIOException if the file cannot be written.
+     * @throws IllegalArgumentException if the extension is not supported.
      */
     public void save(String path) {
+        String lower = path.toLowerCase(java.util.Locale.ROOT);
+        if (lower.endsWith(".safetensors")) {
+            var tensors = weights();
+            try {
+                var meta = new java.util.LinkedHashMap<String, String>();
+                meta.put("format", "pt");
+                meta.put("smile.module", name());
+                java.nio.file.Path target = java.nio.file.Path.of(path).toAbsolutePath();
+                java.nio.file.Path tmp = target.resolveSibling(target.getFileName() + ".tmp");
+                new smile.deep.tensor.SafeTensors(tensors, meta).write(tmp.toString());
+                java.nio.file.Files.move(tmp, target, java.nio.file.StandardCopyOption.REPLACE_EXISTING,
+                        java.nio.file.StandardCopyOption.ATOMIC_MOVE);
+            } catch (java.io.IOException e) {
+                throw new java.io.UncheckedIOException("Failed to write " + path, e);
+            } finally {
+                tensors.values().forEach(Tensor::close);
+            }
+        } else if (lower.endsWith(".pt") || lower.endsWith(".pth")) {
+            saveLegacy(path);
+        } else {
+            throw new IllegalArgumentException("Unsupported checkpoint format (use .safetensors): " + path);
+        }
+    }
+
+    /**
+     * Writes the legacy LibTorch {@code .pt} archive.
+     *
+     * @param path the checkpoint file path.
+     * @deprecated use {@link #save(String)} with a {@code .safetensors} path.
+     */
+    @Deprecated(since = "7.5", forRemoval = false)
+    public void saveLegacy(String path) {
         MemorySegment archive = check(smile_output_archive_create());
         try (Arena arena = Arena.ofConfined()) {
             smile_module_save(module, archive);

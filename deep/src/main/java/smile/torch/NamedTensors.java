@@ -1,0 +1,144 @@
+/*
+ * Copyright (c) 2010-2026 Haifeng Li. All rights reserved.
+ *
+ * Smile is free software: you can redistribute it and/or modify
+ * it under the terms of the GNU General Public License as published by
+ * the Free Software Foundation, either version 3 of the License, or
+ * (at your option) any later version.
+ *
+ * Smile is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+ * GNU General Public License for more details.
+ *
+ * You should have received a copy of the GNU General Public License
+ * along with Smile.  If not, see <https://www.gnu.org/licenses/>.
+ */
+package smile.torch;
+
+import java.lang.foreign.Arena;
+import java.lang.foreign.FunctionDescriptor;
+import java.lang.foreign.Linker;
+import java.lang.foreign.MemorySegment;
+import java.lang.foreign.ValueLayout;
+import java.lang.invoke.MethodHandle;
+import java.util.LinkedHashMap;
+import java.util.Map;
+import smile.deep.tensor.Tensor;
+
+/**
+ * Lists and loads the named tensors (parameters and buffers) of a native module. Functions are bound by symbol lookup,
+ * so a {@code smile_torch} build without them fails with {@link UnsupportedOperationException}.
+ *
+ * @author Haifeng Li
+ */
+public final class NamedTensors {
+    private NamedTensors() {
+    }
+
+    private static final class B {
+        static final Linker L = Linker.nativeLinker();
+        static final MethodHandle NAMED = h("smile_module_named_tensors",
+                FunctionDescriptor.of(ValueLayout.ADDRESS, ValueLayout.ADDRESS, ValueLayout.JAVA_INT));
+        static final MethodHandle SIZE = h("smile_named_tensors_size",
+                FunctionDescriptor.of(ValueLayout.JAVA_LONG, ValueLayout.ADDRESS));
+        static final MethodHandle NAME = h("smile_named_tensors_name",
+                FunctionDescriptor.of(ValueLayout.ADDRESS, ValueLayout.ADDRESS, ValueLayout.JAVA_LONG));
+        static final MethodHandle TENSOR = h("smile_named_tensors_tensor",
+                FunctionDescriptor.of(ValueLayout.ADDRESS, ValueLayout.ADDRESS, ValueLayout.JAVA_LONG));
+        static final MethodHandle FREE = h("smile_named_tensors_free", FunctionDescriptor.ofVoid(ValueLayout.ADDRESS));
+        static final MethodHandle LOAD = h("smile_module_load_weights", FunctionDescriptor.of(ValueLayout.JAVA_INT,
+                ValueLayout.ADDRESS, ValueLayout.ADDRESS, ValueLayout.ADDRESS, ValueLayout.JAVA_LONG, ValueLayout.JAVA_INT));
+
+        private static MethodHandle h(String name, FunctionDescriptor d) {
+            return smile_torch_h.SYMBOL_LOOKUP.find(name).map(s -> L.downcallHandle(s, d)).orElse(null);
+        }
+    }
+
+    /**
+     * Returns true if the loaded {@code smile_torch} build provides the named-tensor functions.
+     *
+     * @return true if available.
+     */
+    public static boolean available() {
+        return B.NAMED != null && B.LOAD != null;
+    }
+
+    private static void require() {
+        if (B.NAMED == null || B.LOAD == null) {
+            throw new UnsupportedOperationException("smile_module_named_tensors is not available in this build of smile_torch");
+        }
+    }
+
+    private static String lastError() {
+        MemorySegment p = smile_torch_h.smile_last_error();
+        return p.equals(MemorySegment.NULL) ? "unknown error" : p.reinterpret(Long.MAX_VALUE).getString(0);
+    }
+
+    /**
+     * Returns the parameters (and optionally buffers) of a module, recursively, in registration order. The tensors
+     * share storage with the module and do not require grad.
+     *
+     * @param module         the native module.
+     * @param includeBuffers whether to include buffers such as batch-norm running statistics.
+     * @return name to tensor.
+     */
+    public static Map<String, Tensor> list(MemorySegment module, boolean includeBuffers) {
+        require();
+        try {
+            MemorySegment v = (MemorySegment) B.NAMED.invokeExact(module, includeBuffers ? 1 : 0);
+            if (v.equals(MemorySegment.NULL)) {
+                throw new IllegalStateException("smile_module_named_tensors: " + lastError());
+            }
+            try {
+                long n = (long) B.SIZE.invokeExact(v);
+                Map<String, Tensor> map = new LinkedHashMap<>();
+                for (long i = 0; i < n; i++) {
+                    MemorySegment name = (MemorySegment) B.NAME.invokeExact(v, i);
+                    MemorySegment handle = (MemorySegment) B.TENSOR.invokeExact(v, i);
+                    Tensor t = new Tensor(handle);
+                    map.put(name.reinterpret(Long.MAX_VALUE).getString(0), t.detach());
+                    t.close();
+                }
+                return map;
+            } finally {
+                B.FREE.invokeExact(v);
+            }
+        } catch (RuntimeException e) {
+            throw e;
+        } catch (Throwable t) {
+            throw new IllegalStateException("smile_module_named_tensors", t);
+        }
+    }
+
+    /**
+     * Copies tensors into a module's parameters and buffers by name. Dtype and device are converted by the copy.
+     *
+     * @param module the native module.
+     * @param tensors name to tensor.
+     * @param strict if true, a missing or unexpected key is an error that names the keys.
+     * @throws IllegalStateException on a native error such as a shape mismatch or (strict) key mismatch.
+     */
+    public static void load(MemorySegment module, Map<String, Tensor> tensors, boolean strict) {
+        require();
+        try (Arena arena = Arena.ofConfined()) {
+            int n = tensors.size();
+            MemorySegment names = arena.allocate(ValueLayout.ADDRESS, Math.max(1, n));
+            MemorySegment handles = arena.allocate(ValueLayout.ADDRESS, Math.max(1, n));
+            int i = 0;
+            for (var e : tensors.entrySet()) {
+                names.setAtIndex(ValueLayout.ADDRESS, i, arena.allocateFrom(e.getKey()));
+                handles.setAtIndex(ValueLayout.ADDRESS, i, e.getValue().handle());
+                i++;
+            }
+            int rc = (int) B.LOAD.invokeExact(module, names, handles, (long) n, strict ? 1 : 0);
+            if (rc != 0) {
+                throw new IllegalStateException(lastError());
+            }
+        } catch (RuntimeException e) {
+            throw e;
+        } catch (Throwable t) {
+            throw new IllegalStateException("smile_module_load_weights", t);
+        }
+    }
+}

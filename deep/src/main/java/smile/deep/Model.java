@@ -307,7 +307,7 @@ public class Model implements Function<Tensor, Tensor> {
             }
 
             if (checkpoint != null) {
-                save(String.format("%s-%d.pt", checkpoint, epoch));
+                save(String.format("%s-%d.safetensors", checkpoint, epoch));
             }
             free();
         }

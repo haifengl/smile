@@ -200,6 +200,7 @@ struct ST_NoGradGuard_   { torch::NoGradGuard guard; };
 struct ST_TensorIndex_   { torch::indexing::TensorIndex idx; };
 struct ST_TensorIndexVec_{ std::vector<torch::indexing::TensorIndex> vec; };
 struct ST_TensorVec_     { std::vector<at::Tensor> vec; };
+struct ST_NamedTensors_  { std::vector<std::pair<std::string, at::Tensor>> items; };
 struct ST_Slice_         { torch::indexing::Slice slice; };
 
 // Linear / Embedding shells that allocate with torch::empty and optionally skip
@@ -1625,6 +1626,76 @@ int smile_module_load_state_dict(ST_Module m,
                     set_error("smile_module_load_state_dict: unexpected key '" + kv.first + "'");
                     return -1;
                 }
+            }
+        }
+        return 0;
+    ST_TRY_END
+    return -1;
+}
+
+ST_NamedTensors smile_module_named_tensors(ST_Module m, int include_buffers) {
+    if (!m) { set_error("smile_module_named_tensors: null module"); return nullptr; }
+    ST_TRY_BEGIN
+        auto *v = new ST_NamedTensors_;
+        for (auto &p : m->m->named_parameters(/*recurse=*/true)) v->items.emplace_back(p.key(), p.value());
+        if (include_buffers) {
+            for (auto &b : m->m->named_buffers(/*recurse=*/true)) v->items.emplace_back(b.key(), b.value());
+        }
+        return v;
+    ST_TRY_END
+    return nullptr;
+}
+int64_t smile_named_tensors_size(ST_NamedTensors v) { return v ? static_cast<int64_t>(v->items.size()) : 0; }
+const char *smile_named_tensors_name(ST_NamedTensors v, int64_t i) {
+    if (!v || i < 0 || i >= static_cast<int64_t>(v->items.size())) return nullptr;
+    return v->items[static_cast<size_t>(i)].first.c_str();
+}
+ST_Tensor smile_named_tensors_tensor(ST_NamedTensors v, int64_t i) {
+    if (!v || i < 0 || i >= static_cast<int64_t>(v->items.size())) { set_error("smile_named_tensors_tensor: index out of range"); return nullptr; }
+    ST_TRY_BEGIN
+        return new ST_Tensor_{ v->items[static_cast<size_t>(i)].second };
+    ST_TRY_END
+    return nullptr;
+}
+void smile_named_tensors_free(ST_NamedTensors v) { delete v; }
+
+int smile_module_load_weights(ST_Module m, const char **names, ST_Tensor *tensors, int64_t n, int strict) {
+    if (!m || (n > 0 && (!names || !tensors)) || n < 0) {
+        set_error("smile_module_load_weights: invalid arguments");
+        return -1;
+    }
+    ST_TRY_BEGIN
+        torch::NoGradGuard no_grad;   // copy_ into leaf parameters that require grad
+        std::unordered_map<std::string, at::Tensor> state;
+        state.reserve(static_cast<size_t>(n));
+        for (int64_t i = 0; i < n; i++) {
+            if (!names[i] || !tensors[i]) {
+                set_error("smile_module_load_weights: null name or tensor at index " + std::to_string(i));
+                return -1;
+            }
+            state.emplace(names[i], tensors[i]->t);
+        }
+        std::unordered_set<std::string> used;
+        std::string missing;
+        auto copy_in = [&](const std::string &key, at::Tensor &dst) {
+            auto it = state.find(key);
+            if (it == state.end()) { if (!missing.empty()) missing += ", "; missing += key; return; }
+            if (dst.sizes() != it->second.sizes()) {
+                throw std::runtime_error("smile_module_load_weights: shape mismatch for '" + key + "'");
+            }
+            dst.copy_(it->second);
+            used.insert(key);
+        };
+        for (auto &p : m->m->named_parameters(/*recurse=*/true)) copy_in(p.key(), p.value());
+        for (auto &b : m->m->named_buffers(/*recurse=*/true)) copy_in(b.key(), b.value());
+        if (strict) {
+            std::string unexpected;
+            for (auto &kv : state) {
+                if (!used.count(kv.first)) { if (!unexpected.empty()) unexpected += ", "; unexpected += kv.first; }
+            }
+            if (!missing.empty() || !unexpected.empty()) {
+                set_error("smile_module_load_weights: missing keys [" + missing + "], unexpected keys [" + unexpected + "]");
+                return -1;
             }
         }
         return 0;

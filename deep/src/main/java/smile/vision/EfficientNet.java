@@ -141,7 +141,7 @@ public class EfficientNet extends LayerBlock {
      * @return the model.
      */
     public static VisionModel V2S() {
-        return V2S("model/EfficientNet/efficientnet_v2_s.pt");
+        return V2S("model/EfficientNet/efficientnet_v2_s.safetensors");
     }
 
     /**
@@ -172,7 +172,7 @@ public class EfficientNet extends LayerBlock {
      * @return the model.
      */
     public static VisionModel V2M() {
-        return V2M("model/EfficientNet/efficientnet_v2_m.pt");
+        return V2M("model/EfficientNet/efficientnet_v2_m.safetensors");
     }
 
     /**
@@ -204,7 +204,7 @@ public class EfficientNet extends LayerBlock {
      * @return the model.
      */
     public static VisionModel V2L() {
-        return V2L("model/EfficientNet/efficientnet_v2_l.pt");
+        return V2L("model/EfficientNet/efficientnet_v2_l.safetensors");
     }
 
     /**
