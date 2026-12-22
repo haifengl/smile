@@ -46,8 +46,48 @@ def module_names():
     return "".join(line + "\n" for line in lines)
 
 
+# Keep in step with OptimizerParityTest.
+OPTIMIZERS = {
+    "sgd": (torch.optim.SGD, {"lr": 0.05}),
+    "sgd_momentum": (torch.optim.SGD, {"lr": 0.02, "momentum": 0.9, "dampening": 0.1, "weight_decay": 0.01}),
+    "sgd_nesterov": (torch.optim.SGD, {"lr": 0.02, "momentum": 0.9, "nesterov": True}),
+    "adam": (torch.optim.Adam, {"lr": 0.01}),
+    "adam_amsgrad": (torch.optim.Adam, {"lr": 0.01, "weight_decay": 0.05, "amsgrad": True}),
+    "adamw": (torch.optim.AdamW, {"lr": 0.01, "weight_decay": 0.1}),
+    "adamw_amsgrad": (torch.optim.AdamW, {"lr": 0.01, "betas": (0.8, 0.9), "weight_decay": 0.1, "amsgrad": True}),
+    "rmsprop": (torch.optim.RMSprop, {"lr": 0.005}),
+    "rmsprop_centered": (torch.optim.RMSprop, {"lr": 0.005, "momentum": 0.9, "weight_decay": 0.01, "centered": True}),
+}
+
+
+def optimizers():
+    """100 steps of least squares, y ~ x @ w + b, for each optimizer, and one with two parameter groups."""
+    g = torch.Generator().manual_seed(7)
+    x = torch.randn(16, 4, generator=g, dtype=torch.float64)
+    y = torch.randn(16, 3, generator=g, dtype=torch.float64)
+    w0 = torch.randn(4, 3, generator=g, dtype=torch.float64)
+    b0 = torch.randn(3, generator=g, dtype=torch.float64)
+    tensors = {"x": x, "y": y, "w0": w0, "b0": b0}
+    cases = dict(OPTIMIZERS)
+    cases["adamw_groups"] = (torch.optim.AdamW, {"lr": 0.01})
+    for name, (factory, options) in cases.items():
+        w, b = w0.clone().requires_grad_(), b0.clone().requires_grad_()
+        if name == "adamw_groups":
+            params = [{"params": [w], "weight_decay": 0.2}, {"params": [b], "lr": 0.002, "weight_decay": 0.0}]
+        else:
+            params = [w, b]
+        optimizer = factory(params, foreach=False, **options)
+        for _ in range(100):
+            optimizer.zero_grad()
+            ((x @ w + b - y) ** 2).mean().backward()
+            optimizer.step()
+        tensors[f"{name}.w"], tensors[f"{name}.b"] = w.detach().contiguous(), b.detach().contiguous()
+    return tensors
+
+
 if __name__ == "__main__":
     OUT.mkdir(parents=True, exist_ok=True)
     save_file(ops(), OUT / "ops.safetensors", metadata={"torch": torch.__version__})
+    save_file(optimizers(), OUT / "optimizers.safetensors", metadata={"torch": torch.__version__})
     (OUT / "module_names.txt").write_text(module_names())
     print(f"wrote {OUT} with torch {torch.__version__}")

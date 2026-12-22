@@ -46,6 +46,8 @@ public final class NamedTensors {
                 FunctionDescriptor.of(ValueLayout.ADDRESS, ValueLayout.ADDRESS, ValueLayout.JAVA_INT));
         static final MethodHandle ZERO_GRAD = h("smile_tensor_zero_grad",
                 FunctionDescriptor.ofVoid(ValueLayout.ADDRESS, ValueLayout.JAVA_INT));
+        static final MethodHandle DATA_PTR = h("smile_tensor_data_ptr",
+                FunctionDescriptor.of(ValueLayout.ADDRESS, ValueLayout.ADDRESS));
         static final MethodHandle SIZE = h("smile_named_tensors_size",
                 FunctionDescriptor.of(ValueLayout.JAVA_LONG, ValueLayout.ADDRESS));
         static final MethodHandle NAME = h("smile_named_tensors_name",
@@ -142,6 +144,16 @@ public final class NamedTensors {
             B.ZERO_GRAD.invokeExact(tensor, setToNone ? 1 : 0);
         } catch (Throwable t) {
             throw new IllegalStateException("smile_tensor_zero_grad", t);
+        }
+    }
+
+    /** The address of the data of a tensor on any device, or 0 if the native library cannot tell. */
+    public static long dataAddress(MemorySegment tensor) {
+        if (B.DATA_PTR == null) return 0;
+        try {
+            return ((MemorySegment) B.DATA_PTR.invokeExact(tensor)).address();
+        } catch (Throwable t) {
+            throw new IllegalStateException("smile_tensor_data_ptr", t);
         }
     }
 

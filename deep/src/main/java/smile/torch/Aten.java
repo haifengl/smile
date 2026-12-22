@@ -107,7 +107,7 @@ public final class Aten {
         }
     }
 
-    /** Largest number of tensor outputs of one call. */
+    /** Largest number of tensor outputs of one call, unless a tensor list argument is longer. */
     private static final int MAX_OUTPUTS = 16;
 
     /**
@@ -158,10 +158,15 @@ public final class Aten {
                 for (Object arg : args) {
                     push(arena, a, arg);
                 }
-                MemorySegment outs = arena.allocate(ValueLayout.ADDRESS, MAX_OUTPUTS);
+                // Multi-tensor (_foreach_) operators return one output per tensor of a list argument.
+                int capacity = MAX_OUTPUTS;
+                for (Object arg : args) {
+                    if (arg instanceof Tensor[] list) capacity = Math.max(capacity, list.length);
+                }
+                MemorySegment outs = arena.allocate(ValueLayout.ADDRESS, capacity);
                 int n = grad
-                        ? (int) B.CALL_EX.invokeExact(arena.allocateFrom(name), arena.allocateFrom(overload), a, outs, MAX_OUTPUTS, ST_ATEN_GRAD)
-                        : (int) B.CALL.invokeExact(arena.allocateFrom(name), arena.allocateFrom(overload), a, outs, MAX_OUTPUTS);
+                        ? (int) B.CALL_EX.invokeExact(arena.allocateFrom(name), arena.allocateFrom(overload), a, outs, capacity, ST_ATEN_GRAD)
+                        : (int) B.CALL.invokeExact(arena.allocateFrom(name), arena.allocateFrom(overload), a, outs, capacity);
                 if (n < 0) {
                     throw new IllegalStateException(op + ": " + lastError());
                 }

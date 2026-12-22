@@ -68,6 +68,11 @@ public class Model implements Function<Tensor, Tensor> {
         return net.toString();
     }
 
+    /** The network, for the optimizer factories. */
+    LayerBlock net() {
+        return net;
+    }
+
     /**
      * Returns the native {@code ST_Module} handle of the network.
      * @return the native {@code ST_Module} handle.

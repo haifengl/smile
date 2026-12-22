@@ -32,7 +32,9 @@ public final class ParityFixtures implements AutoCloseable {
     public enum Kind {
         ELEMENTWISE(1E-10, 1E-5, 1E-2),
         REDUCTION(1E-9, 1E-4, 2E-2),
-        CONVOLUTION(1E-9, 1E-4, 2E-2);
+        CONVOLUTION(1E-9, 1E-4, 2E-2),
+        /** Parameters after 100 optimizer steps. */
+        OPTIMIZER(1E-6, 1E-4, 2E-2);
 
         private final double f64, f32, half;
 

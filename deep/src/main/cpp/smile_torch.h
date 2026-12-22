@@ -1165,6 +1165,9 @@ SMILE_API int smile_gru_forward_packed(ST_GRU g,
  * caller should free it after creating the optimizer.
  * ========================================================================= */
 
+/* The optimizer functions below are deprecated: smile.deep optimizers are implemented in Java. They remain for one
+ * release, and as the reference of the parity tests. */
+
 /** SGD optimizer.
  *  @param nesterov 1 to enable Nesterov momentum, 0 to disable. */
 SMILE_API ST_Optimizer smile_sgd_create(ST_TensorVec params,

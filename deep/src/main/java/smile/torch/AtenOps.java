@@ -65,6 +65,21 @@ public final class AtenOps {
     public static final String BERNOULLI_FLOAT_ = "aten::bernoulli_.float";
     public static final String MULTINOMIAL = "aten::multinomial";
 
+    // optimizers
+    public static final String CLONE = "aten::clone";
+    public static final String ZEROS_LIKE = "aten::zeros_like";
+    public static final String FOREACH_ADD = "aten::_foreach_add.List";
+    public static final String FOREACH_ADD_ = "aten::_foreach_add_.List";
+    public static final String FOREACH_ADD_SCALAR_ = "aten::_foreach_add_.Scalar";
+    public static final String FOREACH_MUL_ = "aten::_foreach_mul_.Scalar";
+    public static final String FOREACH_DIV_ = "aten::_foreach_div_.Scalar";
+    public static final String FOREACH_LERP_ = "aten::_foreach_lerp_.Scalar";
+    public static final String FOREACH_ADDCMUL = "aten::_foreach_addcmul.Scalar";
+    public static final String FOREACH_ADDCMUL_ = "aten::_foreach_addcmul_.Scalar";
+    public static final String FOREACH_ADDCDIV_ = "aten::_foreach_addcdiv_.Scalar";
+    public static final String FOREACH_SQRT = "aten::_foreach_sqrt";
+    public static final String FOREACH_MAXIMUM_ = "aten::_foreach_maximum_.List";
+
     private AtenOps() {
     }
 }
