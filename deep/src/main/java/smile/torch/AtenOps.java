@@ -96,6 +96,13 @@ public final class AtenOps {
     public static final String FOREACH_DIV_LIST_ = "aten::_foreach_div_.List";
     public static final String FOREACH_ABS = "aten::_foreach_abs";
     public static final String FOREACH_SIGN = "aten::_foreach_sign";
+    public static final String FOREACH_NORM = "aten::_foreach_norm.Scalar";
+    public static final String FOREACH_MUL_TENSOR_ = "aten::_foreach_mul_.Tensor";
+    public static final String FOREACH_CLAMP_MIN_ = "aten::_foreach_clamp_min_.Scalar";
+    public static final String FOREACH_CLAMP_MAX_ = "aten::_foreach_clamp_max_.Scalar";
+    public static final String STACK = "aten::stack";
+    public static final String RECIPROCAL = "aten::reciprocal";
+    public static final String CLAMP_MAX = "aten::clamp_max";
 
     private AtenOps() {
     }

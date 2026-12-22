@@ -8,6 +8,7 @@ Run by hand (never in CI) with torch and safetensors installed, then commit the 
 Each tensor fixture file holds the inputs ("<case>.in.<i>") and the expected output ("<case>.out").
 module_names.txt lists the parameter and buffer names of a reference model.
 """
+import math
 import pathlib
 
 import torch
@@ -217,10 +218,36 @@ def schedulers():
     return tensors
 
 
+def gradients():
+    """Gradient clipping, and an exponential moving average after a few updates."""
+    g = torch.Generator().manual_seed(11)
+    shapes = [(3, 4), (5,), (2, 2, 2)]
+    grads = [torch.randn(s, generator=g, dtype=torch.float64) * 3 for s in shapes]
+    tensors = {f"grad{i}": t for i, t in enumerate(grads)}
+    cases = {"l2": (1.0, 2.0), "l1": (2.0, 1.0), "l3": (0.5, 3.0), "inf": (0.25, float("inf")), "loose": (1e3, 2.0)}
+    for name, (max_norm, norm_type) in cases.items():
+        params = [torch.zeros_like(t) for t in grads]
+        for p, t in zip(params, grads):
+            p.grad = t.clone()
+        total = torch.nn.utils.clip_grad_norm_(params, max_norm, norm_type, foreach=False)
+        tensors[f"{name}.total"] = total.reshape(1)
+        for i, p in enumerate(params):
+            tensors[f"{name}.{i}"] = p.grad
+    # smile.deep.optim.ModelEma has no counterpart in PyTorch: decay warms up as decay * (1 - exp(-t / tau)).
+    weights = [torch.randn(4, generator=g, dtype=torch.float64) for _ in range(6)]
+    average = weights[0].clone()
+    for t, w in enumerate(weights[1:], start=1):
+        average.lerp_(w, 1 - 0.9 * (1 - math.exp(-t / 2.0)))
+    tensors["ema.weights"] = torch.stack(weights)
+    tensors["ema.average"] = average
+    return tensors
+
+
 if __name__ == "__main__":
     OUT.mkdir(parents=True, exist_ok=True)
     save_file(ops(), OUT / "ops.safetensors", metadata={"torch": torch.__version__})
     save_file(optimizers(), OUT / "optimizers.safetensors", metadata={"torch": torch.__version__})
     save_file(schedulers(), OUT / "schedulers.safetensors", metadata={"torch": torch.__version__})
+    save_file(gradients(), OUT / "gradients.safetensors", metadata={"torch": torch.__version__})
     (OUT / "module_names.txt").write_text(module_names())
     print(f"wrote {OUT} with torch {torch.__version__}")
