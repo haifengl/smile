@@ -16,6 +16,8 @@
  */
 package smile.deep;
 
+import smile.deep.data.Batch;
+import smile.deep.tensor.Device;
 import smile.deep.tensor.Tensor;
 
 /**
@@ -26,7 +28,18 @@ import smile.deep.tensor.Tensor;
  *
  * @author Haifeng Li
  */
-public record SampleBatch(Tensor data, Tensor target) implements AutoCloseable {
+public record SampleBatch(Tensor data, Tensor target) implements Batch {
+    @Override
+    public SampleBatch to(Device device) {
+        Tensor x = data.to(device);
+        try {
+            return new SampleBatch(x, target.to(device));
+        } catch (RuntimeException ex) {
+            x.close();
+            throw ex;
+        }
+    }
+
     @Override
     public void close() {
         data.close();

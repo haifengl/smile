@@ -111,8 +111,9 @@ smile.deep
 ├── Loss.java      Static factory for all standard loss functions
 ├── Optimizer.java Optimizer SPI and builders (optim/: algorithms, optim/lr: schedules)
 ├── Model.java     Abstract base class for trainable models
-├── Dataset.java   Dataset interface
-├── DatasetImpl.java, DataSampler.java, SampleBatch.java
+├── Dataset.java   Dataset interface, factories for arrays, tensors and MNIST
+├── SampleBatch.java
+├── data/          DataLoader, SampleSource, Sampler, Collate, Batch
 └── CUDA.java      GPU info helpers
 
 smile.torch
@@ -554,7 +555,7 @@ model.train(
 ```
 
 The `Model.train(...)` method handles:
-- shuffling via `DataSampler`
+- one pass over the dataset per epoch (`Dataset.of` shuffles each epoch)
 - optimizer reset / forward / backward / step
 - metric accumulation and logging per epoch
 
@@ -600,20 +601,44 @@ acc.reset();                   // clear accumulators
 
 ## Data Loading (`smile.deep.Dataset`)
 
-```java
-// Create from arrays
-float[][] features = ...;
-int[]     labels   = ...;
-Dataset<SampleBatch> ds = new DatasetImpl(features, labels);
+A `Dataset` yields `SampleBatch`es. Each pass over it is an epoch, and the caller
+closes the batches.
 
-// Iterate batches manually
-DataSampler sampler = new DataSampler(ds, batchSize, /*shuffle=*/true);
-for (SampleBatch batch : sampler) {
-    Tensor x = batch.data();
-    Tensor y = batch.target();
-    // ... train step
+```java
+MathEx.setSeed(42);                                  // reproducible shuffling
+Dataset data = Dataset.of(features, labels, 64);     // float[][] or double[][] with int[] labels
+for (SampleBatch batch : data) {
+    try (batch) {
+        Tensor x = batch.data();
+        Tensor y = batch.target();
+        // ... train step
+    }
 }
 ```
+
+For other data, implement `SampleSource<T>` (random access by index) and a
+`Collate<T, SampleBatch>` that turns a list of samples into a batch:
+
+```java
+DataLoader<Image, SampleBatch> loader = DataLoader.builder(source, collate)
+        .batchSize(64)
+        .shuffle(42)
+        .dropLast(true)
+        .build();
+Dataset data = Dataset.of(loader);
+```
+
+The shuffled order depends only on the seed and the epoch, so training can stop
+and resume mid-epoch:
+
+```java
+DataLoaderState state = loader.state();   // after any batch
+// ... later, with a loader over the same source and batch size
+loader.restore(state);                    // the next iterator yields the remaining batches
+```
+
+Samples are loaded on the calling thread. `smile.vision.ImageDataset`
+prefetches images in the background but doesn't support resume.
 
 ---
 
@@ -653,12 +678,13 @@ Loss criterion = Loss.nll();
 
 // 3. Training loop
 for (int epoch = 0; epoch < 5; epoch++) {
-    for (SampleBatch batch : trainSampler) {
+    for (SampleBatch batch : trainData) {
         optimizer.zeroGrad();
         Tensor logp  = model.forward(batch.data());
         Tensor loss  = criterion.apply(logp, batch.target());
         loss.backward();
         optimizer.step();
+        batch.close();
     }
 }
 ```

@@ -22,9 +22,13 @@ import java.io.IOException;
 import java.io.UncheckedIOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.stream.LongStream;
 import smile.data.DataFrame;
 import smile.data.formula.Formula;
+import smile.deep.data.BatchDataset;
+import smile.deep.data.DataLoader;
 import smile.deep.tensor.Tensor;
+import smile.math.MathEx;
 
 /**
  * A dataset consists of data and an associated target (label)
@@ -32,12 +36,35 @@ import smile.deep.tensor.Tensor;
  *
  * @author Haifeng Li
  */
-public interface Dataset extends Iterable<SampleBatch>, AutoCloseable {
+public interface Dataset extends BatchDataset<SampleBatch> {
     /**
-     * Returns the size of dataset.
-     * @return the size of dataset.
+     * Returns the dataset view of a data loader.
+     *
+     * @param loader the data loader.
+     * @return the dataset.
      */
-    long size();
+    static Dataset of(DataLoader<?, SampleBatch> loader) {
+        return new DatasetImpl(loader);
+    }
+
+    /**
+     * Creates a dataset of tensors, whose first dimension indexes the samples.
+     * The samples are shuffled anew in each epoch; {@code MathEx.setSeed}
+     * before this call makes the order reproducible. The dataset takes the
+     * ownership of the tensors and implements {@code Resumable}.
+     *
+     * @param data the data.
+     * @param target the target.
+     * @param batch the mini-batch size.
+     * @return the dataset.
+     */
+    static Dataset of(Tensor data, Tensor target, int batch) {
+        var source = new TensorSource(data, target);
+        return of(DataLoader.builder(source, source::collate)
+                .batchSize(batch)
+                .shuffle(MathEx.randomLong())
+                .build());
+    }
 
     /**
      * Creates a dataset of numeric arrays.
@@ -47,7 +74,8 @@ public interface Dataset extends Iterable<SampleBatch>, AutoCloseable {
      * @return the dataset.
      */
     static Dataset of(float[][] data, int[] target, int batch) {
-        return new DatasetImpl(data, target, batch);
+        check(data.length, target.length, batch);
+        return of(matrix(data), Tensor.of(LongStream.range(0, target.length).map(i -> target[(int) i]).toArray(), target.length), batch);
     }
 
     /**
@@ -58,7 +86,8 @@ public interface Dataset extends Iterable<SampleBatch>, AutoCloseable {
      * @return the dataset.
      */
     static Dataset of(float[][] data, float[] target, int batch) {
-        return new DatasetImpl(data, target, batch);
+        check(data.length, target.length, batch);
+        return of(matrix(data), Tensor.of(target, target.length), batch);
     }
 
     /**
@@ -69,7 +98,8 @@ public interface Dataset extends Iterable<SampleBatch>, AutoCloseable {
      * @return the dataset.
      */
     static Dataset of(double[][] data, int[] target, int batch) {
-        return new DatasetImpl(data, target, batch);
+        check(data.length, target.length, batch);
+        return of(matrix(data), Tensor.of(LongStream.range(0, target.length).map(i -> target[(int) i]).toArray(), target.length), batch);
     }
 
     /**
@@ -80,7 +110,8 @@ public interface Dataset extends Iterable<SampleBatch>, AutoCloseable {
      * @return the dataset.
      */
     static Dataset of(double[][] data, double[] target, int batch) {
-        return new DatasetImpl(data, target, batch);
+        check(data.length, target.length, batch);
+        return of(matrix(data), Tensor.of(target, target.length), batch);
     }
 
     /**
@@ -123,10 +154,41 @@ public interface Dataset extends Iterable<SampleBatch>, AutoCloseable {
             int n = labels.length;
             Tensor data = Tensor.of(images, n, 1, 28, 28);
             Tensor target = Tensor.of(labels, n);
-            return new DatasetImpl(data, target, batch);
+            return of(data, target, batch);
         } catch (IOException ex) {
             throw new UncheckedIOException("Failed to load MNIST data from " + path, ex);
         }
+    }
+
+    /** Validates the arguments before any tensor is allocated. */
+    private static void check(int samples, int targets, int batch) {
+        if (samples == 0) throw new IllegalArgumentException("data must not be empty");
+        if (samples != targets) throw new IllegalArgumentException("data has " + samples + " samples but target has " + targets);
+        if (batch <= 0) throw new IllegalArgumentException("batch size must be positive: " + batch);
+    }
+
+    /** Returns the float tensor of a matrix. */
+    private static Tensor matrix(float[][] data) {
+        int n = data.length;
+        int p = data[0].length;
+        float[] x = new float[n * p];
+        for (int i = 0; i < n; i++) {
+            System.arraycopy(data[i], 0, x, i * p, p);
+        }
+        return Tensor.of(x, n, p);
+    }
+
+    /** Returns the float tensor of a matrix. */
+    private static Tensor matrix(double[][] data) {
+        int n = data.length;
+        int p = data[0].length;
+        float[] x = new float[n * p];
+        for (int i = 0; i < n; i++) {
+            for (int j = 0; j < p; j++) {
+                x[i * p + j] = (float) data[i][j];
+            }
+        }
+        return Tensor.of(x, n, p);
     }
 
     /** Reads an IDX3 image file into a flat float array scaled to [0, 1]. */
