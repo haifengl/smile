@@ -136,23 +136,25 @@ public class InklingSmallConfigTest {
             Files.copy(in, dir.resolve("config.json"));
         }
         StringBuilder header = new StringBuilder("{");
+        int end = 0;   // the tensors must cover the data block without gaps or overlaps
         for (int i = 0; i < 24; i++) {
             if (i > 0) {
                 header.append(',');
             }
             header.append("\"model.llm.layers.").append(i)
-                    .append(".mlp.experts.w13_weight_scale\":{\"dtype\":\"U8\",\"shape\":[1],\"data_offsets\":[0,1]}");
+                    .append(".mlp.experts.w13_weight_scale\":{\"dtype\":\"U8\",\"shape\":[1],\"data_offsets\":[")
+                    .append(end).append(',').append(++end).append("]}");
             if (i < 20) {
                 header.append(",\"model.llm.layers.").append(i)
-                        .append(".mlp.experts.w13_weight_amax\":{\"dtype\":\"F32\",\"shape\":[1],\"data_offsets\":[0,0]}");
+                        .append(".mlp.experts.w13_weight_amax\":{\"dtype\":\"F32\",\"shape\":[1],\"data_offsets\":[")
+                        .append(end).append(',').append(end += 4).append("]}");
             }
         }
         header.append('}');
         byte[] headerBytes = header.toString().getBytes(StandardCharsets.UTF_8);
-        ByteBuffer buf = ByteBuffer.allocate(8 + headerBytes.length + 1).order(ByteOrder.LITTLE_ENDIAN);
+        ByteBuffer buf = ByteBuffer.allocate(8 + headerBytes.length + end).order(ByteOrder.LITTLE_ENDIAN);
         buf.putLong(headerBytes.length);
         buf.put(headerBytes);
-        buf.put((byte) 0);
         Files.write(dir.resolve("model-00001-of-00001.safetensors"), buf.array());
 
         InklingModelArgs a = InklingModelArgs.fromCheckpoint(dir.toString(), 0);

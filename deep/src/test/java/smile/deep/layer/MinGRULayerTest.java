@@ -17,6 +17,7 @@
 package smile.deep.layer;
 
 import org.junit.jupiter.api.Test;
+import smile.deep.Torch;
 import smile.deep.Loss;
 import smile.deep.Model;
 import smile.deep.Optimizer;
@@ -346,6 +347,7 @@ public class MinGRULayerTest {
 
     @Test
     public void testGivenMinGruInSequentialBlockWhenTrainedWithAdamThenLossDropsSignificantly() {
+        Torch.manualSeed(42);
         try (var scope = scoped()) {
             SequentialBlock net = new SequentialBlock(
                     Layer.minGru(MinGRULayer.options(3, 12).numLayers(2).batchFirst(true)),
@@ -362,7 +364,8 @@ public class MinGRULayerTest {
 
             float initialLoss = Float.NaN;
             float finalLoss = Float.NaN;
-            for (int step = 0; step < 60; step++) {
+            // 150 steps: after 60, about 1 initialization in 10 had not yet halved the loss
+            for (int step = 0; step < 150; step++) {
                 opt.zeroGrad();
                 try (Tensor pred = net.forward(x);
                      Tensor loss = mse.apply(pred, target)) {

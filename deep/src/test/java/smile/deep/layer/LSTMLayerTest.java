@@ -382,7 +382,8 @@ public class LSTMLayerTest {
 
             Optimizer opt = Optimizer.adam(net, 0.05).build();
             float finalLoss = initialLoss;
-            for (int step = 0; step < 30; step++) {
+            // the loss falls well below 30% by 100 steps; after 30 some initializations have not
+            for (int step = 0; step < 100; step++) {
                 opt.zeroGrad();
                 Tensor pred = net.forward(x.detach());
                 Tensor loss = Loss.mse().apply(pred, target);

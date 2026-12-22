@@ -928,9 +928,26 @@ public class GRULayerTest {
 
                 assertTrue(rGpu.output().device().isCUDA());
                 assertTrue(rGpu.hidden().device().isCUDA());
-                assertTrue(maxAbsDiff(toFloatArray(rCpu.output()), toFloatArray(rGpu.output())) < 1e-4);
-                assertTrue(maxAbsDiff(toFloatArray(rCpu.hidden()), toFloatArray(rGpu.hidden())) < 1e-4);
+                // cuDNN computes FP32 at reduced precision (about 2e-4 apart on an A100); FP64 is compared below
+                assertTrue(maxAbsDiff(toFloatArray(rCpu.output()), toFloatArray(rGpu.output())) < 1e-3);
+                assertTrue(maxAbsDiff(toFloatArray(rCpu.hidden()), toFloatArray(rGpu.hidden())) < 1e-3);
             }
+
+            cpuGru.to(Device.CPU(), ScalarType.Double);
+            cudaGru.to(cuda, ScalarType.Double);
+            cudaGru.flattenParameters();
+            try (Tensor x = xCpu.to(ScalarType.Double);
+                 Tensor h0 = h0Cpu.to(ScalarType.Double);
+                 Tensor xGpu = x.to(cuda);
+                 Tensor h0Gpu = h0.to(cuda);
+                 var rCpu = cpuGru.forward(x, h0);
+                 var rGpu = cudaGru.forward(xGpu, h0Gpu);
+                 Tensor expected = rCpu.output().to(ScalarType.Float);
+                 Tensor actual = rGpu.output().to(ScalarType.Float)) {
+                assertTrue(maxAbsDiff(toFloatArray(expected), toFloatArray(actual)) < 1e-6);
+            }
+            cudaGru.to(cuda, ScalarType.Float);
+            cudaGru.flattenParameters();
 
             // CUDA backward pass
             cudaGru.train();

@@ -310,7 +310,7 @@ public class PackedSequenceTest {
         }
     }
 
-    @Test
+    @org.junit.jupiter.api.RepeatedTest(40)
     public void testGivenPackedBidirectionalGruWhenTrainedWithAdamThenLossDecreases() {
         // Given: variable-length packed sequences, predict zero target on packed data steps
         PackedClassifier net = new PackedClassifier(3, 6);
@@ -545,8 +545,9 @@ public class PackedSequenceTest {
                 assertTrue(cudaData.device().isCUDA());
                 assertTrue(cudaBatchSizes.device().isCPU());
                 assertTrue(cudaRes.hidden().device().isCUDA());
-                assertTrue(maxAbsDiff(toFloatArray(cpuUnpacked.output()), toFloatArray(cudaUnpacked.output())) < 1e-4);
-                assertTrue(maxAbsDiff(toFloatArray(cpuRes.hidden()), toFloatArray(cudaRes.hidden())) < 1e-4);
+                // cuDNN computes FP32 at reduced precision; GRULayerTest compares FP64
+                assertTrue(maxAbsDiff(toFloatArray(cpuUnpacked.output()), toFloatArray(cudaUnpacked.output())) < 1e-3);
+                assertTrue(maxAbsDiff(toFloatArray(cpuRes.hidden()), toFloatArray(cudaRes.hidden())) < 1e-3);
             }
         }
     }
