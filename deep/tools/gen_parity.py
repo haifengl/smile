@@ -154,9 +154,73 @@ def optimizers():
     return tensors
 
 
+# Keep in step with LRSchedulerTest. Each entry creates a scheduler for an optimizer of two groups.
+L = torch.optim.lr_scheduler
+SCHEDULERS = {
+    "step": lambda o: L.StepLR(o, 4, 0.5),
+    "multistep": lambda o: L.MultiStepLR(o, [3, 7, 20], 0.3),
+    "exponential": lambda o: L.ExponentialLR(o, 0.9),
+    "constant": lambda o: L.ConstantLR(o, 0.25, 6),
+    "linear": lambda o: L.LinearLR(o, 0.1, 1.0, 8),
+    "linear_down": lambda o: L.LinearLR(o, 1.0, 0.2, 8),
+    "polynomial": lambda o: L.PolynomialLR(o, 12, 2.0),
+    "lambda": lambda o: L.LambdaLR(o, lambda t: 1.0 / (1 + t)),
+    "cosine": lambda o: L.CosineAnnealingLR(o, 7, 1e-4),
+    "cosine_restarts": lambda o: L.CosineAnnealingWarmRestarts(o, 4, 2, 1e-4),
+    "cosine_restarts_fixed": lambda o: L.CosineAnnealingWarmRestarts(o, 5, 1, 0.0),
+    "one_cycle": lambda o: L.OneCycleLR(o, [0.5, 0.2], total_steps=30),
+    # total_steps exceeds the steps taken: PyTorch's linear descent turns negative at step == total_steps
+    "one_cycle_linear": lambda o: L.OneCycleLR(o, 0.3, total_steps=31, anneal_strategy="linear", three_phase=True,
+                                               div_factor=10.0, final_div_factor=100.0, pct_start=0.25),
+    "cyclic": lambda o: L.CyclicLR(o, 0.01, 0.1, step_size_up=4),
+    "cyclic2": lambda o: L.CyclicLR(o, [0.01, 0.001], [0.1, 0.05], step_size_up=3, step_size_down=5,
+                                    mode="triangular2"),
+    "cyclic_exp": lambda o: L.CyclicLR(o, 0.01, 0.1, step_size_up=4, mode="exp_range", gamma=0.95),
+    "sequential": lambda o: L.SequentialLR(o, [L.LinearLR(o, 0.2, 1.0, 5), L.CosineAnnealingLR(o, 10, 1e-4),
+                                               L.ExponentialLR(o, 0.8)], [5, 15]),
+    "sequential_restarts": lambda o: L.SequentialLR(o, [L.ConstantLR(o, 0.5, 3),
+                                                        L.CosineAnnealingWarmRestarts(o, 4),
+                                                        L.StepLR(o, 3, 0.5)], [4, 14]),
+    "chained": lambda o: L.ChainedScheduler([L.LinearLR(o, 0.2, 1.0, 5), L.ExponentialLR(o, 0.9),
+                                             L.StepLR(o, 7, 0.5)]),
+    "chained_cosine": lambda o: L.ChainedScheduler([L.ConstantLR(o, 0.5, 6), L.CosineAnnealingLR(o, 7)]),
+    "plateau": lambda o: L.ReduceLROnPlateau(o, factor=0.5, patience=2, cooldown=1, min_lr=[0.02, 0.001]),
+    "plateau_max": lambda o: L.ReduceLROnPlateau(o, mode="max", factor=0.3, patience=1, threshold=0.05,
+                                                 threshold_mode="abs"),
+}
+METRICS = [5.0, 4.0, 3.0, 3.0, 3.0, 3.0, 3.0, 2.9999, 2.0, 2.5, 2.5, 2.5, 2.5, 2.5, 2.5, 1.0, 1.0, 1.0, 1.0, 1.0,
+           1.0, 1.0, 1.0, 6.0, 6.0, 6.0, 7.0, 7.0, 7.0, 7.0]
+
+
+def schedulers():
+    """The rate and momentum (or beta1) of both groups at creation and after each of 30 steps."""
+    tensors = {}
+    for name, factory in SCHEDULERS.items():
+        for kind in ("sgd", "adam"):
+            params = [{"params": [torch.zeros(1, requires_grad=True)], "lr": lr} for lr in (0.1, 0.02)]
+            if kind == "sgd":
+                optimizer = torch.optim.SGD(params, momentum=0.9)
+            else:
+                optimizer = torch.optim.Adam(params)
+            scheduler = factory(optimizer)
+
+            def row():
+                momenta = [g["momentum"] if kind == "sgd" else g["betas"][0] for g in optimizer.param_groups]
+                return [g["lr"] for g in optimizer.param_groups] + momenta
+
+            rows = [row()]
+            for metric in METRICS:
+                optimizer.step()
+                scheduler.step(metric) if name.startswith("plateau") else scheduler.step()
+                rows.append(row())
+            tensors[f"{name}.{kind}"] = torch.tensor(rows, dtype=torch.float64)
+    return tensors
+
+
 if __name__ == "__main__":
     OUT.mkdir(parents=True, exist_ok=True)
     save_file(ops(), OUT / "ops.safetensors", metadata={"torch": torch.__version__})
     save_file(optimizers(), OUT / "optimizers.safetensors", metadata={"torch": torch.__version__})
+    save_file(schedulers(), OUT / "schedulers.safetensors", metadata={"torch": torch.__version__})
     (OUT / "module_names.txt").write_text(module_names())
     print(f"wrote {OUT} with torch {torch.__version__}")

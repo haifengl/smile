@@ -31,6 +31,7 @@ public final class ParamGroup {
     private final List<Tensor> params;
     private final Map<String, Double> options = new LinkedHashMap<>();
     private boolean attached;
+    private Double initialLearningRate;
 
     /**
      * Constructor.
@@ -83,6 +84,23 @@ public final class ParamGroup {
         if (attached && !options.containsKey(name)) throw new IllegalArgumentException("Unknown option: " + name);
         options.put(name, value);
         return this;
+    }
+
+    /**
+     * Returns the learning rate that schedules start from: the "lr" of the group when first asked for, unless set.
+     * @return the initial learning rate.
+     */
+    public double initialLearningRate() {
+        if (initialLearningRate == null) initialLearningRate = get("lr");
+        return initialLearningRate;
+    }
+
+    /**
+     * Sets the learning rate that schedules start from.
+     * @param rate the initial learning rate.
+     */
+    public void setInitialLearningRate(double rate) {
+        initialLearningRate = rate;
     }
 
     /**
