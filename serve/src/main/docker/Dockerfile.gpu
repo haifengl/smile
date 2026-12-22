@@ -59,7 +59,7 @@
 # Only used for its JDK 25 and package manager to build the Quarkus app; no GraalVM native build happens here.
 ARG MANDREL_BUILDER=quay.io/quarkus/ubi10-quarkus-mandrel-builder-image:jdk-25
 ARG CUDA_VERSION=13.4.3
-ARG TORCH_VERSION=2.15.0
+ARG TORCH_VERSION=2.16.0
 ARG CU_VERSION=134
 
 # -----------------------------------------------------------------------------

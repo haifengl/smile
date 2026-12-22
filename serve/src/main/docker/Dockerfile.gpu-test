@@ -48,7 +48,7 @@
 #   docker run --rm --gpus all -v /model:/model smile-gpu-test ./gradlew :deep:test --no-daemon
 ###
 ARG CUDA_VERSION=13.4.3
-ARG TORCH_VERSION=2.15.0
+ARG TORCH_VERSION=2.16.0
 ARG CU_VERSION=134
 
 # -----------------------------------------------------------------------------
