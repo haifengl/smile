@@ -40,7 +40,8 @@ import smile.deep.tensor.Tensor;
  * {@code int[]}/{@code long[]} (int[]), {@code Tensor[]} (Tensor[]), {@link OptionalTensors} (Tensor?[]) and
  * {@link ScalarType} (a dtype argument). Tensor results, and tensor lists flattened, are returned.
  *
- * <p>Calls run without autograd. Failures throw {@link IllegalStateException} with the native message.
+ * <p>{@link #call} and {@link #one} run without autograd; {@link #callGrad} and {@link #oneGrad} leave it enabled
+ * (ambient grad mode). Failures throw {@link IllegalStateException} with the native message.
  *
  * @author Haifeng Li
  */
@@ -78,6 +79,11 @@ public final class Aten {
                 FunctionDescriptor.ofVoid(ValueLayout.ADDRESS, ValueLayout.ADDRESS, ValueLayout.JAVA_LONG));
         static final MethodHandle CALL = h("smile_aten_call", FunctionDescriptor.of(ValueLayout.JAVA_INT,
                 ValueLayout.ADDRESS, ValueLayout.ADDRESS, ValueLayout.ADDRESS, ValueLayout.ADDRESS, ValueLayout.JAVA_INT));
+
+        /** {@code smile_aten_call_ex}: like CALL with a trailing flags argument; null in a smile_torch build without it. */
+        static final MethodHandle CALL_EX = h("smile_aten_call_ex", FunctionDescriptor.of(ValueLayout.JAVA_INT,
+                ValueLayout.ADDRESS, ValueLayout.ADDRESS, ValueLayout.ADDRESS, ValueLayout.ADDRESS, ValueLayout.JAVA_INT,
+                ValueLayout.JAVA_INT));
 
         private static MethodHandle h(String name, FunctionDescriptor d) {
             return smile_torch_h.SYMBOL_LOOKUP.find(name)
@@ -129,9 +135,17 @@ public final class Aten {
     public static final java.util.concurrent.ConcurrentHashMap<String, long[]> STATS =
             Boolean.getBoolean("smile.aten.stats") ? new java.util.concurrent.ConcurrentHashMap<>() : null;
 
+    /** Flag of {@code smile_aten_call_ex}: leave autograd enabled for the call. */
+    private static final int ST_ATEN_GRAD = 1;
+
     private static Tensor[] call0(String op, Object... args) {
-        if (B.CALL == null) {
-            throw new UnsupportedOperationException("smile_aten_call is not available in this build of smile_torch");
+        return call0(op, false, args);
+    }
+
+    private static Tensor[] call0(String op, boolean grad, Object... args) {
+        if (B.CALL == null || (grad && B.CALL_EX == null)) {
+            throw new UnsupportedOperationException((grad ? "smile_aten_call_ex" : "smile_aten_call")
+                    + " is not available in this build of smile_torch");
         }
         int dot = op.indexOf('.');
         String name = dot < 0 ? op : op.substring(0, dot);
@@ -143,7 +157,9 @@ public final class Aten {
                     push(arena, a, arg);
                 }
                 MemorySegment outs = arena.allocate(ValueLayout.ADDRESS, MAX_OUTPUTS);
-                int n = (int) B.CALL.invokeExact(arena.allocateFrom(name), arena.allocateFrom(overload), a, outs, MAX_OUTPUTS);
+                int n = grad
+                        ? (int) B.CALL_EX.invokeExact(arena.allocateFrom(name), arena.allocateFrom(overload), a, outs, MAX_OUTPUTS, ST_ATEN_GRAD)
+                        : (int) B.CALL.invokeExact(arena.allocateFrom(name), arena.allocateFrom(overload), a, outs, MAX_OUTPUTS);
                 if (n < 0) {
                     throw new IllegalStateException(op + ": " + lastError());
                 }
@@ -175,6 +191,59 @@ public final class Aten {
             throw new IllegalStateException(op + " returned no tensor");
         }
         return out[0];
+    }
+
+    /**
+     * Calls an operator with autograd enabled: the ambient grad mode applies, so the outputs are differentiable when any
+     * tensor argument requires grad. A surrounding {@code NoGradGuard} still disables recording. {@link #call} is
+     * unchanged and always runs without autograd.
+     *
+     * @param op   the operator, {@code "aten::name"} or {@code "aten::name.overload"}.
+     * @param args the arguments in schema order.
+     * @return the tensor outputs.
+     */
+    public static Tensor[] callGrad(String op, Object... args) {
+        if (STATS == null) {
+            return call0(op, true, args);
+        }
+        long t = System.nanoTime();
+        try {
+            return call0(op, true, args);
+        } finally {
+            long[] c = STATS.computeIfAbsent(op, k -> new long[2]);
+            synchronized (c) {
+                c[0]++;
+                c[1] += System.nanoTime() - t;
+            }
+        }
+    }
+
+    /**
+     * Calls an operator that returns one tensor, with autograd enabled (see {@link #callGrad}).
+     *
+     * @param op   the operator.
+     * @param args the arguments in schema order.
+     * @return the first output.
+     */
+    public static Tensor oneGrad(String op, Object... args) {
+        Tensor[] out = callGrad(op, args);
+        if (out.length == 0) {
+            throw new IllegalStateException(op + " returned no tensor");
+        }
+        return out[0];
+    }
+
+    /**
+     * Returns true if {@link #callGrad} is supported by the loaded native library.
+     *
+     * @return true if {@code smile_aten_call_ex} is present.
+     */
+    public static boolean isGradAvailable() {
+        try {
+            return B.CALL_EX != null;
+        } catch (Throwable t) {
+            return false;
+        }
     }
 
     private static String lastError() {

@@ -1628,6 +1628,16 @@ SMILE_API void smile_aten_args_push_opt_tensors(ST_AtenArgs args, const ST_Tenso
 SMILE_API int smile_aten_call(const char *name, const char *overload, ST_AtenArgs args,
                               ST_Tensor *outputs, int max_outputs);
 
+/** Flags for smile_aten_call_ex. */
+#define ST_ATEN_GRAD 1  /* do not disable autograd: the ambient grad mode applies and differentiable ops record a graph */
+/**
+ * Like smile_aten_call, with flags. Without ST_ATEN_GRAD it is identical to smile_aten_call (runs under NoGradGuard).
+ * With ST_ATEN_GRAD the call honors the thread's grad mode (a caller's NoGradGuard still disables recording), so the
+ * outputs are differentiable when any tensor argument requires grad.
+ */
+SMILE_API int smile_aten_call_ex(const char *name, const char *overload, ST_AtenArgs args,
+                                 ST_Tensor *outputs, int max_outputs, int flags);
+
 #ifdef __cplusplus
 } /* extern "C" */
 #endif

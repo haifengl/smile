@@ -40,6 +40,7 @@
 
 // ── standard headers ──────────────────────────────────────────────────────────
 #include <cstdlib>
+#include <optional>
 #include <cstring>
 #include <cstdio>
 #include <stdexcept>
@@ -4118,10 +4119,14 @@ void smile_aten_args_push_opt_tensors(ST_AtenArgs a, const ST_Tensor *v, int64_t
     a->v.emplace_back(std::move(list));
 }
 
-int smile_aten_call(const char *name, const char *overload, ST_AtenArgs a, ST_Tensor *outputs, int max_outputs) {
-    if (!name || !a || !outputs) { set_error("smile_aten_call: null argument"); return -1; }
+// Shared body of smile_aten_call / smile_aten_call_ex. With grad == false the call runs under NoGradGuard (inference);
+// with grad == true the ambient grad mode applies, so the autograd dispatch key records a graph for differentiable ops.
+static int aten_call_impl(const char *fn, const char *name, const char *overload, ST_AtenArgs a, ST_Tensor *outputs,
+                          int max_outputs, bool grad) {
+    if (!name || !a || !outputs) { set_error(std::string(fn) + ": null argument"); return -1; }
     ST_TRY_BEGIN
-        at::NoGradGuard no_grad;
+        std::optional<at::NoGradGuard> no_grad;
+        if (!grad) no_grad.emplace();
         auto op = c10::Dispatcher::singleton().findSchemaOrThrow(name, overload ? overload : "");
         std::vector<c10::IValue> stack(a->v.begin(), a->v.end());
         const auto &sargs = op.schema().arguments();
@@ -4162,6 +4167,15 @@ int smile_aten_call(const char *name, const char *overload, ST_AtenArgs a, ST_Te
         return n;
     ST_TRY_END
     return -1;
+}
+
+int smile_aten_call(const char *name, const char *overload, ST_AtenArgs a, ST_Tensor *outputs, int max_outputs) {
+    return aten_call_impl("smile_aten_call", name, overload, a, outputs, max_outputs, false);
+}
+
+int smile_aten_call_ex(const char *name, const char *overload, ST_AtenArgs a, ST_Tensor *outputs, int max_outputs,
+                       int flags) {
+    return aten_call_impl("smile_aten_call_ex", name, overload, a, outputs, max_outputs, (flags & ST_ATEN_GRAD) != 0);
 }
 
 } // extern "C"
