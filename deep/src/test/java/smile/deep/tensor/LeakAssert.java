@@ -29,8 +29,9 @@ import smile.deep.CUDA;
  *   <li>CUDA (when available): the caching allocator's live bytes on device 0 are read without forcing a GC, so a
  *       tensor that is not closed counts as a leak.</li>
  *   <li>Host: resident set size is read after a forced GC (uncollected Java garbage otherwise dominates), so only
- *       memory that stays reachable or is never freed is detected. It is coarse: use a payload large enough that
- *       {@code iterations} leaks exceed {@link #HOST_SLACK_KB}.</li>
+ *       memory that stays reachable or is never freed is detected. It is coarse: {@code iterations} leaks must
+ *       exceed {@link #HOST_SLACK_KB}, and small ones can reuse memory that the allocator already holds, so a
+ *       passing check does not rule them out.</li>
  * </ul>
  *
  * There is no count of live native handles to check.
@@ -83,9 +84,11 @@ public final class LeakAssert {
     private static long rssKb() {
         try {
             Path status = Path.of("/proc/self/status");   // Linux; containers often have no ps
+            // RssAnon, not VmRSS: it leaves out the Java heap, which ZGC maps as shared memory and may release
+            // while we measure, hiding native growth.
             if (Files.exists(status)) {
                 for (String line : Files.readAllLines(status)) {
-                    if (line.startsWith("VmRSS:")) return Long.parseLong(line.replaceAll("\\D", ""));
+                    if (line.startsWith("RssAnon:")) return Long.parseLong(line.replaceAll("\\D", ""));
                 }
             }
             Process p = new ProcessBuilder("ps", "-o", "rss=", "-p", Long.toString(ProcessHandle.current().pid())).start();

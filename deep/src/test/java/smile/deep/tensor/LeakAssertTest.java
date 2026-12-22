@@ -38,9 +38,10 @@ public class LeakAssertTest {
     void testGivenRetainedTensorsThenLeakIsReported() {
         List<Tensor> retained = new ArrayList<>();
         try {
-            // 1 MB each: in a warm JVM, small leaks can hide in memory the allocator already holds.
+            // 64 MB each: beyond glibc's largest mmap threshold, so that every tensor is freshly mapped and cannot hide
+            // in memory the allocator kept from earlier tests.
             assertThrows(AssertionError.class,
-                    () -> LeakAssert.assertNoLeak(500, () -> retained.add(Tensor.ones(256 * 1024))));
+                    () -> LeakAssert.assertNoLeak(10, () -> retained.add(Tensor.ones(16 * 1024 * 1024))));
         } finally {
             retained.forEach(Tensor::close);
         }
