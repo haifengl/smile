@@ -49,6 +49,7 @@ public abstract class ModuleLayer implements Layer, AutoCloseable {
     /** Releases the native handles once this layer becomes unreachable. */
     private final Cleaner.Cleanable cleanable;
     private volatile boolean closed;
+    private final Hooks hooks = new Hooks();
 
     /**
      * Constructor.
@@ -64,6 +65,11 @@ public abstract class ModuleLayer implements Layer, AutoCloseable {
      * Returns {@code true} if {@link #close()} has been called on this layer.
      * @return {@code true} if closed.
      */
+    @Override
+    public Hooks hooks() {
+        return hooks;
+    }
+
     boolean isClosed() {
         return closed;
     }

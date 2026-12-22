@@ -1694,6 +1694,41 @@ ST_Tensor smile_named_tensors_tensor(ST_NamedTensors v, int64_t i) {
 }
 void smile_named_tensors_free(ST_NamedTensors v) { delete v; }
 
+ST_NamedTensors smile_module_named_parameters(ST_Module m, int recurse) {
+    if (!m) { set_error("smile_module_named_parameters: null module"); return nullptr; }
+    ST_TRY_BEGIN
+        auto *v = new ST_NamedTensors_;
+        for (auto &p : m->m->named_parameters(recurse != 0)) v->items.emplace_back(p.key(), p.value());
+        return v;
+    ST_TRY_END
+    return nullptr;
+}
+
+ST_NamedTensors smile_module_named_buffers(ST_Module m, int recurse) {
+    if (!m) { set_error("smile_module_named_buffers: null module"); return nullptr; }
+    ST_TRY_BEGIN
+        auto *v = new ST_NamedTensors_;
+        for (auto &b : m->m->named_buffers(recurse != 0)) v->items.emplace_back(b.key(), b.value());
+        return v;
+    ST_TRY_END
+    return nullptr;
+}
+
+void smile_tensor_zero_grad(ST_Tensor t, int set_to_none) {
+    if (!t) return;
+    ST_TRY_BEGIN
+        auto &grad = t->t.mutable_grad();
+        if (!grad.defined()) return;
+        if (set_to_none) {
+            grad = at::Tensor();
+        } else {
+            torch::NoGradGuard no_grad;
+            grad.detach_();
+            grad.zero_();
+        }
+    ST_TRY_END
+}
+
 int smile_module_load_weights(ST_Module m, const char **names, ST_Tensor *tensors, int64_t n, int strict) {
     if (!m || (n > 0 && (!names || !tensors)) || n < 0) {
         set_error("smile_module_load_weights: invalid arguments");

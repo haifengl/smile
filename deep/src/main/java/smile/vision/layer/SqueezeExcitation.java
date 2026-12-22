@@ -71,14 +71,14 @@ public class SqueezeExcitation extends LayerBlock {
      */
     @Override
     public Tensor forward(Tensor input) {
-        try (Tensor t1 = avgpool.forward(input);
-             Tensor c1 = conv1.forward(t1)) {
-            Tensor a1 = delta.forward(c1);
+        try (Tensor t1 = avgpool.apply(input);
+             Tensor c1 = conv1.apply(t1)) {
+            Tensor a1 = delta.apply(c1);
             Tensor c2 = null;
             Tensor a2 = null;
             try {
-                c2 = conv2.forward(a1);
-                a2 = sigma.forward(c2);
+                c2 = conv2.apply(a1);
+                a2 = sigma.apply(c2);
                 return a2.mul(input);
             } finally {
                 if (a2 != null && a2 != c2) a2.close();

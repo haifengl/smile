@@ -79,7 +79,7 @@ public class SequentialBlock extends LayerBlock {
         try {
             Tensor output = input;
             for (var layer : layers) {
-                output = layer.forward(output);
+                output = layer.apply(output);
             }
             output.promoteToParent();
             return output;

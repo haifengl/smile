@@ -43,6 +43,8 @@ public abstract class LayerBlock implements Layer {
     protected Device device;
     /** The data type. */
     protected ScalarType dtype;
+    private final Map<String, Layer> children = new java.util.LinkedHashMap<>();
+    private final Hooks hooks = new Hooks();
 
     /**
      * Constructor.
@@ -87,7 +89,22 @@ public abstract class LayerBlock implements Layer {
      * @return this object.
      */
     public LayerBlock add(String name, Layer layer) {
-        return add(name, layer.module());
+        add(name, layer.module());
+        children.put(name, layer);
+        return this;
+    }
+
+    @Override
+    public Map<String, Layer> children() {
+        Map<String, Layer> map = new java.util.LinkedHashMap<>(children);
+        // A closed layer has released its native module (e.g. a dense layer replaced by a quantized op).
+        map.values().removeIf(layer -> layer instanceof ModuleLayer m && m.isClosed());
+        return java.util.Collections.unmodifiableMap(map);
+    }
+
+    @Override
+    public Hooks hooks() {
+        return hooks;
     }
 
     /**

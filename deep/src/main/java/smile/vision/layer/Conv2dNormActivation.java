@@ -140,13 +140,13 @@ public class Conv2dNormActivation extends SequentialBlock {
 
     @Override
     public Tensor forward(Tensor input) {
-        try (Tensor t1 = conv.forward(input);
-             Tensor t2 = norm.forward(t1)) {
+        try (Tensor t1 = conv.apply(input);
+             Tensor t2 = norm.apply(t1)) {
             if (activation == null) {
                 return t2.detach();
             }
 
-            Tensor output = activation.forward(t2);
+            Tensor output = activation.apply(t2);
             if (activation.isInplace()) {
                 return t2.detach();
             }

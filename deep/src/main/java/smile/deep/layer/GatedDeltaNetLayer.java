@@ -745,17 +745,17 @@ public class GatedDeltaNetLayer extends LayerBlock {
             Tensor x, Tensor prevConv, Tensor prevRec,
             long batch, long seqLen, Device dev, ScalarType origDtype, boolean needState) {
         try (var noGrad = Tensor.noGradGuard()) {
-            Tensor qkvRaw = qkvProj.forward(x); // [B, L, convDim]
-            Tensor aRaw = aProj.forward(x);     // [B, L, Hv]
-            Tensor bRaw = bProj.forward(x);     // [B, L, Hv]
-            Tensor zRaw = zProj.forward(x);     // [B, L, Hv*Dv]
+            Tensor qkvRaw = qkvProj.apply(x); // [B, L, convDim]
+            Tensor aRaw = aProj.apply(x);     // [B, L, Hv]
+            Tensor bRaw = bProj.apply(x);     // [B, L, Hv]
+            Tensor zRaw = zProj.apply(x);     // [B, L, Hv*Dv]
 
             Tensor qkvStream;
             Tensor nextConv = null;
             if (useShortConv) {
                 Tensor qkvT = qkvRaw.transpose(1, 2).contiguous(); // [B, C, L]
                 if (convKernel == 1) {
-                    qkvStream = conv1d.forward(qkvT).silu().transpose(1, 2);
+                    qkvStream = conv1d.apply(qkvT).silu().transpose(1, 2);
                     if (needState) {
                         nextConv = Tensor.zeros(new Tensor.Options().device(dev).dtype(origDtype),
                                 batch, convDim, 0);
@@ -819,7 +819,7 @@ public class GatedDeltaNetLayer extends LayerBlock {
             if (normed == null) {
                 normed = gatedRmsNormAutograd(coreOut, zReshaped, normWeight, ScalarType.Float, origDtype);
             }
-            Tensor y = outProj.forward(normed.reshape(batch, seqLen, valDim));
+            Tensor y = outProj.apply(normed.reshape(batch, seqLen, valDim));
             return new Tensor[]{y, nextConv, needState ? recStateCopy : null};
         }
     }
@@ -831,10 +831,10 @@ public class GatedDeltaNetLayer extends LayerBlock {
     private Tensor[] forwardAutogradPath(
             Tensor x, Tensor prevConv, Tensor prevRec,
             long batch, long seqLen, Device dev, ScalarType origDtype, boolean needState) {
-        Tensor qkvRaw = qkvProj.forward(x); // [B, L, convDim]
-        Tensor aRaw = aProj.forward(x);     // [B, L, Hv]
-        Tensor bRaw = bProj.forward(x);     // [B, L, Hv]
-        Tensor zRaw = zProj.forward(x);     // [B, L, Hv*Dv]
+        Tensor qkvRaw = qkvProj.apply(x); // [B, L, convDim]
+        Tensor aRaw = aProj.apply(x);     // [B, L, Hv]
+        Tensor bRaw = bProj.apply(x);     // [B, L, Hv]
+        Tensor zRaw = zProj.apply(x);     // [B, L, Hv*Dv]
 
         Tensor qkvStream;
         Tensor nextConv = null;
@@ -906,7 +906,7 @@ public class GatedDeltaNetLayer extends LayerBlock {
         Tensor zReshaped = zRaw.reshape(batch, seqLen, numHeads, valueHeadDim);
         Tensor normWeight = Native.moduleParameter(module, "norm_weight");
         Tensor normed = gatedRmsNormAutograd(oBLHV, zReshaped, normWeight, scanDtype, origDtype);
-        Tensor y = outProj.forward(normed.reshape(batch, seqLen, valDim));
+        Tensor y = outProj.apply(normed.reshape(batch, seqLen, valDim));
         return new Tensor[]{y, nextConv, needState ? sFinal : null};
     }
 
@@ -919,13 +919,13 @@ public class GatedDeltaNetLayer extends LayerBlock {
         Tensor nextConv = null;
 
         if (stateLen == 0) {
-            convOut = conv1d.forward(qkvT).silu();
+            convOut = conv1d.apply(qkvT).silu();
             if (needState) {
                 nextConv = Tensor.zeros(new Tensor.Options().device(dev).dtype(origDtype),
                         batch, convDim, 0);
             }
         } else if (prevConv == null) {
-            convOut = conv1d.forward(qkvT).silu();
+            convOut = conv1d.apply(qkvT).silu();
             if (needState) {
                 if (seqLen >= stateLen) {
                     nextConv = qkvT.narrow(2, seqLen - stateLen, stateLen).contiguous();

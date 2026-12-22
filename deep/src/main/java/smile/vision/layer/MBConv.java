@@ -83,11 +83,11 @@ public class MBConv extends LayerBlock {
 
     @Override
     public Tensor forward(Tensor input) {
-        Tensor output = block.forward(input);
+        Tensor output = block.apply(input);
 
         if (useResidual) {
             Tensor blockOut = output;
-            output = stochasticDepth.forward(blockOut);
+            output = stochasticDepth.apply(blockOut);
             if (output != blockOut) {
                 // stochasticDepth produced a new tensor; release the intermediate one.
                 blockOut.close();

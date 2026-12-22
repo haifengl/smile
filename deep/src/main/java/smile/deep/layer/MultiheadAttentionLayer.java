@@ -495,13 +495,13 @@ public class MultiheadAttentionLayer extends LayerBlock {
             long srcLen = kIn.size(1);
             validateShapes(qIn, kIn, vIn, batch, srcLen);
 
-            Tensor q = qProj.forward(qIn)
+            Tensor q = qProj.apply(qIn)
                     .reshape(batch, tgtLen, numHeads, headDim)
                     .transpose(1, 2); // [N, Hq, L, D]
-            Tensor k = kProj.forward(kIn)
+            Tensor k = kProj.apply(kIn)
                     .reshape(batch, srcLen, numKvHeads, headDim)
                     .transpose(1, 2); // [N, Hkv, S, D]
-            Tensor v = vProj.forward(vIn)
+            Tensor v = vProj.apply(vIn)
                     .reshape(batch, srcLen, numKvHeads, headDim)
                     .transpose(1, 2); // [N, Hkv, S, D]
 
@@ -535,7 +535,7 @@ public class MultiheadAttentionLayer extends LayerBlock {
             }
 
             Tensor merged = attnOut.transpose(1, 2).contiguous().reshape(batch, tgtLen, embedDim);
-            Tensor projected = outProj.forward(merged);
+            Tensor projected = outProj.apply(merged);
             Tensor finalOut = fromBatchFirst3D(projected, isBatched);
 
             finalOut.promoteToParent();

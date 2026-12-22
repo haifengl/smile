@@ -5,7 +5,8 @@ Run by hand (never in CI) with torch and safetensors installed, then commit the 
 
     python3 deep/tools/gen_parity.py
 
-Each fixture file holds the inputs ("<case>.in.<i>") and the expected output ("<case>.out").
+Each tensor fixture file holds the inputs ("<case>.in.<i>") and the expected output ("<case>.out").
+module_names.txt lists the parameter and buffer names of a reference model.
 """
 import pathlib
 
@@ -35,7 +36,18 @@ def ops():
     return tensors
 
 
+def module_names():
+    """Parameter and buffer names, in PyTorch's order, of the model built by ModuleIntrospectionTest."""
+    nn = torch.nn
+    model = nn.Sequential(nn.Linear(3, 4), nn.Conv2d(3, 4, 3), nn.BatchNorm2d(4),
+                          nn.LSTM(4, 5, num_layers=2, bidirectional=True, batch_first=True))
+    lines = [f"parameter {name} {list(p.shape)}" for name, p in model.named_parameters()]
+    lines += [f"buffer {name} {list(b.shape)}" for name, b in model.named_buffers()]
+    return "".join(line + "\n" for line in lines)
+
+
 if __name__ == "__main__":
     OUT.mkdir(parents=True, exist_ok=True)
     save_file(ops(), OUT / "ops.safetensors", metadata={"torch": torch.__version__})
-    print(f"wrote {OUT / 'ops.safetensors'} with torch {torch.__version__}")
+    (OUT / "module_names.txt").write_text(module_names())
+    print(f"wrote {OUT} with torch {torch.__version__}")

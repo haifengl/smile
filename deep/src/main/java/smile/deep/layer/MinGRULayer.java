@@ -577,7 +577,7 @@ public class MinGRULayer extends LayerBlock {
     private Tensor[] runDirection(Tensor x, Tensor h0, long seqLen,
                                   LinearLayer proj, LinearLayer outProj,
                                   boolean needState) {
-        Tensor projOut = proj.forward(x); // [N, L, 2 * H_exp]
+        Tensor projOut = proj.apply(x); // [N, L, 2 * H_exp]
         Tensor k = projOut.narrow(2, 0, expandedHiddenSize);
         Tensor tildeX = projOut.narrow(2, expandedHiddenSize, expandedHiddenSize);
 
@@ -621,7 +621,7 @@ public class MinGRULayer extends LayerBlock {
         if (needState) {
             hLast = (seqLen == 1) ? hSeq.squeeze(1) : hSeq.narrow(1, seqLen - 1, 1).squeeze(1);
         }
-        Tensor y = outProj != null ? outProj.forward(hSeq) : hSeq;
+        Tensor y = outProj != null ? outProj.apply(hSeq) : hSeq;
         return new Tensor[]{y, hLast};
     }
 

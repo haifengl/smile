@@ -792,6 +792,13 @@ SMILE_API const char     *smile_named_tensors_name(ST_NamedTensors v, int64_t i)
 /** A new handle (sharing storage) of the tensor at index i; the caller frees it. */
 SMILE_API ST_Tensor       smile_named_tensors_tensor(ST_NamedTensors v, int64_t i);
 SMILE_API void            smile_named_tensors_free(ST_NamedTensors v);
+/** The parameters of m, optionally with those of its submodules; release with smile_named_tensors_free. */
+SMILE_API ST_NamedTensors smile_module_named_parameters(ST_Module m, int recurse);
+/** The buffers of m, optionally with those of its submodules; release with smile_named_tensors_free. */
+SMILE_API ST_NamedTensors smile_module_named_buffers(ST_Module m, int recurse);
+/** Drops (set_to_none != 0) or zeros the gradient of a leaf tensor. */
+SMILE_API void smile_tensor_zero_grad(ST_Tensor t, int set_to_none);
+
 /**
  * Copies tensors into the module's parameters AND buffers by name (dtype and device are converted by copy_).
  * With strict, a missing or unexpected key is an error; the message lists the offending keys. Returns 0, or -1 on error.

@@ -40,6 +40,12 @@ public final class NamedTensors {
         static final Linker L = Linker.nativeLinker();
         static final MethodHandle NAMED = h("smile_module_named_tensors",
                 FunctionDescriptor.of(ValueLayout.ADDRESS, ValueLayout.ADDRESS, ValueLayout.JAVA_INT));
+        static final MethodHandle PARAMETERS = h("smile_module_named_parameters",
+                FunctionDescriptor.of(ValueLayout.ADDRESS, ValueLayout.ADDRESS, ValueLayout.JAVA_INT));
+        static final MethodHandle BUFFERS = h("smile_module_named_buffers",
+                FunctionDescriptor.of(ValueLayout.ADDRESS, ValueLayout.ADDRESS, ValueLayout.JAVA_INT));
+        static final MethodHandle ZERO_GRAD = h("smile_tensor_zero_grad",
+                FunctionDescriptor.ofVoid(ValueLayout.ADDRESS, ValueLayout.JAVA_INT));
         static final MethodHandle SIZE = h("smile_named_tensors_size",
                 FunctionDescriptor.of(ValueLayout.JAVA_LONG, ValueLayout.ADDRESS));
         static final MethodHandle NAME = h("smile_named_tensors_name",
@@ -75,20 +81,31 @@ public final class NamedTensors {
         return p.equals(MemorySegment.NULL) ? "unknown error" : p.reinterpret(Long.MAX_VALUE).getString(0);
     }
 
-    /**
-     * Returns the parameters (and optionally buffers) of a module, recursively, in registration order. The tensors
-     * share storage with the module and do not require grad.
-     *
-     * @param module         the native module.
-     * @param includeBuffers whether to include buffers such as batch-norm running statistics.
-     * @return name to tensor.
-     */
+    /** Detached views of the parameters and, optionally, the buffers of a module and its descendants. */
     public static Map<String, Tensor> list(MemorySegment module, boolean includeBuffers) {
         require();
+        return read("smile_module_named_tensors", B.NAMED, module, includeBuffers ? 1 : 0, true);
+    }
+
+    /** The parameters of a module, not detached. */
+    public static Map<String, Tensor> parameters(MemorySegment module, boolean recurse) {
+        return read("smile_module_named_parameters", B.PARAMETERS, module, recurse ? 1 : 0, false);
+    }
+
+    /** The buffers of a module. */
+    public static Map<String, Tensor> buffers(MemorySegment module, boolean recurse) {
+        return read("smile_module_named_buffers", B.BUFFERS, module, recurse ? 1 : 0, false);
+    }
+
+    private static Map<String, Tensor> read(String function, MethodHandle method, MemorySegment module, int flag,
+                                            boolean detach) {
+        if (method == null) {
+            throw new UnsupportedOperationException(function + " is not available in this build of smile_torch");
+        }
         try {
-            MemorySegment v = (MemorySegment) B.NAMED.invokeExact(module, includeBuffers ? 1 : 0);
+            MemorySegment v = (MemorySegment) method.invokeExact(module, flag);
             if (v.equals(MemorySegment.NULL)) {
-                throw new IllegalStateException("smile_module_named_tensors: " + lastError());
+                throw new IllegalStateException(function + ": " + lastError());
             }
             try {
                 long n = (long) B.SIZE.invokeExact(v);
@@ -97,8 +114,13 @@ public final class NamedTensors {
                     MemorySegment name = (MemorySegment) B.NAME.invokeExact(v, i);
                     MemorySegment handle = (MemorySegment) B.TENSOR.invokeExact(v, i);
                     Tensor t = new Tensor(handle);
-                    map.put(name.reinterpret(Long.MAX_VALUE).getString(0), t.detach());
-                    t.close();
+                    String key = name.reinterpret(Long.MAX_VALUE).getString(0);
+                    if (detach) {
+                        map.put(key, t.detach());
+                        t.close();
+                    } else {
+                        map.put(key, t);
+                    }
                 }
                 return map;
             } finally {
@@ -107,18 +129,22 @@ public final class NamedTensors {
         } catch (RuntimeException e) {
             throw e;
         } catch (Throwable t) {
-            throw new IllegalStateException("smile_module_named_tensors", t);
+            throw new IllegalStateException(function, t);
         }
     }
 
-    /**
-     * Copies tensors into a module's parameters and buffers by name. Dtype and device are converted by the copy.
-     *
-     * @param module the native module.
-     * @param tensors name to tensor.
-     * @param strict if true, a missing or unexpected key is an error that names the keys.
-     * @throws IllegalStateException on a native error such as a shape mismatch or (strict) key mismatch.
-     */
+    /** Clears the gradient of a leaf tensor. */
+    public static void zeroGrad(MemorySegment tensor, boolean setToNone) {
+        if (B.ZERO_GRAD == null) {
+            throw new UnsupportedOperationException("smile_tensor_zero_grad is not available in this build of smile_torch");
+        }
+        try {
+            B.ZERO_GRAD.invokeExact(tensor, setToNone ? 1 : 0);
+        } catch (Throwable t) {
+            throw new IllegalStateException("smile_tensor_zero_grad", t);
+        }
+    }
+
     public static void load(MemorySegment module, Map<String, Tensor> tensors, boolean strict) {
         require();
         try (Arena arena = Arena.ofConfined()) {

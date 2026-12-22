@@ -176,10 +176,10 @@ public class Model implements Function<Tensor, Tensor> {
     public Tensor forward(Tensor input) {
         if (device != null && !device.equals(input.device())) {
             try (Tensor moved = input.to(device)) {
-                return net.forward(moved);
+                return net.apply(moved);
             }
         }
-        return net.forward(input);
+        return net.apply(input);
     }
 
     /**
@@ -244,7 +244,7 @@ public class Model implements Function<Tensor, Tensor> {
                     // Reset gradients.
                     optimizer.reset();
                     // Execute the model on the input data.
-                    prediction = net.forward(data);
+                    prediction = net.apply(data);
                     // Compute a loss value to judge the prediction of our model.
                     error = loss.apply(prediction, target);
                     lossValue += error.floatValue();
@@ -348,7 +348,7 @@ public class Model implements Function<Tensor, Tensor> {
                     data = transformed;
                 }
 
-                output = net.forward(data);
+                output = net.apply(data);
                 for (var metric : metrics) {
                     metric.update(output, target);
                 }

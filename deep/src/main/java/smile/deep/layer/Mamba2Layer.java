@@ -709,7 +709,7 @@ public class Mamba2Layer extends LayerBlock {
             validateStateShapes(prevConv, prevSsm, batch);
 
             // 1. Fused input projection: [z (dInner), xBC (convDim), dtRaw (numHeads)]
-            Tensor proj = inProj.forward(x);
+            Tensor proj = inProj.apply(x);
             Tensor z = proj.narrow(2, 0, dInner);
             Tensor xBC = proj.narrow(2, dInner, convDim);
             Tensor dtRaw = proj.narrow(2, (long) dInner + convDim, numHeads);
@@ -781,7 +781,7 @@ public class Mamba2Layer extends LayerBlock {
                 yGated = yTotal.mul(zScan.silu());
             }
             Tensor yPreProj = (origDtype == scanDtype) ? yGated : yGated.to(origDtype);
-            Tensor yOut = outProj.forward(yPreProj);
+            Tensor yOut = outProj.apply(yPreProj);
 
             Tensor finalOut;
             if (!isBatched) {
@@ -842,7 +842,7 @@ public class Mamba2Layer extends LayerBlock {
         Tensor nextConv = null;
 
         if (stateLen == 0) {
-            convOut = conv1d.forward(xbcT).silu();
+            convOut = conv1d.apply(xbcT).silu();
             if (needState) {
                 nextConv = Tensor.zeros(new Tensor.Options().device(dev).dtype(origDtype),
                         batch, convDim, 0);
@@ -855,7 +855,7 @@ public class Mamba2Layer extends LayerBlock {
             convOut = stepOut.output().silu();
             nextConv = needState ? stepOut.nextState() : null;
         } else if (prevConv == null) {
-            convOut = conv1d.forward(xbcT).silu();
+            convOut = conv1d.apply(xbcT).silu();
             if (needState) {
                 if (seqLen >= stateLen) {
                     nextConv = xbcT.narrow(2, seqLen - stateLen, stateLen).contiguous();

@@ -17,7 +17,14 @@
 package smile.deep.layer;
 
 import java.lang.foreign.MemorySegment;
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.IdentityHashMap;
+import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
+import java.util.Set;
+import java.util.function.Consumer;
 import java.util.Objects;
 import java.util.function.Function;
 import smile.deep.activation.*;
@@ -41,9 +48,228 @@ public interface Layer extends Function<Tensor, Tensor> {
      */
     Tensor forward(Tensor input);
 
+    /**
+     * Runs the forward pass with the registered hooks. Composite layers call their children through this method;
+     * calling {@link #forward} directly bypasses hooks.
+     *
+     * @param input the input tensor.
+     * @return the output tensor.
+     */
     @Override
     default Tensor apply(Tensor input) {
-        return forward(input);
+        Hooks hooks = hooks();
+        return hooks == null || hooks.isEmpty() ? forward(input) : hooks.run(this, input);
+    }
+
+    /**
+     * Returns the hook registry of this layer, or null if the implementation does not support hooks.
+     * @return the hooks.
+     */
+    default Hooks hooks() {
+        return null;
+    }
+
+    /**
+     * Registers a hook that runs before the forward pass.
+     * @param hook the hook.
+     * @return the handle that removes the hook.
+     */
+    default HookHandle registerForwardPreHook(ForwardPreHook hook) {
+        return requireHooks().addPre(hook);
+    }
+
+    /**
+     * Registers a hook that runs after the forward pass.
+     * @param hook the hook.
+     * @return the handle that removes the hook.
+     */
+    default HookHandle registerForwardHook(ForwardHook hook) {
+        return requireHooks().addPost(hook);
+    }
+
+    private Hooks requireHooks() {
+        Hooks hooks = hooks();
+        if (hooks == null) {
+            throw new UnsupportedOperationException(getClass().getName() + " does not support hooks");
+        }
+        return hooks;
+    }
+
+    /**
+     * Returns the direct child layers by name, in registration order. Modules registered by native handle only have
+     * no Java layer and are not listed, although their parameters are.
+     * @return the children.
+     */
+    default Map<String, Layer> children() {
+        return Map.of();
+    }
+
+    /**
+     * Returns this layer and all its descendants in pre-order, keyed by dotted path. This layer has the key "".
+     * A layer registered more than once is listed once.
+     * @return the layers.
+     */
+    default Map<String, Layer> namedModules() {
+        Map<String, Layer> modules = new LinkedHashMap<>();
+        collect("", this, modules, Collections.newSetFromMap(new IdentityHashMap<>()));
+        return modules;
+    }
+
+    private static void collect(String path, Layer layer, Map<String, Layer> modules, Set<Layer> seen) {
+        if (!seen.add(layer)) return;
+        modules.put(path, layer);
+        layer.children().forEach((name, child) ->
+                collect(path.isEmpty() ? name : path + "." + name, child, modules, seen));
+    }
+
+    /**
+     * Applies a function to every descendant and then to this layer, like {@code torch.nn.Module.apply}.
+     * @param fn the function.
+     */
+    default void apply(Consumer<Layer> fn) {
+        List<Layer> modules = new ArrayList<>(namedModules().values());
+        // Reversed pre-order visits every child before its parent.
+        for (int i = modules.size() - 1; i >= 0; i--) {
+            fn.accept(modules.get(i));
+        }
+    }
+
+    /**
+     * Returns all parameters, including those of descendants, by dotted name. The tensors are the parameters
+     * themselves, not copies.
+     * @return the parameters.
+     */
+    default Map<String, Tensor> namedParameters() {
+        return namedParameters("", true);
+    }
+
+    /**
+     * Returns parameters by name. The tensors are the parameters themselves, not copies.
+     * @param prefix prepended to every name, with a dot.
+     * @param recurse whether to include the parameters of descendants.
+     * @return the parameters.
+     */
+    default Map<String, Tensor> namedParameters(String prefix, boolean recurse) {
+        return prefixed(prefix, smile.torch.NamedTensors.parameters(module(), recurse));
+    }
+
+    /**
+     * Returns all buffers, including those of descendants, by dotted name.
+     * @return the buffers.
+     */
+    default Map<String, Tensor> namedBuffers() {
+        return namedBuffers("", true);
+    }
+
+    /**
+     * Returns buffers by name.
+     * @param prefix prepended to every name, with a dot.
+     * @param recurse whether to include the buffers of descendants.
+     * @return the buffers.
+     */
+    default Map<String, Tensor> namedBuffers(String prefix, boolean recurse) {
+        return prefixed(prefix, smile.torch.NamedTensors.buffers(module(), recurse));
+    }
+
+    private static Map<String, Tensor> prefixed(String prefix, Map<String, Tensor> tensors) {
+        if (prefix.isEmpty()) return tensors;
+        Map<String, Tensor> map = new LinkedHashMap<>();
+        tensors.forEach((name, tensor) -> map.put(prefix + "." + name, tensor));
+        return map;
+    }
+
+    /**
+     * Returns all parameters, including those of descendants.
+     * @return the parameters.
+     */
+    default List<Tensor> parameters() {
+        return List.copyOf(namedParameters().values());
+    }
+
+    /**
+     * Returns the number of scalar parameters.
+     * @param trainableOnly whether to count only parameters that require gradients.
+     * @return the count.
+     */
+    default long numParameters(boolean trainableOnly) {
+        long n = 0;
+        for (Tensor p : parameters()) {
+            if (!trainableOnly || p.getRequireGrad()) {
+                long size = 1;
+                for (long d : p.shape()) size *= d;
+                n += size;
+            }
+            p.close();
+        }
+        return n;
+    }
+
+    /**
+     * Sets whether the parameters of this layer and its descendants require gradients.
+     * @param required whether gradients are required.
+     * @return this layer.
+     */
+    default Layer requiresGrad(boolean required) {
+        for (Tensor p : parameters()) {
+            p.setRequireGrad(required);
+            p.close();
+        }
+        return this;
+    }
+
+    /**
+     * Stops gradient computation for parameters. A prefix selects the parameter of that name and everything under
+     * that path: "0" selects "0.weight" but not "01.weight". Without prefixes, all parameters are selected.
+     * Gradients already accumulated are kept, so clear them with {@link #zeroGrad} to keep an optimizer from using them.
+     *
+     * @param namePrefixes the parameter names or module paths.
+     * @return this layer.
+     * @throws IllegalArgumentException if a prefix selects nothing.
+     */
+    default Layer freeze(String... namePrefixes) {
+        return select(false, namePrefixes);
+    }
+
+    /**
+     * Resumes gradient computation for parameters selected as by {@link #freeze}.
+     * @param namePrefixes the parameter names or module paths.
+     * @return this layer.
+     * @throws IllegalArgumentException if a prefix selects nothing.
+     */
+    default Layer unfreeze(String... namePrefixes) {
+        return select(true, namePrefixes);
+    }
+
+    private Layer select(boolean required, String[] prefixes) {
+        if (prefixes.length == 0) return requiresGrad(required);
+        Map<String, Tensor> parameters = namedParameters();
+        try {
+            List<Tensor> selected = new ArrayList<>();
+            for (String prefix : prefixes) {
+                int before = selected.size();
+                parameters.forEach((name, p) -> {
+                    if (name.equals(prefix) || name.startsWith(prefix + ".")) selected.add(p);
+                });
+                if (selected.size() == before) {
+                    throw new IllegalArgumentException("No parameter matches: " + prefix);
+                }
+            }
+            selected.forEach(p -> p.setRequireGrad(required));
+        } finally {
+            parameters.values().forEach(Tensor::close);
+        }
+        return this;
+    }
+
+    /**
+     * Clears the gradients of the parameters.
+     * @param setToNone if true, drop the gradient tensors; otherwise fill them with zeros.
+     */
+    default void zeroGrad(boolean setToNone) {
+        for (Tensor p : parameters()) {
+            p.zeroGrad(setToNone);
+            p.close();
+        }
     }
 
     /**

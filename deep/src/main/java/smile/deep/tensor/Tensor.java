@@ -509,6 +509,16 @@ public class Tensor implements AutoCloseable {
     }
 
     /**
+     * Clears the accumulated gradient of this leaf tensor.
+     * @param setToNone if true, drop the gradient tensor; otherwise fill it with zeros.
+     * @return this tensor.
+     */
+    public Tensor zeroGrad(boolean setToNone) {
+        smile.torch.NamedTensors.zeroGrad(handle, setToNone);
+        return this;
+    }
+
+    /**
      * Returns the gradient accumulated into this leaf tensor by {@link #backward()},
      * or {@link Optional#empty()} if no gradient has been computed yet.
      *

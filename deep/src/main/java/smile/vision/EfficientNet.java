@@ -121,10 +121,10 @@ public class EfficientNet extends LayerBlock {
 
     @Override
     public Tensor forward(Tensor input) {
-        try (Tensor t1 = features.forward(input);
-             Tensor t2 = avgpool.forward(t1);
+        try (Tensor t1 = features.apply(input);
+             Tensor t2 = avgpool.apply(t1);
              Tensor t3 = t2.flatten(1)) {
-            return classifier.forward(t3);
+            return classifier.apply(t3);
         }
     }
 

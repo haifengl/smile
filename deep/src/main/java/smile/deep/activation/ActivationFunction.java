@@ -59,6 +59,20 @@ public abstract class ActivationFunction implements Layer, Serializable {
      * Returns the name of activation function.
      * @return the name of activation function.
      */
+    private transient volatile smile.deep.layer.Hooks hooks;
+
+    @Override
+    public smile.deep.layer.Hooks hooks() {
+        var h = hooks;
+        if (h == null) {   // null after deserialization too
+            synchronized (this) {
+                h = hooks;
+                if (h == null) hooks = h = new smile.deep.layer.Hooks();
+            }
+        }
+        return h;
+    }
+
     public String name() {
         return name;
     }
