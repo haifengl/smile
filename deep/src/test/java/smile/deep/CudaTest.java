@@ -43,5 +43,23 @@ public class CudaTest {
         Device d = Device.CPU();
         assertTrue(d.isCPU());
     }
-}
 
+    // The two tests below are only conclusive in a JVM that has not used CUDA yet, e.g. when run alone with --tests.
+
+    @Test
+    @Tag("cuda")
+    public void testGivenNoPriorAllocationWhenAllocatorStatsCalledThenZero() {
+        Assumptions.assumeTrue(CUDA.isAvailable(), "CUDA is not available");
+        long[] stats = CUDA.allocatorStats(0);
+        assertEquals(2, stats.length);
+        assertTrue(stats[0] >= 0 && stats[1] >= stats[0]);
+        assertThrows(RuntimeException.class, () -> CUDA.allocatorStats((int) CUDA.deviceCount()));
+    }
+
+    @Test
+    @Tag("cuda")
+    public void testGivenNoPriorAllocationWhenFreeMemoryCalledThenPositive() {
+        Assumptions.assumeTrue(CUDA.isAvailable(), "CUDA is not available");
+        assertTrue(CUDA.freeMemory(0) > 0);
+    }
+}

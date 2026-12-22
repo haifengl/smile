@@ -475,6 +475,9 @@ int smile_cuda_allocator_stats(int device_index, int64_t *allocated_bytes,
     }
 #ifdef USE_CUDA
     ST_TRY_BEGIN
+        // The allocator has no per-device entries until CUDA is lazily initialized (normally by the first
+        // allocation), and would reject every index as "Invalid device argument" before that.
+        at::globalContext().lazyInitDevice(at::kCUDA);
         auto stats = c10::cuda::CUDACachingAllocator::getDeviceStats(
                 static_cast<c10::DeviceIndex>(device_index));
         // StatType::AGGREGATE == 0
