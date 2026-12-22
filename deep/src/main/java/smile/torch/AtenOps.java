@@ -27,6 +27,9 @@ public final class AtenOps {
     // elementwise
     public static final String SQRT = "aten::sqrt";
     public static final String ERF = "aten::erf";
+    public static final String PIN_MEMORY = "aten::pin_memory";
+    public static final String TO_OTHER = "aten::to.other";
+    public static final String CONSTANT_PAD_ND = "aten::constant_pad_nd";
     public static final String LOG1P = "aten::log1p";
     public static final String SINH = "aten::sinh";
     public static final String ATAN2 = "aten::atan2";

@@ -16,6 +16,7 @@
  */
 package smile.deep;
 
+import java.util.function.UnaryOperator;
 import smile.deep.data.Batch;
 import smile.deep.tensor.Device;
 import smile.deep.tensor.Tensor;
@@ -31,9 +32,23 @@ import smile.deep.tensor.Tensor;
 public record SampleBatch(Tensor data, Tensor target) implements Batch {
     @Override
     public SampleBatch to(Device device) {
-        Tensor x = data.to(device);
+        return to(device, false);
+    }
+
+    @Override
+    public SampleBatch to(Device device, boolean nonBlocking) {
+        return copy(t -> t.to(device, nonBlocking));
+    }
+
+    @Override
+    public SampleBatch pin() {
+        return copy(Tensor::pin);
+    }
+
+    private SampleBatch copy(UnaryOperator<Tensor> operator) {
+        Tensor x = operator.apply(data);
         try {
-            return new SampleBatch(x, target.to(device));
+            return new SampleBatch(x, operator.apply(target));
         } catch (RuntimeException ex) {
             x.close();
             throw ex;

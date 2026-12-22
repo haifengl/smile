@@ -122,9 +122,11 @@ for (SampleBatch batch : ds) {
 }
 ```
 
-Image loading runs on a background platform thread and is prefetched into a
-bounded queue (capacity 100), so the training loop is never blocked waiting
-for I/O.
+Images are read and transformed on a background thread, two batches ahead. Pass
+`numWorkers` to the constructor to use more threads; the transforms must then be
+thread-safe. The dataset shuffles anew in each epoch, is closed to release the
+batches prepared ahead, and can resume mid-epoch (`state()` and `restore()`). An
+image that can't be read fails the epoch.
 
 ---
 

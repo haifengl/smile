@@ -59,11 +59,25 @@ public interface Dataset extends BatchDataset<SampleBatch> {
      * @return the dataset.
      */
     static Dataset of(Tensor data, Tensor target, int batch) {
+        return of(data, target, batch, true);
+    }
+
+    /**
+     * Creates a dataset of tensors, whose first dimension indexes the samples.
+     * The dataset takes the ownership of the tensors.
+     *
+     * @param data the data.
+     * @param target the target.
+     * @param batch the mini-batch size.
+     * @param shuffle whether to shuffle the samples anew in each epoch, or to
+     *                keep their order, e.g. for evaluation.
+     * @return the dataset.
+     */
+    static Dataset of(Tensor data, Tensor target, int batch, boolean shuffle) {
         var source = new TensorSource(data, target);
-        return of(DataLoader.builder(source, source::collate)
-                .batchSize(batch)
-                .shuffle(MathEx.randomLong())
-                .build());
+        var builder = DataLoader.builder(source, source::collate).batchSize(batch);
+        if (shuffle) builder.shuffle(MathEx.randomLong());
+        return of(builder.build());
     }
 
     /**

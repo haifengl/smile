@@ -115,7 +115,7 @@ smile.deep
 ├── train/         Trainer, TrainStep, callbacks, resumable checkpoints
 ├── Dataset.java   Dataset interface, factories for arrays, tensors and MNIST
 ├── SampleBatch.java
-├── data/          DataLoader, SampleSource, Sampler, Collate, Batch
+├── data/          DataLoader, StreamLoader, sources, samplers, collates, batches
 └── CUDA.java      GPU info helpers
 
 smile.torch
@@ -590,7 +590,8 @@ with your own `Batch` type instead of `loss`.
 
 To continue an interrupted run, configure a new trainer the same way and call
 `trainer.resume(Path.of("checkpoints"))` before `fit`. Resuming in the middle of
-an epoch needs training data that is `Resumable`, such as a `Dataset.of(...)`.
+an epoch needs training data that is `Resumable`, such as a `DataLoader`,
+`Dataset.of(...)` or `ImageDataset`.
 The random number generator of `MathEx`, which some image transforms use, isn't
 saved.
 
@@ -672,8 +673,30 @@ DataLoaderState state = loader.state();   // after any batch
 loader.restore(state);                    // the next iterator yields the remaining batches
 ```
 
-Samples are loaded on the calling thread. `smile.vision.ImageDataset`
-prefetches images in the background but doesn't support resume.
+By default, samples are loaded on the calling thread. Worker threads prepare
+whole batches ahead of time and deliver them in the same order, so the source
+and the collate must be thread-safe:
+
+```java
+var loader = DataLoader.builder(source, Collates.padded(0))  // PaddedBatch: data, lengths, target
+        .batchSize(64)
+        .shuffle(42)
+        .numWorkers(4)        // 2 batches ahead per worker: prefetchFactor
+        .pinMemory(true)      // for asynchronous copies to CUDA
+        .build();
+```
+
+Close the loader to release the batches prepared ahead.
+
+| Need | Use |
+|---|---|
+| Stack, pad or keep ragged targets | `Collates.stack()`, `padded(value)`, `list()` |
+| Transform, pick, join or split sources | `source.map`, `source.subset`, `SampleSource.concat`, `source.split(seed, 0.9, 0.1)` |
+| Balance classes, or visit a subset | `.sampler(Sampler.weighted(weights, n), seed)`, `Sampler.subset(indices, shuffle)` |
+| Data that can only be read in order | `StreamSource` and `StreamLoader` (no shuffling or resume) |
+
+The random number generator of `MathEx` isn't coordinated between workers:
+random transforms don't repeat from run to run.
 
 ---
 

@@ -19,21 +19,20 @@ package smile.vision;
 import java.awt.image.BufferedImage;
 import java.io.File;
 import java.io.IOException;
+import java.io.UncheckedIOException;
 import java.nio.file.Path;
 import java.util.ArrayList;
-import java.util.Arrays;
 import java.util.Iterator;
-import java.util.NoSuchElementException;
+import java.util.List;
 import java.util.Objects;
-import java.util.Set;
-import java.util.concurrent.BlockingQueue;
-import java.util.concurrent.ConcurrentHashMap;
-import java.util.concurrent.LinkedBlockingQueue;
-import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.ToIntFunction;
 import javax.imageio.ImageIO;
 import smile.deep.Dataset;
 import smile.deep.SampleBatch;
+import smile.deep.data.DataLoader;
+import smile.deep.data.DataLoaderState;
+import smile.deep.data.Resumable;
+import smile.deep.data.SampleSource;
 import smile.deep.tensor.Tensor;
 import smile.math.MathEx;
 import smile.vision.transform.Transform;
@@ -44,32 +43,23 @@ import smile.vision.transform.Transform;
  * class and contain all the images for that class. Ensure that each image
  * file is named uniquely and stored in a common format such as JPEG or PNG.
  *
+ * <p>Images are read and transformed by background threads, and shuffled anew
+ * in each epoch; {@code MathEx.setSeed} before the construction makes the order
+ * reproducible. Training can resume mid-epoch with {@link #state}.
+ *
  * @author Haifeng Li
  */
-public class ImageDataset implements Dataset {
+public class ImageDataset implements Dataset, Resumable {
     record ImageFile(File file, String label) { }
-    private static final org.slf4j.Logger logger = org.slf4j.LoggerFactory.getLogger(ImageDataset.class);
-    private final ArrayList<ImageFile> samples = new ArrayList<>();
+    /** A decoded image and its class. */
+    private record Example(BufferedImage image, long target) { }
+
+    private final List<ImageFile> samples;
     private final int batch;
     private final Transform transform;
     private final ToIntFunction<String> targetTransform;
-    private final Set<LoaderState> loaders = ConcurrentHashMap.newKeySet();
-    private final AtomicBoolean closed = new AtomicBoolean(false);
-
-    /** Runtime state for one dataset iterator loader. */
-    private static final class LoaderState {
-        final BlockingQueue<Object> queue = new LinkedBlockingQueue<>(100);
-        final AtomicBoolean done = new AtomicBoolean(false);
-        final AtomicBoolean cancelled = new AtomicBoolean(false);
-        final Object end = new Object();
-        Thread thread;
-
-        void cancel() {
-            if (cancelled.compareAndSet(false, true) && thread != null) {
-                thread.interrupt();
-            }
-        }
-    }
+    private final int numWorkers;
+    private final DataLoader<Example, SampleBatch> loader;
 
     /**
      * Constructor.
@@ -80,33 +70,23 @@ public class ImageDataset implements Dataset {
      * @throws IOException if the root directory doesn't exist or doesn't have images.
      */
     public ImageDataset(String root, int batch, Transform transform, ToIntFunction<String> targetTransform) throws IOException {
-        this.batch = batch;
-        this.transform = transform;
-        this.targetTransform = targetTransform;
+        this(root, batch, transform, targetTransform, 1);
+    }
 
-        File dir = new File(root);
-        if (!dir.exists()) {
-            throw new IOException("Dataset root directory doesn't exist: " + root);
-        }
-
-        for (var child : Objects.requireNonNull(dir.listFiles())) {
-            if (child.isDirectory()) {
-                String label = child.getName();
-                File[] images = Objects.requireNonNull(child.listFiles());
-                for (var image : images) {
-                    if (image.isFile()) {
-                        String name = image.getName().toLowerCase();
-                        if (name.endsWith(".jpg") || name.endsWith(".jpeg") || name.endsWith(".png")) {
-                            samples.add(new ImageFile(image, label));
-                        }
-                    }
-                }
-            }
-        }
-
-        if (samples.isEmpty()) {
-            throw new IOException("No JPEG or PNG images found in " + root);
-        }
+    /**
+     * Constructor.
+     * @param root the root directory of image dataset.
+     * @param batch the mini-batch size.
+     * @param transform the transformation from image to tensor.
+     * @param targetTransform the transform from image label to class index.
+     * @param numWorkers the number of threads that load batches, or 0 to load on
+     *                   the calling thread. With more than one, the transforms
+     *                   must be thread-safe.
+     * @throws IOException if the root directory doesn't exist or doesn't have images.
+     */
+    public ImageDataset(String root, int batch, Transform transform, ToIntFunction<String> targetTransform,
+                        int numWorkers) throws IOException {
+        this(scan(root), batch, transform, targetTransform, numWorkers);
     }
 
     /**
@@ -118,14 +98,68 @@ public class ImageDataset implements Dataset {
      * @param targetTransform the transform from image label to class index.
      */
     public ImageDataset(ArrayList<Path> images, int batch, Transform transform, ToIntFunction<String> targetTransform) {
+        this(images.stream()
+                .map(image -> new ImageFile(image.toFile(), image.getParent().getFileName().toString()))
+                .toList(), batch, transform, targetTransform, 1);
+    }
+
+    private ImageDataset(List<ImageFile> samples, int batch, Transform transform,
+                         ToIntFunction<String> targetTransform, int numWorkers) {
+        this.samples = samples;
         this.batch = batch;
         this.transform = transform;
         this.targetTransform = targetTransform;
+        this.numWorkers = numWorkers;
+        SampleSource<Example> source = new SampleSource<>() {
+            @Override
+            public long size() {
+                return samples.size();
+            }
 
-        for (var image : images) {
-            String label = image.getParent().getFileName().toString();
-            samples.add(new ImageFile(image.toFile(), label));
+            @Override
+            public Example get(long index) {
+                return read(samples.get(Math.toIntExact(index)));
+            }
+        };
+        this.loader = DataLoader.builder(source, this::collate)
+                .batchSize(batch)
+                .shuffle(MathEx.randomLong())
+                .numWorkers(numWorkers)
+                .pinMemory(true)
+                .build();
+    }
+
+    /** Returns the image files under the class directories, in a stable order. */
+    private static List<ImageFile> scan(String root) throws IOException {
+        File dir = new File(root);
+        if (!dir.exists()) {
+            throw new IOException("Dataset root directory doesn't exist: " + root);
         }
+
+        List<ImageFile> samples = new ArrayList<>();
+        // Sorted, as a resumed epoch must see the files under the same indices.
+        for (var child : sorted(dir)) {
+            if (child.isDirectory()) {
+                String label = child.getName();
+                for (var image : sorted(child)) {
+                    String name = image.getName().toLowerCase();
+                    if (image.isFile() && (name.endsWith(".jpg") || name.endsWith(".jpeg") || name.endsWith(".png"))) {
+                        samples.add(new ImageFile(image, label));
+                    }
+                }
+            }
+        }
+
+        if (samples.isEmpty()) {
+            throw new IOException("No JPEG or PNG images found in " + root);
+        }
+        return samples;
+    }
+
+    private static File[] sorted(File directory) {
+        File[] files = Objects.requireNonNull(directory.listFiles());
+        java.util.Arrays.sort(files);
+        return files;
     }
 
     /**
@@ -142,21 +176,45 @@ public class ImageDataset implements Dataset {
         }
 
         var index = MathEx.permutate(samples.size());
-        ArrayList<Path> images = new ArrayList<>(size);
+        List<ImageFile> subset = new ArrayList<>(size);
         for (int i = 0; i < size; i++) {
-            images.add(samples.get(index[i]).file.toPath());
+            subset.add(samples.get(index[i]));
         }
-        return new ImageDataset(images, batch, transform, targetTransform);
+        return new ImageDataset(subset, batch, transform, targetTransform, numWorkers);
+    }
+
+    private Example read(ImageFile sample) {
+        try {
+            BufferedImage image = ImageIO.read(sample.file);
+            if (image == null) {
+                throw new IOException("Unsupported or unreadable image: " + sample.file);
+            }
+            return new Example(image, targetTransform.applyAsInt(sample.label));
+        } catch (IOException ex) {
+            throw new UncheckedIOException("Failed to read " + sample.file, ex);
+        }
+    }
+
+    private SampleBatch collate(List<Example> examples) {
+        int n = examples.size();
+        long[] target = new long[n];
+        BufferedImage[] images = new BufferedImage[n];
+        for (int i = 0; i < n; i++) {
+            images[i] = examples.get(i).image;
+            target[i] = examples.get(i).target;
+        }
+        Tensor data = transform.forward(images);
+        try {
+            return new SampleBatch(data, Tensor.of(target, n));
+        } catch (RuntimeException ex) {
+            data.close();
+            throw ex;
+        }
     }
 
     @Override
     public void close() {
-        if (!closed.compareAndSet(false, true)) return;
-
-        for (var loader : loaders) {
-            shutdown(loader);
-        }
-        loaders.clear();
+        loader.close();
     }
 
     @Override
@@ -166,157 +224,16 @@ public class ImageDataset implements Dataset {
 
     @Override
     public Iterator<SampleBatch> iterator() {
-        if (closed.get()) {
-            throw new IllegalStateException("Dataset is already closed");
-        }
-
-        final LoaderState loader = new LoaderState();
-        loaders.add(loader);
-        final int size = samples.size();
-        final int[] permutation = MathEx.permutate(size);
-
-        final int start = Math.min(batch, size);
-        final int[] index = Arrays.copyOf(permutation, start);
-
-        try {
-            // prefetch the first batch
-            loader.queue.put(readImages(index));
-        } catch (Exception ex) {
-            logger.error("Failed to load the first batch", ex);
-            loader.done.set(true);
-            try {
-                loader.queue.put(loader.end);
-            } catch (InterruptedException ie) {
-                Thread.currentThread().interrupt();
-            }
-        }
-
-        loader.thread = Thread.ofPlatform().name("image-dataset-loader").start(() -> {
-                  try {
-                      for (int i = start; i < size && !loader.cancelled.get(); ) {
-                          int n = Math.min(batch, size - i);
-                          System.arraycopy(permutation, i, index,  0, n);
-                          i += n;
-
-                          try {
-                              loader.queue.put(readImages(n == index.length ? index : Arrays.copyOf(index, n)));
-                          } catch (InterruptedException ex) {
-                              Thread.currentThread().interrupt();
-                              break;
-                          } catch (Exception ex) {
-                              logger.error("Failed to load images", ex);
-                              break;
-                          }
-                      }
-                  } finally {
-                      loader.done.set(true);
-                      try {
-                          loader.queue.put(loader.end);
-                      } catch (InterruptedException ex) {
-                          Thread.currentThread().interrupt();
-                      }
-                  }
-              });
-
-        return new Iterator<>() {
-            Object next;
-            final AtomicBoolean cleaned = new AtomicBoolean(false);
-
-            private void cleanup() {
-                if (cleaned.compareAndSet(false, true)) {
-                    shutdown(loader);
-                    loaders.remove(loader);
-                }
-            }
-
-            private void load() {
-                if (next != null) {
-                    return;
-                }
-
-                if (loader.done.get() && loader.queue.isEmpty()) {
-                    next = loader.end;
-                    return;
-                }
-
-                try {
-                    next = loader.queue.take();
-                } catch (InterruptedException ex) {
-                    Thread.currentThread().interrupt();
-                    cleanup();
-                    throw new NoSuchElementException("Image loading interrupted: " + ex.getMessage());
-                }
-            }
-
-            @Override
-            public boolean hasNext() {
-                load();
-                if (next == loader.end) {
-                    cleanup();
-                    return false;
-                }
-                return true;
-            }
-
-            @Override
-            public SampleBatch next() {
-                load();
-                if (next == loader.end) {
-                    cleanup();
-                    throw new NoSuchElementException("No more batches");
-                }
-
-                Object item = next;
-                next = null;
-                return (SampleBatch) item;
-            }
-        };
+        return loader.iterator();
     }
 
-    private static void drainQueue(LoaderState loader) {
-        Object item;
-        while ((item = loader.queue.poll()) != null) {
-            if (item instanceof SampleBatch batch) {
-                batch.close();
-            }
-        }
+    @Override
+    public DataLoaderState state() {
+        return loader.state();
     }
 
-    private static void shutdown(LoaderState loader) {
-        loader.cancel();
-        loader.done.set(true);
-        boolean enqueued = loader.queue.offer(loader.end);
-        if (!enqueued) {
-            logger.debug("End marker queue is full during shutdown");
-        }
-        drainQueue(loader);
-    }
-
-    /**
-     * Reads a mini-batch of image samples.
-     * @param index the sample index.
-     * @return the sample batch.
-     * @throws IOException if fail to read the image.
-     */
-    private SampleBatch readImages(int[] index) throws IOException {
-        int n = index.length;
-        long[] target = new long[n];
-        BufferedImage[] images = new BufferedImage[n];
-        for (int i = 0; i < n; i++) {
-            var sample = samples.get(index[i]);
-            images[i] = ImageIO.read(sample.file);
-            if (images[i] == null) {
-                throw new IOException("Unsupported or unreadable image: " + sample.file);
-            }
-            target[i] = targetTransform.applyAsInt(sample.label);
-        }
-        Tensor data = transform.forward(images);
-        try {
-            Tensor labels = Tensor.of(target, images.length);
-            return new SampleBatch(data, labels);
-        } catch (RuntimeException ex) {
-            data.close();
-            throw ex;
-        }
+    @Override
+    public void restore(DataLoaderState state) {
+        loader.restore(state);
     }
 }

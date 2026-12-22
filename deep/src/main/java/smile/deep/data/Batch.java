@@ -34,6 +34,28 @@ public interface Batch extends AutoCloseable {
      */
     Batch to(Device device);
 
+    /**
+     * Like {@link #to(Device)}, but the copy may be asynchronous if this batch
+     * is in pinned memory.
+     *
+     * @param device the compute device.
+     * @param nonBlocking whether the copy may be asynchronous.
+     * @return the batch on the device.
+     */
+    default Batch to(Device device, boolean nonBlocking) {
+        return to(device);
+    }
+
+    /**
+     * Returns a copy of this batch in pinned (page-locked) host memory, or this
+     * batch itself if it doesn't support pinning, which is the default.
+     *
+     * @return the pinned batch.
+     */
+    default Batch pin() {
+        return this;
+    }
+
     @Override
     void close();
 }

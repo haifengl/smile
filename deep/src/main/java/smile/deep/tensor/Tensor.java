@@ -310,6 +310,35 @@ public class Tensor implements AutoCloseable {
     }
 
     /**
+     * Returns a copy of the tensor on a device. With {@code nonBlocking} and a
+     * source in pinned memory, the copy to a CUDA device runs asynchronously;
+     * otherwise the flag is ignored.
+     *
+     * @param device the compute device of new tensor.
+     * @param nonBlocking whether the copy may be asynchronous.
+     * @return The cloned tensor.
+     */
+    public Tensor to(Device device, boolean nonBlocking) {
+        // Asynchronous copies from a device could be read before they finish.
+        if (!nonBlocking || !device.isCUDA()) return to(device);
+        try (Tensor like = Tensor.empty(new Options().device(device).dtype(dtype()), 0)) {
+            return smile.torch.Aten.one(smile.torch.AtenOps.TO_OTHER, this, like, true);
+        }
+    }
+
+    /**
+     * Returns a copy of a CPU tensor in pinned (page-locked) memory, from
+     * which it can be copied to a CUDA device asynchronously. It requires CUDA.
+     * A tensor on another device is returned as it is (a new handle).
+     *
+     * @return the tensor in pinned memory.
+     */
+    public Tensor pin() {
+        if (device().type() != DeviceType.CPU) return to(device());
+        return smile.torch.Aten.one(smile.torch.AtenOps.PIN_MEMORY, this);
+    }
+
+    /**
      * Returns the element data type.
      * @return the element data type, or empty if the type is not mapped.
      */

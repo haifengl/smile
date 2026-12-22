@@ -16,15 +16,32 @@
  */
 package smile.deep.data;
 
+import java.util.ArrayDeque;
 import java.util.ArrayList;
+import java.util.Collections;
+import java.util.Deque;
+import java.util.IdentityHashMap;
 import java.util.Iterator;
 import java.util.List;
 import java.util.NoSuchElementException;
 import java.util.Objects;
+import java.util.Set;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.FutureTask;
+import java.util.concurrent.LinkedBlockingQueue;
+import java.util.concurrent.ThreadPoolExecutor;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
+import smile.deep.CUDA;
 
 /**
- * Loads mini-batches from a {@link SampleSource}. Samples are loaded on the
- * calling thread.
+ * Loads mini-batches from a {@link SampleSource}.
+ *
+ * <p>By default, samples are loaded and collated on the calling thread. With
+ * {@link Builder#numWorkers workers}, each worker thread prepares whole batches
+ * ahead of time, and they are delivered in the same order as without workers.
+ * The source and the collate are then used by several threads at once, and the
+ * batches aren't tracked by the {@code AutoScope}s of the calling thread.
  *
  * <p>Each iterator passes over one epoch. A new iterator starts the next epoch,
  * whether or not the previous one was run to its end. The position that
@@ -44,6 +61,13 @@ public final class DataLoader<T, B extends Batch> implements BatchDataset<B>, Re
     private final Sampler sampler;
     private final int batchSize;
     private final boolean dropLast;
+    private final int numWorkers;
+    private final int prefetch;
+    private final boolean pinMemory;
+    /** The batches being prepared, of each iterator that has some. */
+    private final Set<Deque<Task>> prefetching = Collections.newSetFromMap(new IdentityHashMap<>());
+    private ThreadPoolExecutor executor;
+    private Deque<Task> previous;
     private long seed;
     private long epoch;
     private long batch;
@@ -58,6 +82,9 @@ public final class DataLoader<T, B extends Batch> implements BatchDataset<B>, Re
         this.seed = builder.seed;
         this.batchSize = builder.batchSize;
         this.dropLast = builder.dropLast;
+        this.numWorkers = builder.numWorkers;
+        this.prefetch = builder.numWorkers * builder.prefetchFactor;
+        this.pinMemory = builder.pinMemory && CUDA.isAvailable();
     }
 
     /**
@@ -98,6 +125,7 @@ public final class DataLoader<T, B extends Batch> implements BatchDataset<B>, Re
         batch = state.batch();
         restored = true;
         latest = null;
+        release(previous);
     }
 
     @Override
@@ -116,6 +144,12 @@ public final class DataLoader<T, B extends Batch> implements BatchDataset<B>, Re
         long first = batch;
         long current = epoch;
 
+        // The batches prepared for the superseded iterator are no longer wanted.
+        release(previous);
+        Deque<Task> queue = new ArrayDeque<>();
+        previous = queue;
+        fill(queue, index, first, batches);
+
         return new Iterator<>() {
             private long next = first;
 
@@ -130,7 +164,15 @@ public final class DataLoader<T, B extends Batch> implements BatchDataset<B>, Re
                     throw new NoSuchElementException("No more batches");
                 }
                 checkOpen();
-                B result = load(index, next++);
+                B result;
+                if (numWorkers == 0) {
+                    result = pinned(load(index, next, null));
+                } else {
+                    fill(queue, index, next, batches);
+                    result = take(queue);
+                }
+                next++;
+                fill(queue, index, next, batches);
                 if (latest == id) {
                     boolean end = next == batches;
                     epoch = end ? current + 1 : current;
@@ -141,27 +183,110 @@ public final class DataLoader<T, B extends Batch> implements BatchDataset<B>, Re
         };
     }
 
-    private B load(long[] index, long k) {
+    /** A batch being prepared by a worker. */
+    private final class Task extends FutureTask<B> {
+        private final AtomicBoolean cancelled;
+
+        private Task(long[] index, long k, AtomicBoolean cancelled) {
+            super(() -> {
+                B batch = load(index, k, cancelled);
+                return batch == null ? null : pinned(batch);
+            });
+            this.cancelled = cancelled;
+        }
+    }
+
+    /** Submits batches until {@link #prefetch} of them are in the queue. */
+    private void fill(Deque<Task> queue, long[] index, long next, long batches) {
+        if (numWorkers == 0) return;
+        for (long k = next + queue.size(); k < batches && queue.size() < prefetch; k++) {
+            if (executor == null) {
+                executor = new ThreadPoolExecutor(numWorkers, numWorkers, 30, TimeUnit.SECONDS,
+                        new LinkedBlockingQueue<>(), Thread.ofPlatform().name("data-loader-", 0).daemon().factory());
+                executor.allowCoreThreadTimeOut(true);
+            }
+            Task task = new Task(index, k, new AtomicBoolean());
+            queue.add(task);
+            prefetching.add(queue);
+            executor.execute(task);
+        }
+    }
+
+    /** Waits for the next batch of a queue. */
+    private B take(Deque<Task> queue) {
+        Task task = queue.peek();
+        try {
+            B result = task.get();
+            queue.poll();
+            if (queue.isEmpty()) prefetching.remove(queue);
+            return result;
+        } catch (InterruptedException ex) {
+            Thread.currentThread().interrupt();
+            throw new IllegalStateException("Interrupted while loading data", ex);
+        } catch (ExecutionException ex) {
+            release(queue);
+            if (ex.getCause() instanceof RuntimeException cause) throw cause;
+            if (ex.getCause() instanceof Error cause) throw cause;
+            throw new IllegalStateException("Failed to load a batch", ex.getCause());
+        }
+    }
+
+    /** Closes the batches of a queue, waiting for those being prepared. */
+    private void release(Deque<Task> queue) {
+        if (queue == null) return;
+        queue.forEach(task -> task.cancelled.set(true));
+        boolean interrupted = false;
+        for (Task task = queue.poll(); task != null; task = queue.poll()) {
+            while (true) {
+                try {
+                    B result = task.get();
+                    if (result != null) result.close();
+                    break;
+                } catch (InterruptedException ex) {
+                    interrupted = true;
+                } catch (ExecutionException ex) {
+                    break; // nothing was produced
+                }
+            }
+        }
+        prefetching.remove(queue);
+        if (interrupted) Thread.currentThread().interrupt();
+    }
+
+    /** Returns the samples of batch k collated, or null if cancelled. */
+    private B load(long[] index, long k, AtomicBoolean cancelled) {
         int start = Math.toIntExact(k * batchSize);
         int end = (int) Math.min(start + (long) batchSize, index.length);
         List<T> samples = new ArrayList<>(end - start);
         try {
             for (int i = start; i < end; i++) {
+                if (cancelled != null && cancelled.get()) {
+                    Samples.close(samples);
+                    return null;
+                }
                 samples.add(source.get(index[i]));
             }
         } catch (RuntimeException ex) {
-            for (T sample : samples) {
-                if (sample instanceof AutoCloseable resource) {
-                    try {
-                        resource.close();
-                    } catch (Exception suppressed) {
-                        ex.addSuppressed(suppressed);
-                    }
-                }
+            try {
+                Samples.close(samples);
+            } catch (RuntimeException suppressed) {
+                ex.addSuppressed(suppressed);
             }
             throw ex;
         }
         return collate.collate(samples);
+    }
+
+    @SuppressWarnings("unchecked")
+    private B pinned(B batch) {
+        if (!pinMemory) return batch;
+        B result = null;
+        try {
+            result = (B) batch.pin();
+            return result;
+        } finally {
+            if (result != batch) batch.close();
+        }
     }
 
     private void checkOpen() {
@@ -170,19 +295,14 @@ public final class DataLoader<T, B extends Batch> implements BatchDataset<B>, Re
         }
     }
 
+    /** Releases the batches prepared ahead, stops the workers and closes the source. */
     @Override
     public void close() {
         if (closed) return;
         closed = true;
-        if (source instanceof AutoCloseable resource) {
-            try {
-                resource.close();
-            } catch (RuntimeException ex) {
-                throw ex;
-            } catch (Exception ex) {
-                throw new IllegalStateException("Failed to close the data source", ex);
-            }
-        }
+        new ArrayList<>(prefetching).forEach(this::release);
+        if (executor != null) executor.shutdown();
+        Samples.close(List.of(source));
     }
 
     /**
@@ -198,6 +318,9 @@ public final class DataLoader<T, B extends Batch> implements BatchDataset<B>, Re
         private long seed;
         private int batchSize = 1;
         private boolean dropLast;
+        private int numWorkers = 0;
+        private int prefetchFactor = 2;
+        private boolean pinMemory;
 
         private Builder(SampleSource<T> source, Collate<T, B> collate) {
             this.source = Objects.requireNonNull(source);
@@ -245,6 +368,40 @@ public final class DataLoader<T, B extends Batch> implements BatchDataset<B>, Re
          */
         public Builder<T, B> dropLast(boolean dropLast) {
             this.dropLast = dropLast;
+            return this;
+        }
+
+        /**
+         * Sets the number of threads that prepare batches ahead of time. The
+         * default, 0, loads on the calling thread.
+         * @param numWorkers the number of threads.
+         * @return this builder.
+         */
+        public Builder<T, B> numWorkers(int numWorkers) {
+            if (numWorkers < 0) throw new IllegalArgumentException("numWorkers must not be negative: " + numWorkers);
+            this.numWorkers = numWorkers;
+            return this;
+        }
+
+        /**
+         * Sets the number of batches prepared ahead per worker. The default is 2.
+         * @param prefetchFactor the number of batches per worker.
+         * @return this builder.
+         */
+        public Builder<T, B> prefetchFactor(int prefetchFactor) {
+            if (prefetchFactor <= 0) throw new IllegalArgumentException("prefetchFactor must be positive: " + prefetchFactor);
+            this.prefetchFactor = prefetchFactor;
+            return this;
+        }
+
+        /**
+         * Copies each batch to pinned host memory, from which it can be moved to
+         * a CUDA device asynchronously. It has no effect without CUDA.
+         * @param pinMemory true to pin the batches.
+         * @return this builder.
+         */
+        public Builder<T, B> pinMemory(boolean pinMemory) {
+            this.pinMemory = pinMemory;
             return this;
         }
 

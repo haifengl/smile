@@ -271,7 +271,7 @@ public final class Trainer<B extends Batch> implements AutoCloseable {
     /** Runs the forward and backward pass of a batch, and the optimizer if it is due. */
     @SuppressWarnings("unchecked")
     private void trainOn(B batch, boolean update) {
-        try (batch; B placed = (B) batch.to(context.device())) {
+        try (batch; B placed = (B) batch.to(context.device(), true)) {
             AutoScope scope = new AutoScope();
             Tensor.push(scope);
             try {
@@ -387,7 +387,7 @@ public final class Trainer<B extends Batch> implements AutoCloseable {
         Tensor sum = null;
         try (var guard = Tensor.noGradGuard()) {
             for (B batch : data) {
-                try (batch; B placed = (B) batch.to(context.device());
+                try (batch; B placed = (B) batch.to(context.device(), true);
                      Tensor loss = trainStep.evaluate(context, placed, metrics)) {
                     if (loss == null) continue;
                     Tensor next = sum == null ? loss.detach() : sum.add(loss);
