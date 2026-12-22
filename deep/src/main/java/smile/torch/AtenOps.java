@@ -1,0 +1,62 @@
+/*
+ * Copyright (c) 2010-2026 Haifeng Li. All rights reserved.
+ *
+ * Smile is free software: you can redistribute it and/or modify
+ * it under the terms of the GNU General Public License as published by
+ * the Free Software Foundation, either version 3 of the License, or
+ * (at your option) any later version.
+ *
+ * Smile is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+ * GNU General Public License for more details.
+ *
+ * You should have received a copy of the GNU General Public License
+ * along with Smile.  If not, see <https://www.gnu.org/licenses/>.
+ */
+package smile.torch;
+
+/**
+ * ATen schema names ("aten::name" or "aten::name.overload") used by the typed operator API (ADR-001, ADR-002).
+ * Every constant is resolved against the loaded LibTorch by {@code AtenSchemaTest}. New typed operators add their
+ * schema name here instead of writing it inline.
+ *
+ * @author Haifeng Li
+ */
+public final class AtenOps {
+    // elementwise
+    public static final String SQRT = "aten::sqrt";
+    public static final String ERF = "aten::erf";
+    public static final String LOG1P = "aten::log1p";
+    public static final String SINH = "aten::sinh";
+    public static final String ATAN2 = "aten::atan2";
+    // reductions and scans
+    public static final String STD_DIM = "aten::std.dim";
+    public static final String LOGSUMEXP = "aten::logsumexp";
+    public static final String CUMPROD = "aten::cumprod";
+    public static final String LINALG_VECTOR_NORM = "aten::linalg_vector_norm";
+    // indexing and shape
+    public static final String INDEX_SELECT = "aten::index_select";
+    public static final String MASKED_FILL_SCALAR = "aten::masked_fill.Scalar";
+    public static final String ROLL = "aten::roll";
+    public static final String REFLECTION_PAD2D = "aten::reflection_pad2d";
+    public static final String VIEW_AS_REAL = "aten::view_as_real";
+    // matrix products
+    public static final String BMM = "aten::bmm";
+    public static final String EINSUM = "aten::einsum";
+    // vision
+    public static final String UPSAMPLE_BILINEAR2D = "aten::upsample_bilinear2d";
+    public static final String UPSAMPLE_NEAREST2D = "aten::upsample_nearest2d";
+    public static final String CONV_TRANSPOSE2D_INPUT = "aten::conv_transpose2d.input";
+    // linear algebra and FFT
+    public static final String LINALG_SVDVALS = "aten::linalg_svdvals";
+    public static final String LINALG_INV = "aten::linalg_inv";
+    public static final String FFT_RFFT = "aten::fft_rfft";
+    // losses
+    public static final String CROSS_ENTROPY_LOSS = "aten::cross_entropy_loss";
+    public static final String CTC_LOSS_INTLIST = "aten::ctc_loss.IntList";
+    public static final String LOG_SOFTMAX_INT = "aten::log_softmax.int";
+
+    private AtenOps() {
+    }
+}
