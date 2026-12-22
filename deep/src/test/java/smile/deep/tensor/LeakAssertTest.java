@@ -39,9 +39,9 @@ public class LeakAssertTest {
         List<Tensor> retained = new ArrayList<>();
         try {
             // 64 MB each: beyond glibc's largest mmap threshold, so that every tensor is freshly mapped and cannot hide
-            // in memory the allocator kept from earlier tests.
+            // in memory the allocator kept from earlier tests. Random, so that macOS cannot compress them out of the RSS.
             assertThrows(AssertionError.class,
-                    () -> LeakAssert.assertNoLeak(10, () -> retained.add(Tensor.ones(16 * 1024 * 1024))));
+                    () -> LeakAssert.assertNoLeak(10, () -> retained.add(Tensor.rand(16 * 1024 * 1024))));
         } finally {
             retained.forEach(Tensor::close);
         }

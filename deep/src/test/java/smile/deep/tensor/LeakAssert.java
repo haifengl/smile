@@ -20,6 +20,8 @@ import java.io.IOException;
 import java.io.UncheckedIOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 import smile.deep.CUDA;
 
 /**
@@ -43,6 +45,8 @@ public final class LeakAssert {
     public static final long HOST_SLACK_KB = 32 * 1024;
     /** Tolerated growth of CUDA allocator live bytes. */
     private static final long CUDA_SLACK_BYTES = 64 * 1024;
+
+    private static final Pattern FOOTPRINT = Pattern.compile("Footprint: (\\d+) B");
 
     private LeakAssert() {
     }
@@ -72,13 +76,26 @@ public final class LeakAssert {
         }
     }
 
+    /** Collects until the RSS stops falling, so that garbage of earlier work is not released during a measurement. */
     private static void settle() {
-        System.gc();
-        try {
-            Thread.sleep(200);
-        } catch (InterruptedException e) {
-            Thread.currentThread().interrupt();
+        long previous = Long.MAX_VALUE;
+        for (int i = 0; i < 20; i++) {
+            System.gc();
+            try {
+                Thread.sleep(200);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                return;
+            }
+            long now = rssKb();
+            if (now > previous - 1024) return;
+            previous = now;
         }
+    }
+
+    private static String output(String... command) throws IOException {
+        Process p = new ProcessBuilder(command).start();
+        return new String(p.getInputStream().readAllBytes());
     }
 
     private static long rssKb() {
@@ -91,8 +108,14 @@ public final class LeakAssert {
                     if (line.startsWith("RssAnon:")) return Long.parseLong(line.replaceAll("\\D", ""));
                 }
             }
-            Process p = new ProcessBuilder("ps", "-o", "rss=", "-p", Long.toString(ProcessHandle.current().pid())).start();
-            return Long.parseLong(new String(p.getInputStream().readAllBytes()).trim());
+            String pid = Long.toString(ProcessHandle.current().pid());
+            // macOS: the physical footprint rather than the RSS, which falls as the system compresses and swaps out
+            // memory that the process still holds.
+            if (Files.isExecutable(Path.of("/usr/bin/footprint"))) {
+                Matcher footprint = FOOTPRINT.matcher(output("/usr/bin/footprint", "-p", pid, "-f", "bytes"));
+                if (footprint.find()) return Long.parseLong(footprint.group(1)) / 1024;
+            }
+            return Long.parseLong(output("ps", "-o", "rss=", "-p", pid).trim());
         } catch (IOException e) {
             throw new UncheckedIOException(e);
         }
