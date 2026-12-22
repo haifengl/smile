@@ -193,21 +193,39 @@ public record DriftBaseline(
         }
     }
 
+    /**
+     * Returns the canonical 32-byte SHA-256 digest of the predictor schema.
+     * @return a defensive copy of the 32-byte schema digest.
+     */
     @Override
     public byte[] schemaSha256() {
         return schemaSha256.clone();
     }
 
+    /**
+     * Returns the fitted baselines for the covered features.
+     * @return a defensive copy of the per-feature {@link PSI.Baseline} array (length {@code C}).
+     */
     @Override
     public PSI.Baseline[] baselines() {
         return baselines.clone();
     }
 
+    /**
+     * Returns the reference quantile sketches of the covered numeric features.
+     * @return a defensive copy of the per-feature {@link IQAgent} array
+     *         (length {@code C}; {@code null} at categorical indices).
+     */
     @Override
     public IQAgent[] refSketches() {
         return refSketches.clone();
     }
 
+    /**
+     * Returns the training-time feature importances of the covered features.
+     * @return a defensive copy of the per-feature importance array
+     *         (length {@code C}), or {@code null} if not recorded.
+     */
     @Override
     public double[] importance() {
         return importance != null ? importance.clone() : null;
@@ -310,7 +328,10 @@ public record DriftBaseline(
             long unseenCount,
             double importance
     ) {
-        /** Returns the PSI severity classification for this feature. */
+        /**
+         * Returns the PSI severity classification for this feature.
+         * @return the PSI drift severity.
+         */
         public PSI.Severity severity() {
             return psi.severity();
         }
@@ -328,6 +349,9 @@ public record DriftBaseline(
             long sampleSize,
             PSI.Severity maxSeverity
     ) {
+        /**
+         * Compact constructor defensively copying the per-feature evaluations.
+         */
         public Report {
             features = List.copyOf(Objects.requireNonNull(features, "features must not be null"));
             Objects.requireNonNull(maxSeverity, "maxSeverity must not be null");
@@ -370,12 +394,18 @@ public record DriftBaseline(
         }
     }
 
-    /** Returns the number of covered numeric and categorical features ({@code C}). */
+    /**
+     * Returns the number of covered numeric and categorical features ({@code C}).
+     * @return the number of covered features.
+     */
     public int coveredFeatures() {
         return baselines.length;
     }
 
-    /** Returns the lowercase 64-character hex string of {@link #schemaSha256()}. */
+    /**
+     * Returns the lowercase 64-character hex string of {@link #schemaSha256()}.
+     * @return the hex-encoded schema digest.
+     */
     public String schemaSha256Hex() {
         return HexFormat.of().formatHex(schemaSha256);
     }
