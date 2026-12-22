@@ -637,11 +637,7 @@ public record SafeTensors(Map<String, Tensor> tensors, Map<String, String> metad
         Tensor c = tensor.contiguous();
         try {
             return switch (c.dtype()) {
-                case Bool, Int8 -> c.byteArray();
-                case UInt8 -> {
-                    Tensor t = c.to(ScalarType.Int8);
-                    try { yield t.byteArray(); } finally { t.close(); }
-                }
+                case Bool, Int8, UInt8 -> c.byteArray();
                 case Int16 -> toLeBytes(c.shortArray());
                 case UInt16 -> {
                     Tensor t = c.to(ScalarType.Int16);

@@ -845,7 +845,7 @@ public class Tensor implements AutoCloseable {
     public byte getByte(long... indices) {
         MemorySegment sub = indexed(indices);
         try {
-            return smile_tensor_item_byte(sub);
+            return checked(smile_tensor_item_byte(sub));
         } finally {
             smile_tensor_free(sub);
         }
@@ -870,7 +870,7 @@ public class Tensor implements AutoCloseable {
     public short getShort(long... indices) {
         MemorySegment sub = indexed(indices);
         try {
-            return smile_tensor_item_short(sub);
+            return checked(smile_tensor_item_short(sub));
         } finally {
             smile_tensor_free(sub);
         }
@@ -895,7 +895,7 @@ public class Tensor implements AutoCloseable {
     public int getInt(long... indices) {
         MemorySegment sub = indexed(indices);
         try {
-            return smile_tensor_item_int(sub);
+            return checked(smile_tensor_item_int(sub));
         } finally {
             smile_tensor_free(sub);
         }
@@ -920,7 +920,7 @@ public class Tensor implements AutoCloseable {
     public long getLong(long... indices) {
         MemorySegment sub = indexed(indices);
         try {
-            return smile_tensor_item_long(sub);
+            return checked(smile_tensor_item_long(sub));
         } finally {
             smile_tensor_free(sub);
         }
@@ -945,7 +945,7 @@ public class Tensor implements AutoCloseable {
     public float getFloat(long... indices) {
         MemorySegment sub = indexed(indices);
         try {
-            return smile_tensor_item_float(sub);
+            return checked(smile_tensor_item_float(sub));
         } finally {
             smile_tensor_free(sub);
         }
@@ -970,7 +970,7 @@ public class Tensor implements AutoCloseable {
     public double getDouble(long... indices) {
         MemorySegment sub = indexed(indices);
         try {
-            return smile_tensor_item_double(sub);
+            return checked(smile_tensor_item_double(sub));
         } finally {
             smile_tensor_free(sub);
         }
@@ -981,7 +981,7 @@ public class Tensor implements AutoCloseable {
      * @return the boolean value when the tensor holds a single value.
      */
     public boolean boolValue() {
-        return smile_tensor_item_bool(handle) != 0;
+        return checked(smile_tensor_item_bool(handle) != 0);
     }
 
     /**
@@ -989,7 +989,7 @@ public class Tensor implements AutoCloseable {
      * @return the byte value when the tensor holds a single value.
      */
     public byte byteValue() {
-        return smile_tensor_item_byte(handle);
+        return checked(smile_tensor_item_byte(handle));
     }
 
     /**
@@ -997,7 +997,7 @@ public class Tensor implements AutoCloseable {
      * @return the short value when the tensor holds a single value.
      */
     public short shortValue() {
-        return smile_tensor_item_short(handle);
+        return checked(smile_tensor_item_short(handle));
     }
 
     /**
@@ -1005,7 +1005,7 @@ public class Tensor implements AutoCloseable {
      * @return the int value when the tensor holds a single value.
      */
     public int intValue() {
-        return smile_tensor_item_int(handle);
+        return checked(smile_tensor_item_int(handle));
     }
 
     /**
@@ -1013,7 +1013,7 @@ public class Tensor implements AutoCloseable {
      * @return the long value when the tensor holds a single value.
      */
     public long longValue() {
-        return smile_tensor_item_long(handle);
+        return checked(smile_tensor_item_long(handle));
     }
 
     /**
@@ -1021,7 +1021,7 @@ public class Tensor implements AutoCloseable {
      * @return the float value when the tensor holds a single value.
      */
     public float floatValue() {
-        return smile_tensor_item_float(handle);
+        return checked(smile_tensor_item_float(handle));
     }
 
     /**
@@ -1029,7 +1029,7 @@ public class Tensor implements AutoCloseable {
      * @return the double value when the tensor holds a single value.
      */
     public double doubleValue() {
-        return smile_tensor_item_double(handle);
+        return checked(smile_tensor_item_double(handle));
     }
 
     /**
@@ -1126,6 +1126,47 @@ public class Tensor implements AutoCloseable {
     }
 
     /** Throws if the tensor is a non-contiguous view that cannot be copied directly. */
+    private static boolean checked(boolean value) {
+        checkError();
+        return value;
+    }
+
+    private static byte checked(byte value) {
+        checkError();
+        return value;
+    }
+
+    private static short checked(short value) {
+        checkError();
+        return value;
+    }
+
+    private static int checked(int value) {
+        checkError();
+        return value;
+    }
+
+    private static long checked(long value) {
+        checkError();
+        return value;
+    }
+
+    private static float checked(float value) {
+        checkError();
+        return value;
+    }
+
+    private static double checked(double value) {
+        checkError();
+        return value;
+    }
+
+    /** The native item accessors return 0 and set the error on a failure, e.g. a tensor of several elements. */
+    private static void checkError() {
+        String error = Native.lastError();
+        if (!error.isEmpty()) throw new RuntimeException(error);
+    }
+
     private void checkContiguous() {
         if (smile_tensor_is_view(handle) != 0) {
             throw new UnsupportedOperationException("Cannot copy a non-contiguous tensor view to array; call contiguous() first.");
@@ -2696,7 +2737,7 @@ public class Tensor implements AutoCloseable {
     public boolean all() {
         MemorySegment result = check(smile_tensor_all(handle));
         try {
-            return smile_tensor_item_bool(result) != 0;
+            return checked(smile_tensor_item_bool(result) != 0);
         } finally {
             smile_tensor_free(result);
         }

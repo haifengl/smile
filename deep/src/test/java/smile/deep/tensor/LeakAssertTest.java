@@ -38,8 +38,9 @@ public class LeakAssertTest {
     void testGivenRetainedTensorsThenLeakIsReported() {
         List<Tensor> retained = new ArrayList<>();
         try {
+            // 1 MB each: in a warm JVM, small leaks can hide in memory the allocator already holds.
             assertThrows(AssertionError.class,
-                    () -> LeakAssert.assertNoLeak(2_000, () -> retained.add(Tensor.ones(16 * 1024))));
+                    () -> LeakAssert.assertNoLeak(500, () -> retained.add(Tensor.ones(256 * 1024))));
         } finally {
             retained.forEach(Tensor::close);
         }

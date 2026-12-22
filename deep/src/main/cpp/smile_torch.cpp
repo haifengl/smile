@@ -754,13 +754,31 @@ int smile_tensor_shape(ST_Tensor t, int64_t *shape, int max_dims) {
 // Tensor — Data Pointers
 // =============================================================================
 
-uint8_t *smile_tensor_data_ptr_bool  (ST_Tensor t) { return t ? reinterpret_cast<uint8_t*>(t->t.data_ptr<bool>()) : nullptr; }
-int8_t  *smile_tensor_data_ptr_byte  (ST_Tensor t) { return t ? t->t.data_ptr<int8_t>()  : nullptr; }
-int16_t *smile_tensor_data_ptr_short (ST_Tensor t) { return t ? t->t.data_ptr<int16_t>() : nullptr; }
-int32_t *smile_tensor_data_ptr_int   (ST_Tensor t) { return t ? t->t.data_ptr<int32_t>() : nullptr; }
-int64_t *smile_tensor_data_ptr_long  (ST_Tensor t) { return t ? t->t.data_ptr<int64_t>() : nullptr; }
-float   *smile_tensor_data_ptr_float (ST_Tensor t) { return t ? t->t.data_ptr<float>()   : nullptr; }
-double  *smile_tensor_data_ptr_double(ST_Tensor t) { return t ? t->t.data_ptr<double>()  : nullptr; }
+// The typed accessors below throw on a dtype mismatch; an exception must not cross the C ABI, so each reports it
+// through smile_last_error() and returns NULL (or 0).
+extern "C++" {
+template <typename T>
+static T *host_data_ptr(ST_Tensor t) {
+    if (!t) { set_error("tensor data: null tensor"); return nullptr; }
+    ST_TRY_BEGIN
+        TORCH_CHECK(t->t.is_cpu(), "tensor data is not in host memory (", t->t.device(), "); move it to the CPU first");
+        return t->t.data_ptr<T>();
+    ST_TRY_END
+    return nullptr;
+}
+}
+
+uint8_t *smile_tensor_data_ptr_bool  (ST_Tensor t) { return reinterpret_cast<uint8_t*>(host_data_ptr<bool>(t)); }
+// uint8 shares the accessor with int8: the caller sees the raw bytes.
+int8_t  *smile_tensor_data_ptr_byte  (ST_Tensor t) {
+    if (t && t->t.scalar_type() == at::kByte) return reinterpret_cast<int8_t*>(host_data_ptr<uint8_t>(t));
+    return host_data_ptr<int8_t>(t);
+}
+int16_t *smile_tensor_data_ptr_short (ST_Tensor t) { return host_data_ptr<int16_t>(t); }
+int32_t *smile_tensor_data_ptr_int   (ST_Tensor t) { return host_data_ptr<int32_t>(t); }
+int64_t *smile_tensor_data_ptr_long  (ST_Tensor t) { return host_data_ptr<int64_t>(t); }
+float   *smile_tensor_data_ptr_float (ST_Tensor t) { return host_data_ptr<float>(t); }
+double  *smile_tensor_data_ptr_double(ST_Tensor t) { return host_data_ptr<double>(t); }
 
 int64_t smile_tensor_nbytes(ST_Tensor t) {
     return t ? static_cast<int64_t>(t->t.nbytes()) : 0;
@@ -774,13 +792,27 @@ void *smile_tensor_data_ptr(ST_Tensor t) {
 // Tensor — Item
 // =============================================================================
 
-uint8_t smile_tensor_item_bool  (ST_Tensor t) { return t ? static_cast<uint8_t>(t->t.item<bool>())    : 0; }
-int8_t  smile_tensor_item_byte  (ST_Tensor t) { return t ? t->t.item<int8_t>()  : 0; }
-int16_t smile_tensor_item_short (ST_Tensor t) { return t ? t->t.item<int16_t>() : 0; }
-int32_t smile_tensor_item_int   (ST_Tensor t) { return t ? t->t.item<int32_t>() : 0; }
-int64_t smile_tensor_item_long  (ST_Tensor t) { return t ? t->t.item<int64_t>() : 0; }
-float   smile_tensor_item_float (ST_Tensor t) { return t ? t->t.item<float>()   : 0.0f; }
-double  smile_tensor_item_double(ST_Tensor t) { return t ? t->t.item<double>()  : 0.0; }
+extern "C++" {
+template <typename T>
+static T item_value(ST_Tensor t) {
+    if (!t) { set_error("tensor item: null tensor"); return T(); }
+    ST_TRY_BEGIN
+        return t->t.item<T>();
+    ST_TRY_END
+    return T();
+}
+}
+
+uint8_t smile_tensor_item_bool  (ST_Tensor t) { return static_cast<uint8_t>(item_value<bool>(t)); }
+int8_t  smile_tensor_item_byte  (ST_Tensor t) {
+    if (t && t->t.scalar_type() == at::kByte) return static_cast<int8_t>(item_value<uint8_t>(t));
+    return item_value<int8_t>(t);
+}
+int16_t smile_tensor_item_short (ST_Tensor t) { return item_value<int16_t>(t); }
+int32_t smile_tensor_item_int   (ST_Tensor t) { return item_value<int32_t>(t); }
+int64_t smile_tensor_item_long  (ST_Tensor t) { return item_value<int64_t>(t); }
+float   smile_tensor_item_float (ST_Tensor t) { return item_value<float>(t); }
+double  smile_tensor_item_double(ST_Tensor t) { return item_value<double>(t); }
 
 // =============================================================================
 // Tensor — Type / Device casting
