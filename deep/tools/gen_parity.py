@@ -243,11 +243,350 @@ def gradients():
     return tensors
 
 
+def typed_ops():
+    """Forward values of the typed operators of smile.deep.tensor.Tensor; TensorOpsTest mirrors this."""
+    g = torch.Generator().manual_seed(23)
+    def u(shape, low, high):
+        return torch.rand(shape, generator=g, dtype=torch.float64) * (high - low) + low
+    x = u((3, 4), -1, 1)
+    y = u((3, 4), -1, 1)
+    p = u((3, 4), 0.5, 2)
+    h = u((3, 4), 1.5, 3)
+    m = u((4, 2), -1, 1)
+    a = u((2, 3, 4), -1, 1)
+    b = u((2, 4, 2), -1, 1)
+    c = u((2, 3, 2), -1, 1)
+    v = u((4,), -1, 1)
+    w = u((4,), -1, 1)
+    t = u((3, 2), -1, 1)
+    tensors = {"in.x": x, "in.y": y, "in.p": p, "in.h": h, "in.m": m, "in.a": a, "in.b": b, "in.c": c, "in.v": v, "in.w": w, "in.t": t}
+    outputs = {
+        "sqrt": torch.sqrt(p),
+        "log2": torch.log2(p),
+        "log10": torch.log10(p),
+        "square": torch.square(x),
+        "erf": torch.erf(x),
+        "erfc": torch.erfc(x),
+        "expm1": torch.expm1(x),
+        "sinh": torch.sinh(x),
+        "cosh": torch.cosh(x),
+        "asinh": torch.asinh(x),
+        "atan": torch.atan(x),
+        "reciprocal": torch.reciprocal(p),
+        "log1p": torch.log1p(p),
+        "acosh": torch.acosh(h),
+        "atanh": torch.atanh(x*0.5),
+        "floor": torch.floor(x*3),
+        "ceil": torch.ceil(x*3),
+        "round": torch.round(x*3),
+        "trunc": torch.trunc(x*3),
+        "sign": torch.sign(x*3),
+        "isnan": torch.isnan(x/(x-x[0,0])).double(),
+        "isinf": torch.isinf(x/(x-x[0,0])).double(),
+        "isfinite": torch.isfinite(x/(x-x[0,0])).double(),
+        "nanToNum": torch.nan_to_num(torch.log(x), 1.0, 2.0, 3.0),
+        "atan2": torch.atan2(x,p),
+        "lerp": torch.lerp(x,y,0.25),
+        "lerpTensor": torch.lerp(x,y,p),
+        "clampMin": torch.clamp_min(x,0.1),
+        "clampMax": torch.clamp_max(x,0.1),
+        "maximum": torch.maximum(x,y),
+        "minimum": torch.minimum(x,y),
+        "fmod": torch.fmod(x*5,p),
+        "fmodScalar": torch.fmod(x*5,0.7),
+        "remainder": torch.remainder(x*5,p),
+        "remainderScalar": torch.remainder(x*5,0.7),
+        "addcmul": torch.addcmul(x,y,p,value=0.5),
+        "addcdiv": torch.addcdiv(x,y,p,value=0.5),
+        "std": torch.std(x),
+        "stdDim": torch.std(x,dim=1,keepdim=True),
+        "var": torch.var(x),
+        "varDim": torch.var(x,dim=0),
+        "norm": torch.linalg.vector_norm(x,3),
+        "normDim": torch.linalg.vector_norm(x,2,dim=1),
+        "prod": torch.prod(x),
+        "prodDim": torch.prod(x,1),
+        "logsumexp": torch.logsumexp(x,1,True),
+        "argmin": torch.argmin(x,1).double(),
+        "cumprod": torch.cumprod(x,1),
+        "median": torch.median(x),
+        "medianDim": torch.median(x,1).values,
+        "kthvalue": torch.kthvalue(x,2,1).values,
+        "mode": torch.mode(torch.round(x),1).values,
+        "bincount": torch.bincount(torch.tensor([0,2,2,5]),minlength=8).double(),
+        "bincountWeights": torch.bincount(torch.tensor([0,2,2,5]),v,minlength=8),
+        "unique": torch.unique(torch.round(x*2)),
+        "sort": torch.sort(x,1,True).values,
+        "argsort": torch.argsort(x,0).double(),
+        "anyDim": torch.any(x>0.5,1).double(),
+        "allDim": torch.all(x>-0.5,0,True).double(),
+        "aminmax": torch.stack(torch.aminmax(x)),
+        "nansum": torch.nansum(torch.log(x)),
+        "nanmean": torch.nanmean(torch.log(x)),
+        "indexSelect": torch.index_select(x,0,torch.tensor([2,0,2])),
+        "maskedFill": torch.masked_fill(x,torch.tensor([[True,False,True,False],[False,True,False,True],[True,True,False,False]]),0.5),
+        "maskedSelect": torch.masked_select(x,torch.tensor([[True,False,True,False],[False,True,False,True],[True,True,False,False]])),
+        "maskedScatter": torch.masked_scatter(x,torch.tensor([[True,False,True,False],[False,True,False,True],[True,True,False,False]]),y),
+        "take": torch.take(x,torch.tensor([2,0,2])),
+        "repeat": x.repeat(2,1,2),
+        "repeatInterleave": torch.repeat_interleave(x,2,1),
+        "tile": torch.tile(x,(2,2)),
+        "roll": torch.roll(x,1,1),
+        "unfold": x.unfold(1,2,2),
+        "diagonal": torch.diagonal(x,1,0,1),
+        "diag": torch.diag(v,1),
+        "movedim": torch.movedim(a,0,2),
+        "swapaxes": torch.swapaxes(a,0,1),
+        "unbind": torch.unbind(x,1)[2],
+        "meshgrid": torch.meshgrid(v,t[:,0],indexing='xy')[1],
+        "broadcastTo": torch.broadcast_to(v,(3,4)),
+        "indexAdd": x.index_add(0,torch.tensor([2,0,2]),y),
+        "indexCopy": x.index_copy(0,torch.tensor([2,0,1]),y),
+        "scatter": x.scatter(0,torch.tensor([[1,0,2,1],[0,2,1,0]]),y[:2]),
+        "scatterValue": x.scatter(0,torch.tensor([[1,0,2,1],[0,2,1,0]]),0.5),
+        "scatterAdd": x.scatter_add(0,torch.tensor([[1,0,2,1],[0,2,1,0]]),y[:2]),
+        "nonzero": torch.nonzero(x>0).double(),
+        "searchsorted": torch.searchsorted(torch.sort(x.flatten()).values, torch.tensor([-0.5,0.0,0.5],dtype=torch.float64), right=True).double(),
+        "bucketize": torch.bucketize(x, torch.tensor([-0.5,0.0,0.5],dtype=torch.float64)).double(),
+        "histc": torch.histc(x,4,-1,1),
+        "mm": torch.mm(x,m),
+        "bmm": torch.bmm(a,b),
+        "baddbmm": torch.baddbmm(c,a,b,beta=0.5,alpha=2),
+        "addmm": torch.addmm(t,x,m,beta=0.5,alpha=2),
+        "mv": torch.mv(x,v),
+        "dot": torch.dot(v,w),
+        "einsum": torch.einsum('bij,bjk->bik',a,b),
+        "tensordot": torch.tensordot(a,b,([2],[1])),
+        "kron": torch.kron(x,m),
+        "cross": torch.linalg.cross(a[:,:,:3],a[:,:,1:4],dim=2),
+        "cdist": torch.cdist(x,y,2),
+        "trace": torch.trace(x),
+    }
+    tensors.update({f"out.{k}": v.contiguous().clone().reshape(v.shape) for k, v in outputs.items()})
+    return tensors
+
+def functional_ops():
+    """Forward values of smile.deep.Functional, Linalg and Fft; FunctionalTest mirrors this."""
+    g = torch.Generator().manual_seed(29)
+    def u(shape, low, high):
+        return torch.rand(shape, generator=g, dtype=torch.float64) * (high - low) + low
+    sig = u((2, 3, 6), -1, 1)
+    img = u((2, 3, 4, 6), -1, 1)
+    vol = u((1, 2, 4, 4, 4), -1, 1)
+    w1 = u((4, 3, 3), -1, 1)
+    w2 = u((4, 3, 3, 3), -1, 1)
+    w3 = u((2, 2, 3, 3, 3), -1, 1)
+    tw1 = u((3, 2, 3), -1, 1)
+    tw2 = u((3, 2, 3, 3), -1, 1)
+    tw3 = u((2, 2, 3, 3, 3), -1, 1)
+    bias = u((4,), -1, 1)
+    m = u((4, 3), -1, 1)
+    n = u((3, 4), -1, 1)
+    sq = u((3, 3), -1, 1)
+    v = u((3,), -1, 1)
+    x = u((4, 5), -1, 1)
+    y = u((4, 5), -1, 1)
+    p = u((4, 5), 0.1, 0.9)
+    q = u((4, 5), 0.1, 0.9)
+    emb = u((5, 3), -1, 1)
+    grid = u((2, 3, 3, 2), -0.9, 0.9)
+    theta = u((2, 2, 3), -1, 1)
+    c1 = u((3,), -1, 1)
+    c2 = u((3,), 0.5, 1.5)
+    tensors = {"in.sig": sig, "in.img": img, "in.vol": vol, "in.w1": w1, "in.w2": w2, "in.w3": w3, "in.tw1": tw1, "in.tw2": tw2, "in.tw3": tw3, "in.bias": bias, "in.m": m, "in.n": n, "in.sq": sq, "in.v": v, "in.x": x, "in.y": y, "in.p": p, "in.q": q, "in.emb": emb, "in.grid": grid, "in.theta": theta, "in.c1": c1, "in.c2": c2}
+    outputs = {
+        "interpolate_NEAREST_sig": torch.nn.functional.interpolate(sig, size=(9,), mode="nearest"),
+        "interpolate_NEAREST_img": torch.nn.functional.interpolate(img, size=(7, 9), mode="nearest"),
+        "interpolate_NEAREST_vol": torch.nn.functional.interpolate(vol, size=(5, 6, 7), mode="nearest"),
+        "interpolate_NEAREST_EXACT_img": torch.nn.functional.interpolate(img, size=(7, 9), mode="nearest-exact"),
+        "interpolate_AREA_sig": torch.nn.functional.interpolate(sig, size=(3,), mode="area"),
+        "interpolate_AREA_img": torch.nn.functional.interpolate(img, size=(2, 3), mode="area"),
+        "interpolate_AREA_vol": torch.nn.functional.interpolate(vol, size=(2, 2, 2), mode="area"),
+        "interpolate_LINEAR_False": torch.nn.functional.interpolate(sig, size=(9,), mode="linear", align_corners=False),
+        "interpolate_LINEAR_True": torch.nn.functional.interpolate(sig, size=(9,), mode="linear", align_corners=True),
+        "interpolate_BILINEAR_False": torch.nn.functional.interpolate(img, size=(7, 9), mode="bilinear", align_corners=False),
+        "interpolate_BILINEAR_True": torch.nn.functional.interpolate(img, size=(7, 9), mode="bilinear", align_corners=True),
+        "interpolate_BICUBIC_False": torch.nn.functional.interpolate(img, size=(7, 9), mode="bicubic", align_corners=False),
+        "interpolate_BICUBIC_True": torch.nn.functional.interpolate(img, size=(7, 9), mode="bicubic", align_corners=True),
+        "interpolate_TRILINEAR_False": torch.nn.functional.interpolate(vol, size=(5, 6, 7), mode="trilinear", align_corners=False),
+        "interpolate_TRILINEAR_True": torch.nn.functional.interpolate(vol, size=(5, 6, 7), mode="trilinear", align_corners=True),
+        "interpolate_scale_bilinear": torch.nn.functional.interpolate(img, scale_factor=(1.7,2.3), mode="bilinear", align_corners=False),
+        "interpolate_scale_nearest": torch.nn.functional.interpolate(img, scale_factor=(2.0,2.0), mode="nearest"),
+        "interpolate_scale_linear": torch.nn.functional.interpolate(sig, scale_factor=1.5, mode="linear", align_corners=False),
+        "pad_constant": torch.nn.functional.pad(img,(1,2,1,0),mode="constant", value=0.5),
+        "pad_reflect": torch.nn.functional.pad(img,(1,2,1,0),mode="reflect"),
+        "pad_replicate": torch.nn.functional.pad(img,(1,2,1,0),mode="replicate"),
+        "pad_circular": torch.nn.functional.pad(img,(1,2,1,0),mode="circular"),
+        "oneHot": torch.nn.functional.one_hot(torch.tensor([0,2,1]),4).double(),
+        "normalize": torch.nn.functional.normalize(x,2.0,1),
+        "cosineSimilarity": torch.nn.functional.cosine_similarity(x,y,1),
+        "pairwiseDistance": torch.nn.functional.pairwise_distance(x,y),
+        "linear": torch.nn.functional.linear(m,n.new_tensor([[1.0,2,3],[0,1,0]])),
+        "bilinear": torch.nn.functional.bilinear(x[:,:3],y[:,:2],torch.arange(12,dtype=torch.float64).reshape(2,3,2)/10),
+        "conv1d": torch.nn.functional.conv1d(sig,w1,bias,stride=2,padding=1),
+        "conv2d": torch.nn.functional.conv2d(img,w2,bias,stride=2,padding=1,dilation=1),
+        "conv3d": torch.nn.functional.conv3d(vol,w3,padding=1),
+        "convTranspose1d": torch.nn.functional.conv_transpose1d(sig,tw1,stride=2,padding=1,output_padding=1),
+        "convTranspose2d": torch.nn.functional.conv_transpose2d(img,tw2,stride=2,padding=1,output_padding=1),
+        "convTranspose3d": torch.nn.functional.conv_transpose3d(vol,tw3,stride=2,padding=1),
+        "maxPool1d": torch.nn.functional.max_pool1d(sig,2),
+        "avgPool1d": torch.nn.functional.avg_pool1d(sig,2,stride=1,padding=1,count_include_pad=False),
+        "adaptiveAvgPool1d": torch.nn.functional.adaptive_avg_pool1d(sig,(2,)),
+        "adaptiveMaxPool1d": torch.nn.functional.adaptive_max_pool1d(sig,(2,)),
+        "maxPool2d": torch.nn.functional.max_pool2d(img,2),
+        "avgPool2d": torch.nn.functional.avg_pool2d(img,2,stride=1,padding=1,count_include_pad=False),
+        "adaptiveAvgPool2d": torch.nn.functional.adaptive_avg_pool2d(img,(2, 2,)),
+        "adaptiveMaxPool2d": torch.nn.functional.adaptive_max_pool2d(img,(2, 2,)),
+        "maxPool3d": torch.nn.functional.max_pool3d(vol,2),
+        "avgPool3d": torch.nn.functional.avg_pool3d(vol,2,stride=1,padding=1,count_include_pad=False),
+        "adaptiveAvgPool3d": torch.nn.functional.adaptive_avg_pool3d(vol,(2, 2, 2,)),
+        "adaptiveMaxPool3d": torch.nn.functional.adaptive_max_pool3d(vol,(2, 2, 2,)),
+        "gridSample_bilinear": torch.nn.functional.grid_sample(img,grid,mode="bilinear",padding_mode="reflection",align_corners=False),
+        "gridSample_nearest": torch.nn.functional.grid_sample(img,grid,mode="nearest",padding_mode="reflection",align_corners=False),
+        "gridSample_bicubic": torch.nn.functional.grid_sample(img,grid,mode="bicubic",padding_mode="reflection",align_corners=False),
+        "affineGrid": torch.nn.functional.affine_grid(theta,[2,3,3,4],align_corners=True),
+        "unfold": torch.nn.functional.unfold(img,(2,2),stride=2),
+        "fold": torch.nn.functional.fold(torch.nn.functional.unfold(img,(2,2)),(4,6),(2,2)),
+        "pixelShuffle": torch.nn.functional.pixel_shuffle(vol.reshape(1,4,4,8),2),
+        "pixelUnshuffle": torch.nn.functional.pixel_unshuffle(img,2),
+        "batchNorm": torch.nn.functional.batch_norm(img,None,None,c1,c2,True,0.1,1e-5),
+        "batchNormEval": torch.nn.functional.batch_norm(img,torch.tensor([0.1,0.2,0.3],dtype=torch.float64),torch.tensor([1.0,2,3],dtype=torch.float64),c1,c2,False,0.1,1e-5),
+        "instanceNorm": torch.nn.functional.instance_norm(img),
+        "layerNorm": torch.nn.functional.layer_norm(img,[4,6]),
+        "groupNorm": torch.nn.functional.group_norm(img,3,v,c2),
+        "embeddingBag": torch.nn.functional.embedding_bag(torch.tensor([1,2,4,0,3]),emb,torch.tensor([0,3]),mode="mean"),
+        "crossEntropy_mean": torch.nn.functional.cross_entropy(x,torch.tensor([0,2,4,1]),label_smoothing=0.1,reduction="mean"),
+        "gaussianNll_mean": torch.nn.functional.gaussian_nll_loss(x,y,p,reduction="mean"),
+        "multilabelSoftMargin_mean": torch.nn.functional.multilabel_soft_margin_loss(x,p,reduction="mean"),
+        "crossEntropy_sum": torch.nn.functional.cross_entropy(x,torch.tensor([0,2,4,1]),label_smoothing=0.1,reduction="sum"),
+        "gaussianNll_sum": torch.nn.functional.gaussian_nll_loss(x,y,p,reduction="sum"),
+        "multilabelSoftMargin_sum": torch.nn.functional.multilabel_soft_margin_loss(x,p,reduction="sum"),
+        "crossEntropy_none": torch.nn.functional.cross_entropy(x,torch.tensor([0,2,4,1]),label_smoothing=0.1,reduction="none"),
+        "gaussianNll_none": torch.nn.functional.gaussian_nll_loss(x,y,p,reduction="none"),
+        "multilabelSoftMargin_none": torch.nn.functional.multilabel_soft_margin_loss(x,p,reduction="none"),
+        "binaryCrossEntropy": torch.nn.functional.binary_cross_entropy(p,q),
+        "bceWithLogits": torch.nn.functional.binary_cross_entropy_with_logits(x,q,pos_weight=torch.full((5,),2.0,dtype=torch.float64)),
+        "mseLoss": torch.nn.functional.mse_loss(x,y),
+        "l1Loss": torch.nn.functional.l1_loss(x,y),
+        "softMarginLoss": torch.nn.functional.soft_margin_loss(x[0,:4],torch.tensor([1.0,-1.0,1.0,-1.0],dtype=torch.float64)),
+        "smoothL1": torch.nn.functional.smooth_l1_loss(x,y,beta=0.5),
+        "huber": torch.nn.functional.huber_loss(x,y,delta=0.5),
+        "nll": torch.nn.functional.nll_loss(torch.log_softmax(x,1),torch.tensor([0,2,4,1])),
+        "klDiv": torch.nn.functional.kl_div(torch.log_softmax(x,1),q,reduction="batchmean")*4/20,
+        "hinge": torch.nn.functional.hinge_embedding_loss(x[0,:4],torch.tensor([1.0,-1.0,1.0,-1.0],dtype=torch.float64)),
+        "marginRanking": torch.nn.functional.margin_ranking_loss(x[0,:4],x[1,:4],torch.tensor([1.0,-1.0,1.0,-1.0],dtype=torch.float64),margin=0.2),
+        "tripletMargin": torch.nn.functional.triplet_margin_loss(x,y,p),
+        "cosineEmbedding": torch.nn.functional.cosine_embedding_loss(x,y,torch.tensor([1.0,-1.0,1.0,-1.0],dtype=torch.float64)),
+        "poissonNll": torch.nn.functional.poisson_nll_loss(x,q),
+        "svdvals": torch.linalg.svdvals(m),
+        "svd": m,
+        "qr": m,
+        "cholesky": torch.linalg.cholesky(sq@sq.T+torch.eye(3,dtype=torch.float64)),
+        "eigh": torch.linalg.eigvalsh(sq@sq.T+torch.eye(3,dtype=torch.float64)),
+        "eig": torch.linalg.eigvals(sq@sq.T+torch.eye(3,dtype=torch.float64)).real.sort().values,
+        "inv": torch.linalg.inv(sq@sq.T+torch.eye(3,dtype=torch.float64)),
+        "pinv": torch.linalg.pinv(m),
+        "det": torch.linalg.det(sq@sq.T+torch.eye(3,dtype=torch.float64)),
+        "slogdet": torch.linalg.slogdet(sq@sq.T+torch.eye(3,dtype=torch.float64)).logabsdet,
+        "lstsq": torch.linalg.lstsq(m[:3],v.reshape(3,1)).solution,
+        "solve": torch.linalg.solve(sq@sq.T+torch.eye(3,dtype=torch.float64),v),
+        "matrixNorm": torch.linalg.matrix_norm(m),
+        "matrixNorm2": torch.linalg.matrix_norm(m,2),
+        "vectorNorm": torch.linalg.vector_norm(m,3,dim=1),
+        "matrixPower": torch.linalg.matrix_power(sq,3),
+        "matrixExp": torch.linalg.matrix_exp(sq),
+        "luFactor": torch.linalg.lu_factor(sq@sq.T+torch.eye(3,dtype=torch.float64))[0],
+        "rfft": torch.view_as_real(torch.fft.rfft(x)),
+        "rfftPadded": torch.view_as_real(torch.fft.rfft(x,8,0)),
+        "irfft": torch.fft.irfft(torch.fft.rfft(x),5),
+        "fft": torch.view_as_real(torch.fft.fft(x)),
+        "ifft": torch.view_as_real(torch.fft.ifft(x).resolve_conj()),
+        "fft2": torch.view_as_real(torch.fft.fft2(x)),
+        "ifft2": torch.view_as_real(torch.fft.ifft2(x).resolve_conj()),
+        "fftn": torch.view_as_real(torch.fft.fftn(x)),
+        "fftfreq": torch.fft.fftfreq(5,0.5,dtype=torch.float32).double(),
+        "fftshift": torch.fft.fftshift(x),
+    }
+    tensors.update({f"out.{k}": v.contiguous().clone().reshape(v.shape) for k, v in outputs.items()})
+    return tensors
+
+def layers():
+    """Outputs of torch.nn modules with their weights; LayerParityTest loads the weights into the Java layers."""
+    nn = torch.nn
+    torch.manual_seed(31)
+    def x(*shape):
+        return torch.rand(shape, dtype=torch.float64) * 2 - 1
+    sig, img, vol = x(2, 3, 8), x(2, 3, 6, 6), x(2, 3, 4, 4, 4)
+    seq, step, hx = x(5, 2, 3), x(2, 3), x(2, 4)
+    out = {}
+    def put(name, module, *inputs, train=False):
+        module = module.double().train(train)
+        for i, t in enumerate(inputs):
+            out[f"{name}.in{i}"] = t.clone()
+        for k, v in module.state_dict().items():
+            out[f"{name}.state.{k}"] = v.clone().contiguous()
+        y = module(*inputs)
+        out[f"{name}.out"] = (y[0] if isinstance(y, tuple) else y).detach().contiguous().clone()
+    put("maxPool1d", nn.MaxPool1d(2), sig)
+    put("maxPool3d", nn.MaxPool3d(2, 2, 1), vol)
+    put("avgPool1d", nn.AvgPool1d(3, 2, 1), sig)
+    put("avgPool3d", nn.AvgPool3d(2), vol)
+    put("adaptiveAvgPool1d", nn.AdaptiveAvgPool1d(3), sig)
+    put("adaptiveAvgPool3d", nn.AdaptiveAvgPool3d(2), vol)
+    put("adaptiveMaxPool1d", nn.AdaptiveMaxPool1d(3), sig)
+    put("adaptiveMaxPool2d", nn.AdaptiveMaxPool2d((2, 2)), img)
+    put("adaptiveMaxPool3d", nn.AdaptiveMaxPool3d(2), vol)
+    put("zeroPad", nn.ZeroPad2d((1, 2, 0, 1)), img)
+    put("constantPad", nn.ConstantPad2d((1, 2, 0, 1), 0.5), img)
+    put("reflectionPad", nn.ReflectionPad2d((1, 2, 0, 1)), img)
+    put("replicationPad", nn.ReplicationPad2d((1, 2, 0, 1)), img)
+    put("circularPad", nn.CircularPad2d((1, 2, 0, 1)), img)
+    put("upsample", nn.Upsample(scale_factor=2.0, mode="bilinear", align_corners=False), img)
+    put("pixelShuffle", nn.PixelShuffle(2), x(1, 8, 3, 3))
+    put("pixelUnshuffle", nn.PixelUnshuffle(2), img)
+    put("unfold", nn.Unfold((2, 2), stride=2), img)
+    put("fold", nn.Fold((4, 4), (2, 2), stride=2), x(2, 12, 4))
+    put("identity", nn.Identity(), img)
+    put("flatten", nn.Flatten(), img)
+    put("unflatten", nn.Unflatten(2, (2, 4)), sig)
+    put("localResponseNorm", nn.LocalResponseNorm(2, alpha=0.5), img)
+    put("conv3d", nn.Conv3d(3, 4, 3, stride=2, padding=1), vol)
+    put("convTranspose1d", nn.ConvTranspose1d(3, 2, 3, 2, 1, 1), sig)
+    put("convTranspose2d", nn.ConvTranspose2d(3, 2, 3, 2, 1, 1), img)
+    put("convTranspose3d", nn.ConvTranspose3d(3, 2, 2, 2), vol)
+    bn = nn.BatchNorm3d(3).double()
+    bn(x(2, 3, 4, 4, 4))
+    put("batchNorm3d", bn, vol)
+    put("batchNorm3dTrain", nn.BatchNorm3d(3), vol, train=True)
+    out["batchNorm3dTrain.mean"] = nn.functional.avg_pool3d(vol, 4).flatten(1).mean(0) * 0.1
+    put("instanceNorm", nn.InstanceNorm2d(3), img)
+    put("instanceNormAffine", nn.InstanceNorm2d(3, affine=True, track_running_stats=True), img)
+    put("prelu", nn.PReLU(3), img)
+    put("bilinear", nn.Bilinear(3, 4, 2), step, hx)
+    put("cosineSimilarity", nn.CosineSimilarity(1), step, x(2, 3))
+    put("pairwiseDistance", nn.PairwiseDistance(), step, x(2, 3))
+    put("embeddingBag", nn.EmbeddingBag(5, 3, mode="mean"), torch.tensor([[1, 2, 4], [0, 3, 3]]))
+    put("rnn", nn.RNN(3, 4), seq)
+    put("rnnStacked", nn.RNN(3, 4, 2, nonlinearity="relu", batch_first=True, bidirectional=True), seq)
+    put("rnnCell", nn.RNNCell(3, 4), step, hx)
+    put("gruCell", nn.GRUCell(3, 4), step, hx)
+    cell = nn.LSTMCell(3, 4).double()
+    put("lstmCell", cell, step)
+    for name, module in [("softplus", nn.Softplus(2)), ("softsign", nn.Softsign()), ("threshold", nn.Threshold(0.1, -2)),
+                         ("celu", nn.CELU(0.7)), ("selu", nn.SELU()), ("hardtanh", nn.Hardtanh(-0.5, 0.5)),
+                         ("relu6", nn.ReLU6()), ("softmin", nn.Softmin(1)), ("rrelu", nn.RReLU())]:
+        put(name, module, img * 8)
+    return out
+
+
 if __name__ == "__main__":
     OUT.mkdir(parents=True, exist_ok=True)
     save_file(ops(), OUT / "ops.safetensors", metadata={"torch": torch.__version__})
     save_file(optimizers(), OUT / "optimizers.safetensors", metadata={"torch": torch.__version__})
     save_file(schedulers(), OUT / "schedulers.safetensors", metadata={"torch": torch.__version__})
     save_file(gradients(), OUT / "gradients.safetensors", metadata={"torch": torch.__version__})
+    save_file(typed_ops(), OUT / "typed_ops.safetensors", metadata={"torch": torch.__version__})
+    save_file(functional_ops(), OUT / "functional_ops.safetensors", metadata={"torch": torch.__version__})
+    save_file(layers(), OUT / "layers.safetensors", metadata={"torch": torch.__version__})
     (OUT / "module_names.txt").write_text(module_names())
     print(f"wrote {OUT} with torch {torch.__version__}")

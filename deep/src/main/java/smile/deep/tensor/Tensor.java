@@ -25,6 +25,8 @@ import java.util.Deque;
 import java.util.Objects;
 import java.util.Optional;
 
+import smile.torch.Aten;
+import smile.torch.AtenOps;
 import smile.torch.Native;
 import smile.util.AutoScope;
 import smile.util.Tuple2;
@@ -322,7 +324,7 @@ public class Tensor implements AutoCloseable {
         // Asynchronous copies from a device could be read before they finish.
         if (!nonBlocking || !device.isCUDA()) return to(device);
         try (Tensor like = Tensor.empty(new Options().device(device).dtype(dtype()), 0)) {
-            return smile.torch.Aten.one(smile.torch.AtenOps.TO_OTHER, this, like, true);
+            return Aten.one(AtenOps.TO_OTHER, this, like, true);
         }
     }
 
@@ -335,7 +337,7 @@ public class Tensor implements AutoCloseable {
      */
     public Tensor pin() {
         if (device().type() != DeviceType.CPU) return to(device());
-        return smile.torch.Aten.one(smile.torch.AtenOps.PIN_MEMORY, this);
+        return Aten.one(AtenOps.PIN_MEMORY, this);
     }
 
     /**
@@ -1506,11 +1508,14 @@ public class Tensor implements AutoCloseable {
     }
 
     /**
-     * Returns a view of tensor as a real tensor.
+     * Returns a view of tensor as a real tensor. A tensor with a pending
+     * conjugation, such as the result of an inverse FFT, is conjugated first.
      * @return the real tensor view.
      */
     public Tensor viewAsReal() {
-        return new Tensor(smile_torch_view_as_real(handle));
+        try (Tensor resolved = Aten.oneGrad(AtenOps.RESOLVE_CONJ, this)) {
+            return new Tensor(smile_torch_view_as_real(resolved.handle));
+        }
     }
 
     /**
@@ -3431,6 +3436,958 @@ public class Tensor implements AutoCloseable {
             smile_tensor_vec_push(vec, t.handle);
         }
         return vec;
+    }
+
+    // Typed operators over the ATen dispatcher. All of them record autograd graphs.
+
+    /**
+     * Returns the square root of each element.
+     * @return the result.
+     */
+    public Tensor sqrt() {
+        return Aten.oneGrad(AtenOps.SQRT, this);
+    }
+
+    /**
+     * Returns the square of each element.
+     * @return the result.
+     */
+    public Tensor square() {
+        return Aten.oneGrad(AtenOps.SQUARE, this);
+    }
+
+    /**
+     * Returns the reciprocal of each element.
+     * @return the result.
+     */
+    public Tensor reciprocal() {
+        return Aten.oneGrad(AtenOps.RECIPROCAL, this);
+    }
+
+    /**
+     * Returns the largest integer not above each element.
+     * @return the result.
+     */
+    public Tensor floor() {
+        return Aten.oneGrad(AtenOps.FLOOR, this);
+    }
+
+    /**
+     * Returns the smallest integer not below each element.
+     * @return the result.
+     */
+    public Tensor ceil() {
+        return Aten.oneGrad(AtenOps.CEIL, this);
+    }
+
+    /**
+     * Returns the nearest integer (half to even) of each element.
+     * @return the result.
+     */
+    public Tensor round() {
+        return Aten.oneGrad(AtenOps.ROUND, this);
+    }
+
+    /**
+     * Returns the integer part of each element.
+     * @return the result.
+     */
+    public Tensor trunc() {
+        return Aten.oneGrad(AtenOps.TRUNC, this);
+    }
+
+    /**
+     * Returns the sign of each element.
+     * @return the result.
+     */
+    public Tensor sign() {
+        return Aten.oneGrad(AtenOps.SIGN, this);
+    }
+
+    /**
+     * Returns the error function of each element.
+     * @return the result.
+     */
+    public Tensor erf() {
+        return Aten.oneGrad(AtenOps.ERF, this);
+    }
+
+    /**
+     * Returns the complementary error function of each element.
+     * @return the result.
+     */
+    public Tensor erfc() {
+        return Aten.oneGrad(AtenOps.ERFC, this);
+    }
+
+    /**
+     * Returns exp(x) - 1 of each element.
+     * @return the result.
+     */
+    public Tensor expm1() {
+        return Aten.oneGrad(AtenOps.EXPM1, this);
+    }
+
+    /**
+     * Returns log(1 + x) of each element.
+     * @return the result.
+     */
+    public Tensor log1p() {
+        return Aten.oneGrad(AtenOps.LOG1P, this);
+    }
+
+    /**
+     * Returns the base 2 logarithm of each element.
+     * @return the result.
+     */
+    public Tensor log2() {
+        return Aten.oneGrad(AtenOps.LOG2, this);
+    }
+
+    /**
+     * Returns the base 10 logarithm of each element.
+     * @return the result.
+     */
+    public Tensor log10() {
+        return Aten.oneGrad(AtenOps.LOG10, this);
+    }
+
+    /**
+     * Returns the arc tangent of each element.
+     * @return the result.
+     */
+    public Tensor atan() {
+        return Aten.oneGrad(AtenOps.ATAN, this);
+    }
+
+    /**
+     * Returns the hyperbolic sine of each element.
+     * @return the result.
+     */
+    public Tensor sinh() {
+        return Aten.oneGrad(AtenOps.SINH, this);
+    }
+
+    /**
+     * Returns the hyperbolic cosine of each element.
+     * @return the result.
+     */
+    public Tensor cosh() {
+        return Aten.oneGrad(AtenOps.COSH, this);
+    }
+
+    /**
+     * Returns the inverse hyperbolic sine of each element.
+     * @return the result.
+     */
+    public Tensor asinh() {
+        return Aten.oneGrad(AtenOps.ASINH, this);
+    }
+
+    /**
+     * Returns the inverse hyperbolic cosine of each element.
+     * @return the result.
+     */
+    public Tensor acosh() {
+        return Aten.oneGrad(AtenOps.ACOSH, this);
+    }
+
+    /**
+     * Returns the inverse hyperbolic tangent of each element.
+     * @return the result.
+     */
+    public Tensor atanh() {
+        return Aten.oneGrad(AtenOps.ATANH, this);
+    }
+
+    /**
+     * Returns whether each element is NaN, as a boolean tensor
+     * @return the result.
+     */
+    public Tensor isnan() {
+        return Aten.oneGrad(AtenOps.ISNAN, this);
+    }
+
+    /**
+     * Returns whether each element is infinite, as a boolean tensor
+     * @return the result.
+     */
+    public Tensor isinf() {
+        return Aten.oneGrad(AtenOps.ISINF, this);
+    }
+
+    /**
+     * Returns whether each element is finite, as a boolean tensor
+     * @return the result.
+     */
+    public Tensor isfinite() {
+        return Aten.oneGrad(AtenOps.ISFINITE, this);
+    }
+
+    /**
+     * Replaces NaN and infinite elements.
+     * @param nan the replacement of NaN.
+     * @param posinf the replacement of positive infinity.
+     * @param neginf the replacement of negative infinity.
+     * @return the result.
+     */
+    public Tensor nanToNum(double nan, double posinf, double neginf) {
+        return Aten.oneGrad(AtenOps.NAN_TO_NUM, this, nan, posinf, neginf);
+    }
+
+    /**
+     * Returns the arc tangent of {@code this / other}, in the quadrant of the point.
+     * @param other the x coordinates.
+     * @return the result.
+     */
+    public Tensor atan2(Tensor other) {
+        return Aten.oneGrad(AtenOps.ATAN2, this, other);
+    }
+
+    /**
+     * Returns {@code this + weight * (end - this)}.
+     * @param end the end point.
+     * @param weight the interpolation weight.
+     * @return the result.
+     */
+    public Tensor lerp(Tensor end, double weight) {
+        return Aten.oneGrad(AtenOps.LERP_SCALAR, this, end, weight);
+    }
+
+    /**
+     * Returns {@code this + weight * (end - this)}.
+     * @param end the end point.
+     * @param weight the interpolation weights.
+     * @return the result.
+     */
+    public Tensor lerp(Tensor end, Tensor weight) {
+        return Aten.oneGrad(AtenOps.LERP_TENSOR, this, end, weight);
+    }
+
+    /**
+     * Raises the elements below a minimum to it.
+     * @param min the minimum.
+     * @return the result.
+     */
+    public Tensor clampMin(double min) {
+        return Aten.oneGrad(AtenOps.CLAMP_MIN, this, min);
+    }
+
+    /**
+     * Lowers the elements above a maximum to it.
+     * @param max the maximum.
+     * @return the result.
+     */
+    public Tensor clampMax(double max) {
+        return Aten.oneGrad(AtenOps.CLAMP_MAX, this, max);
+    }
+
+    /**
+     * Returns the larger of each pair of elements. NaN wins.
+     * @param other the other tensor.
+     * @return the result.
+     */
+    public Tensor maximum(Tensor other) {
+        return Aten.oneGrad(AtenOps.MAXIMUM, this, other);
+    }
+
+    /**
+     * Returns the smaller of each pair of elements. NaN wins.
+     * @param other the other tensor.
+     * @return the result.
+     */
+    public Tensor minimum(Tensor other) {
+        return Aten.oneGrad(AtenOps.MINIMUM, this, other);
+    }
+
+    /**
+     * Returns the remainder of the division, with the sign of the dividend, as C fmod.
+     * @param divisor the divisor.
+     * @return the result.
+     */
+    public Tensor fmod(Tensor divisor) {
+        return Aten.oneGrad(AtenOps.FMOD_TENSOR, this, divisor);
+    }
+
+    /**
+     * Returns the remainder of the division, with the sign of the dividend, as C fmod.
+     * @param divisor the divisor.
+     * @return the result.
+     */
+    public Tensor fmod(double divisor) {
+        return Aten.oneGrad(AtenOps.FMOD_SCALAR, this, divisor);
+    }
+
+    /**
+     * Returns the remainder of the division, with the sign of the divisor, as Python %.
+     * @param divisor the divisor.
+     * @return the result.
+     */
+    public Tensor remainder(Tensor divisor) {
+        return Aten.oneGrad(AtenOps.REMAINDER_TENSOR, this, divisor);
+    }
+
+    /**
+     * Returns the remainder of the division, with the sign of the divisor, as Python %.
+     * @param divisor the divisor.
+     * @return the result.
+     */
+    public Tensor remainder(double divisor) {
+        return Aten.oneGrad(AtenOps.REMAINDER_SCALAR, this, divisor);
+    }
+
+    /**
+     * Returns {@code this + value * tensor1 * tensor2}.
+     * @param tensor1 the first tensor.
+     * @param tensor2 the second tensor.
+     * @param value the multiplier.
+     * @return the result.
+     */
+    public Tensor addcmul(Tensor tensor1, Tensor tensor2, double value) {
+        return Aten.oneGrad(AtenOps.ADDCMUL, this, tensor1, tensor2, value);
+    }
+
+    /**
+     * Returns {@code this + value * tensor1 / tensor2}.
+     * @param tensor1 the first tensor.
+     * @param tensor2 the second tensor.
+     * @param value the multiplier.
+     * @return the result.
+     */
+    public Tensor addcdiv(Tensor tensor1, Tensor tensor2, double value) {
+        return Aten.oneGrad(AtenOps.ADDCDIV, this, tensor1, tensor2, value);
+    }
+
+    /**
+     * Returns the sample standard deviation of all elements.
+     * @return the result.
+     */
+    public Tensor std() {
+        return Aten.oneGrad(AtenOps.STD, this);
+    }
+
+    /**
+     * Returns the sample standard deviation along a dimension.
+     * @param dim the dimension.
+     * @param keepDim whether to keep the reduced dimension.
+     * @return the result.
+     */
+    public Tensor std(int dim, boolean keepDim) {
+        return Aten.oneGrad(AtenOps.STD_DIM, this, new long[]{dim}, true, keepDim);
+    }
+
+    /**
+     * Returns the sample variance of all elements.
+     * @return the result.
+     */
+    public Tensor var() {
+        return Aten.oneGrad(AtenOps.VAR, this);
+    }
+
+    /**
+     * Returns the sample variance along a dimension.
+     * @param dim the dimension.
+     * @param keepDim whether to keep the reduced dimension.
+     * @return the result.
+     */
+    public Tensor var(int dim, boolean keepDim) {
+        return Aten.oneGrad(AtenOps.VAR_DIM, this, new long[]{dim}, true, keepDim);
+    }
+
+    /**
+     * Returns the p-norm of all elements.
+     * @param p the order of the norm.
+     * @return the result.
+     */
+    public Tensor norm(double p) {
+        return Aten.oneGrad(AtenOps.LINALG_VECTOR_NORM, this, p);
+    }
+
+    /**
+     * Returns the p-norm of the vectors along a dimension.
+     * @param p the order of the norm.
+     * @param dim the dimension.
+     * @param keepDim whether to keep the reduced dimension.
+     * @return the result.
+     */
+    public Tensor norm(double p, int dim, boolean keepDim) {
+        return Aten.oneGrad(AtenOps.LINALG_VECTOR_NORM, this, p, new long[]{dim}, keepDim);
+    }
+
+    /**
+     * Returns the product of all elements.
+     * @return the result.
+     */
+    public Tensor prod() {
+        return Aten.oneGrad(AtenOps.PROD, this);
+    }
+
+    /**
+     * Returns the product along a dimension.
+     * @param dim the dimension.
+     * @param keepDim whether to keep the reduced dimension.
+     * @return the result.
+     */
+    public Tensor prod(int dim, boolean keepDim) {
+        return Aten.oneGrad(AtenOps.PROD_DIM_INT, this, dim, keepDim);
+    }
+
+    /**
+     * Returns the logarithm of the sum of the exponentials along a dimension, without overflow.
+     * @param dim the dimension.
+     * @param keepDim whether to keep the reduced dimension.
+     * @return the result.
+     */
+    public Tensor logsumexp(int dim, boolean keepDim) {
+        return Aten.oneGrad(AtenOps.LOGSUMEXP, this, new long[]{dim}, keepDim);
+    }
+
+    /**
+     * Returns the index of the smallest element along a dimension.
+     * @param dim the dimension.
+     * @param keepDim whether to keep the reduced dimension.
+     * @return the result.
+     */
+    public Tensor argmin(int dim, boolean keepDim) {
+        return Aten.oneGrad(AtenOps.ARGMIN, this, dim, keepDim);
+    }
+
+    /**
+     * Returns the cumulative product along a dimension.
+     * @param dim the dimension.
+     * @return the result.
+     */
+    public Tensor cumprod(int dim) {
+        return Aten.oneGrad(AtenOps.CUMPROD, this, dim);
+    }
+
+    /**
+     * Returns the median of all elements, the lower one of an even number.
+     * @return the result.
+     */
+    public Tensor median() {
+        return Aten.oneGrad(AtenOps.MEDIAN, this);
+    }
+
+    /**
+     * Returns the median along a dimension.
+     * @param dim the dimension.
+     * @param keepDim whether to keep the reduced dimension.
+     * @return the values and their indices.
+     */
+    public Tuple2<Tensor, Tensor> median(int dim, boolean keepDim) {
+        return pair(Aten.callGrad(AtenOps.MEDIAN_DIM, this, dim, keepDim));
+    }
+
+    /**
+     * Returns the k-th smallest element along a dimension.
+     * @param k the rank, starting at 1.
+     * @param dim the dimension.
+     * @param keepDim whether to keep the reduced dimension.
+     * @return the values and their indices.
+     */
+    public Tuple2<Tensor, Tensor> kthvalue(int k, int dim, boolean keepDim) {
+        return pair(Aten.callGrad(AtenOps.KTHVALUE, this, k, dim, keepDim));
+    }
+
+    /**
+     * Returns the most frequent value along a dimension.
+     * @param dim the dimension.
+     * @param keepDim whether to keep the reduced dimension.
+     * @return the values and their indices.
+     */
+    public Tuple2<Tensor, Tensor> mode(int dim, boolean keepDim) {
+        return pair(Aten.callGrad(AtenOps.MODE, this, dim, keepDim));
+    }
+
+    /**
+     * Counts the occurrences of each value of a vector of non-negative integers.
+     * @param minLength the minimum number of bins.
+     * @return the counts.
+     */
+    public Tensor bincount(long minLength) {
+        return Aten.oneGrad(AtenOps.BINCOUNT, this, null, minLength);
+    }
+
+    /**
+     * Sums the weights of each value of a vector of non-negative integers.
+     * @param weights the weight of each element.
+     * @param minLength the minimum number of bins.
+     * @return the sums.
+     */
+    public Tensor bincount(Tensor weights, long minLength) {
+        return Aten.oneGrad(AtenOps.BINCOUNT, this, weights, minLength);
+    }
+
+    /**
+     * Returns the distinct elements in increasing order.
+     * @return the values.
+     */
+    public Tensor unique() {
+        Tensor[] out = Aten.callGrad(AtenOps._UNIQUE2, this, true, false, false);
+        out[1].close();
+        out[2].close();
+        return out[0];
+    }
+
+    /**
+     * Sorts the elements along a dimension.
+     * @param dim the dimension.
+     * @param descending whether to sort from the largest.
+     * @return the sorted values and their indices.
+     */
+    public Tuple2<Tensor, Tensor> sort(int dim, boolean descending) {
+        return pair(Aten.callGrad(AtenOps.SORT, this, dim, descending));
+    }
+
+    /**
+     * Returns the indices that sort the elements along a dimension.
+     * @param dim the dimension.
+     * @param descending whether to sort from the largest.
+     * @return the indices.
+     */
+    public Tensor argsort(int dim, boolean descending) {
+        return Aten.oneGrad(AtenOps.ARGSORT, this, dim, descending);
+    }
+
+    /**
+     * Returns whether any element along a dimension is true.
+     * @param dim the dimension.
+     * @param keepDim whether to keep the reduced dimension.
+     * @return the result.
+     */
+    public Tensor any(int dim, boolean keepDim) {
+        return Aten.oneGrad(AtenOps.ANY_DIM, this, dim, keepDim);
+    }
+
+    /**
+     * Returns whether all elements along a dimension are true.
+     * @param dim the dimension.
+     * @param keepDim whether to keep the reduced dimension.
+     * @return the result.
+     */
+    public Tensor all(int dim, boolean keepDim) {
+        return Aten.oneGrad(AtenOps.ALL_DIM, this, dim, keepDim);
+    }
+
+    /**
+     * Returns whether any element is true.
+     * @return true if any element is true.
+     */
+    public boolean any() {
+        try (Tensor t = Aten.oneGrad(AtenOps.ANY, this)) {
+            return t.boolValue();
+        }
+    }
+
+    /**
+     * Returns the smallest and the largest element.
+     * @return the minimum and the maximum.
+     */
+    public Tuple2<Tensor, Tensor> aminmax() {
+        return pair(Aten.callGrad(AtenOps.AMINMAX, this));
+    }
+
+    /**
+     * Returns the sum of all elements, with NaN as zero.
+     * @return the result.
+     */
+    public Tensor nansum() {
+        return Aten.oneGrad(AtenOps.NANSUM, this);
+    }
+
+    /**
+     * Returns the mean of the elements that are not NaN.
+     * @return the result.
+     */
+    public Tensor nanmean() {
+        return Aten.oneGrad(AtenOps.NANMEAN, this);
+    }
+
+    /**
+     * Returns the slices at the given indices of a dimension.
+     * @param dim the dimension.
+     * @param index the int64 indices.
+     * @return the result.
+     */
+    public Tensor indexSelect(int dim, Tensor index) {
+        return Aten.oneGrad(AtenOps.INDEX_SELECT, this, dim, index);
+    }
+
+    /**
+     * Returns a copy with the masked elements set to a value.
+     * @param mask the boolean mask, broadcastable to this tensor.
+     * @param value the value.
+     * @return the result.
+     */
+    public Tensor maskedFill(Tensor mask, double value) {
+        return Aten.oneGrad(AtenOps.MASKED_FILL_SCALAR, this, mask, value);
+    }
+
+    /**
+     * Returns the masked elements as a vector.
+     * @param mask the boolean mask, broadcastable to this tensor.
+     * @return the result.
+     */
+    public Tensor maskedSelect(Tensor mask) {
+        return Aten.oneGrad(AtenOps.MASKED_SELECT, this, mask);
+    }
+
+    /**
+     * Returns a copy with the masked elements taken in order from a source.
+     * @param mask the boolean mask, broadcastable to this tensor.
+     * @param source the values.
+     * @return the result.
+     */
+    public Tensor maskedScatter(Tensor mask, Tensor source) {
+        return Aten.oneGrad(AtenOps.MASKED_SCATTER, this, mask, source);
+    }
+
+    /**
+     * Returns the elements at indices into the flattened tensor.
+     * @param index the int64 indices.
+     * @return the result.
+     */
+    public Tensor take(Tensor index) {
+        return Aten.oneGrad(AtenOps.TAKE, this, index);
+    }
+
+    /**
+     * Repeats the tensor a number of times along each dimension.
+     * @param repeats the repetitions, at least as many as the dimensions.
+     * @return the result.
+     */
+    public Tensor repeat(long... repeats) {
+        return Aten.oneGrad(AtenOps.REPEAT, this, repeats);
+    }
+
+    /**
+     * Repeats each element along a dimension.
+     * @param repeats the repetitions.
+     * @param dim the dimension.
+     * @return the result.
+     */
+    public Tensor repeatInterleave(long repeats, int dim) {
+        return Aten.oneGrad(AtenOps.REPEAT_INTERLEAVE_SELF_INT, this, repeats, dim);
+    }
+
+    /**
+     * Repeats the tensor like NumPy tile.
+     * @param dims the repetitions.
+     * @return the result.
+     */
+    public Tensor tile(long... dims) {
+        return Aten.oneGrad(AtenOps.TILE, this, dims);
+    }
+
+    /**
+     * Shifts the elements along a dimension, wrapping around.
+     * @param shift the number of places.
+     * @param dim the dimension.
+     * @return the result.
+     */
+    public Tensor roll(long shift, int dim) {
+        return Aten.oneGrad(AtenOps.ROLL, this, new long[]{shift}, new long[]{dim});
+    }
+
+    /**
+     * Returns the sliding windows of a dimension, as a view.
+     * @param dim the dimension.
+     * @param size the window size.
+     * @param step the step between windows.
+     * @return the windows, in a new last dimension.
+     */
+    public Tensor unfold(int dim, int size, int step) {
+        return Aten.oneGrad(AtenOps.UNFOLD, this, dim, size, step);
+    }
+
+    /**
+     * Returns a diagonal, as a view.
+     * @param offset the diagonal, positive above the main one.
+     * @param dim1 the first dimension.
+     * @param dim2 the second dimension.
+     * @return the result.
+     */
+    public Tensor diagonal(int offset, int dim1, int dim2) {
+        return Aten.oneGrad(AtenOps.DIAGONAL, this, offset, dim1, dim2);
+    }
+
+    /**
+     * Returns the matrix with a vector on a diagonal, or the diagonal of a matrix.
+     * @param offset the diagonal, positive above the main one.
+     * @return the result.
+     */
+    public Tensor diag(int offset) {
+        return Aten.oneGrad(AtenOps.DIAG, this, offset);
+    }
+
+    /**
+     * Moves a dimension to another position.
+     * @param source the dimension.
+     * @param destination its new position.
+     * @return the result.
+     */
+    public Tensor movedim(int source, int destination) {
+        return Aten.oneGrad(AtenOps.MOVEDIM_INT, this, source, destination);
+    }
+
+    /**
+     * Exchanges two dimensions.
+     * @param dim0 a dimension.
+     * @param dim1 another dimension.
+     * @return the result.
+     */
+    public Tensor swapaxes(int dim0, int dim1) {
+        return Aten.oneGrad(AtenOps.SWAPAXES, this, dim0, dim1);
+    }
+
+    /**
+     * Returns the slices of a dimension, as views without that dimension.
+     * @param dim the dimension.
+     * @return the slices.
+     */
+    public Tensor[] unbind(int dim) {
+        // One call per slice: a boxed call returns a limited number of tensors.
+        Tensor[] slices = new Tensor[Math.toIntExact(size(dim))];
+        for (int i = 0; i < slices.length; i++) {
+            slices[i] = Aten.oneGrad(AtenOps.SELECT_INT, this, dim, i);
+        }
+        return slices;
+    }
+
+    /**
+     * Returns the grids of coordinate vectors, with {@code "ij"} or {@code "xy"} indexing.
+     * @param indexing "ij" for matrix indexing, "xy" for Cartesian indexing.
+     * @param vectors the coordinates of each axis, at most 16.
+     * @return a grid per vector.
+     */
+    public static Tensor[] meshgrid(String indexing, Tensor... vectors) {
+        return Aten.callGrad(AtenOps.MESHGRID_INDEXING, vectors, indexing);
+    }
+
+    /**
+     * Broadcasts the tensor to a shape, as a view.
+     * @param shape the shape.
+     * @return the result.
+     */
+    public Tensor broadcastTo(long... shape) {
+        return Aten.oneGrad(AtenOps.BROADCAST_TO, this, shape);
+    }
+
+    /**
+     * Returns a copy with the source added to the slices at the indices.
+     * @param dim the dimension.
+     * @param index the int64 indices.
+     * @param source the values.
+     * @return the result.
+     */
+    public Tensor indexAdd(int dim, Tensor index, Tensor source) {
+        return Aten.oneGrad(AtenOps.INDEX_ADD, this, dim, index, source);
+    }
+
+    /**
+     * Returns a copy with the slices at the indices replaced by the source.
+     * @param dim the dimension.
+     * @param index the int64 indices.
+     * @param source the values.
+     * @return the result.
+     */
+    public Tensor indexCopy(int dim, Tensor index, Tensor source) {
+        return Aten.oneGrad(AtenOps.INDEX_COPY, this, dim, index, source);
+    }
+
+    /**
+     * Returns a copy with the source written at the indices along a dimension.
+     * @param dim the dimension.
+     * @param index the int64 indices.
+     * @param source the values.
+     * @return the result.
+     */
+    public Tensor scatter(int dim, Tensor index, Tensor source) {
+        return Aten.oneGrad(AtenOps.SCATTER_SRC, this, dim, index, source);
+    }
+
+    /**
+     * Returns a copy with a value written at the indices along a dimension.
+     * @param dim the dimension.
+     * @param index the int64 indices.
+     * @param value the value.
+     * @return the result.
+     */
+    public Tensor scatter(int dim, Tensor index, double value) {
+        return Aten.oneGrad(AtenOps.SCATTER_VALUE, this, dim, index, value);
+    }
+
+    /**
+     * Returns a copy with the source added at the indices along a dimension.
+     * @param dim the dimension.
+     * @param index the int64 indices.
+     * @param source the values.
+     * @return the result.
+     */
+    public Tensor scatterAdd(int dim, Tensor index, Tensor source) {
+        return Aten.oneGrad(AtenOps.SCATTER_ADD, this, dim, index, source);
+    }
+
+    /**
+     * Returns the indices of the non-zero elements.
+     * @return a matrix of one index per row.
+     */
+    public Tensor nonzero() {
+        return Aten.oneGrad(AtenOps.NONZERO, this);
+    }
+
+    /**
+     * Returns the positions at which values would be inserted to keep a sorted sequence sorted.
+     * @param values the values to insert.
+     * @param right whether to insert after equal elements.
+     * @return the positions in this sorted tensor.
+     */
+    public Tensor searchsorted(Tensor values, boolean right) {
+        return Aten.oneGrad(AtenOps.SEARCHSORTED_TENSOR, this, values, false, right);
+    }
+
+    /**
+     * Returns the bucket of each element.
+     * @param boundaries the increasing bucket boundaries.
+     * @param right whether a boundary belongs to the bucket above it.
+     * @return the bucket indices.
+     */
+    public Tensor bucketize(Tensor boundaries, boolean right) {
+        return Aten.oneGrad(AtenOps.BUCKETIZE_TENSOR, this, boundaries, false, right);
+    }
+
+    /**
+     * Returns the histogram of the elements in a range.
+     * @param bins the number of bins.
+     * @param min the lower end.
+     * @param max the upper end.
+     * @return the counts.
+     */
+    public Tensor histc(int bins, double min, double max) {
+        return Aten.oneGrad(AtenOps.HISTC, this, bins, min, max);
+    }
+
+    /**
+     * Returns the product of two matrices.
+     * @param other the other tensor.
+     * @return the result.
+     */
+    public Tensor mm(Tensor other) {
+        return Aten.oneGrad(AtenOps.MM, this, other);
+    }
+
+    /**
+     * Returns the products of two batches of matrices.
+     * @param other the other tensor.
+     * @return the result.
+     */
+    public Tensor bmm(Tensor other) {
+        return Aten.oneGrad(AtenOps.BMM, this, other);
+    }
+
+    /**
+     * Returns {@code beta * this + alpha * (a x b)} of batch products.
+     * @param a the left factor.
+     * @param b the right factor.
+     * @param beta the multiplier of this tensor.
+     * @param alpha the multiplier of the product.
+     * @return the result.
+     */
+    public Tensor baddbmm(Tensor a, Tensor b, double beta, double alpha) {
+        return Aten.oneGrad(AtenOps.BADDBMM, this, a, b, beta, alpha);
+    }
+
+    /**
+     * Returns {@code beta * this + alpha * (a x b)} of matrix products.
+     * @param a the left factor.
+     * @param b the right factor.
+     * @param beta the multiplier of this tensor.
+     * @param alpha the multiplier of the product.
+     * @return the result.
+     */
+    public Tensor addmm(Tensor a, Tensor b, double beta, double alpha) {
+        return Aten.oneGrad(AtenOps.ADDMM, this, a, b, beta, alpha);
+    }
+
+    /**
+     * Returns the product of this matrix and a vector.
+     * @param vector the vector.
+     * @return the result.
+     */
+    public Tensor mv(Tensor vector) {
+        return Aten.oneGrad(AtenOps.MV, this, vector);
+    }
+
+    /**
+     * Returns the inner product of two vectors.
+     * @param other the other tensor.
+     * @return the result.
+     */
+    public Tensor dot(Tensor other) {
+        return Aten.oneGrad(AtenOps.DOT, this, other);
+    }
+
+    /**
+     * Evaluates an Einstein summation.
+     * @param equation the subscripts, e.g. {@code "bij,bjk->bik"}.
+     * @param operands the tensors.
+     * @return the result.
+     */
+    public static Tensor einsum(String equation, Tensor... operands) {
+        return Aten.oneGrad(AtenOps.EINSUM, equation, operands);
+    }
+
+    /**
+     * Contracts two tensors over the given dimensions.
+     * @param other the other tensor.
+     * @param dims the dimensions of this tensor.
+     * @param otherDims the dimensions of the other.
+     * @return the result.
+     */
+    public Tensor tensordot(Tensor other, long[] dims, long[] otherDims) {
+        return Aten.oneGrad(AtenOps.TENSORDOT, this, other, dims, otherDims);
+    }
+
+    /**
+     * Returns the Kronecker product.
+     * @param other the other tensor.
+     * @return the result.
+     */
+    public Tensor kron(Tensor other) {
+        return Aten.oneGrad(AtenOps.KRON, this, other);
+    }
+
+    /**
+     * Returns the cross product of vectors of length 3.
+     * @param other the other tensor.
+     * @param dim the dimension.
+     * @return the result.
+     */
+    public Tensor cross(Tensor other, int dim) {
+        return Aten.oneGrad(AtenOps.LINALG_CROSS, this, other, dim);
+    }
+
+    /**
+     * Returns the p-norm distances between the rows of two batches of matrices.
+     * @param other the other tensor.
+     * @param p the order of the norm.
+     * @return the result.
+     */
+    public Tensor cdist(Tensor other, double p) {
+        return Aten.oneGrad(AtenOps.CDIST, this, other, p);
+    }
+
+    /**
+     * Returns the sum of the diagonal of a matrix.
+     * @return the result.
+     */
+    public Tensor trace() {
+        return Aten.oneGrad(AtenOps.TRACE, this);
+    }
+
+    private static Tuple2<Tensor, Tensor> pair(Tensor[] outputs) {
+        return new Tuple2<>(outputs[0], outputs[1]);
     }
 
     /**

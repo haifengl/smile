@@ -72,6 +72,36 @@ public abstract class LayerBlock implements Layer {
         }
     }
 
+    /**
+     * Registers a learnable parameter. The tensor stays valid across {@code to(device)} and
+     * loading weights, and isn't released by an {@link smile.util.AutoScope}.
+     * @param name the parameter name.
+     * @param value the initial value, a leaf tensor.
+     * @return the parameter, which is {@code value}.
+     */
+    protected Tensor addParameter(String name, Tensor value) {
+        value.setRequireGrad(true);
+        try (Arena arena = Arena.ofConfined()) {
+            smile_module_register_parameter(module, arena.allocateFrom(name), value.handle());
+        }
+        value.detachFromScopes();
+        return value;
+    }
+
+    /**
+     * Registers a buffer, which is saved with the weights but isn't learned.
+     * @param name the buffer name.
+     * @param value the initial value.
+     * @return the buffer, which is {@code value}.
+     */
+    protected Tensor addBuffer(String name, Tensor value) {
+        try (Arena arena = Arena.ofConfined()) {
+            smile_module_register_buffer(module, arena.allocateFrom(name), value.handle());
+        }
+        value.detachFromScopes();
+        return value;
+    }
+
     @Override
     public MemorySegment module() {
         return module;

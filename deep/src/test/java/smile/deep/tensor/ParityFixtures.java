@@ -71,6 +71,14 @@ public final class ParityFixtures implements AutoCloseable {
     }
 
     /**
+     * Returns the names of the golden tensors.
+     * @return the names, in file order.
+     */
+    public java.util.Set<String> keys() {
+        return file.tensors().keySet();
+    }
+
+    /**
      * Returns a golden tensor, which is owned by this object.
      * @param key the tensor name.
      * @return the tensor.
