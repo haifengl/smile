@@ -116,6 +116,57 @@ public class RNNLayer extends LayerBlock {
         return new Output(out[0], out[1]);
     }
 
+    /**
+     * The result of a forward pass on packed sequences.
+     * @param output the hidden states of the last layer, packed like the input.
+     * @param hidden the final hidden state of every layer and direction, in the original batch order.
+     */
+    public record PackedOutput(PackedSequence output, Tensor hidden) implements AutoCloseable {
+        @Override
+        public void close() {
+            output.close();
+            hidden.close();
+        }
+    }
+
+    /**
+     * Forward pass on sequences of different lengths.
+     * @param input the packed sequences.
+     * @param h0 the initial [layers * directions, batch, hidden] state in the original batch order,
+     *           or null for zeros.
+     * @return the outputs and final states.
+     */
+    public PackedOutput forward(PackedSequence input, Tensor h0) {
+        Tensor data = input.data();
+        Tensor batchSizes = input.batchSizes();
+        Tensor sorted = input.sortedIndices();
+        Tensor unsorted = input.unsortedIndices();
+        long batch = batchSizes.longArray()[0];
+        long steps = batchSizes.shape()[0];
+
+        // The operator takes and returns the states in the order of decreasing length.
+        Tensor state = h0;
+        if (state == null) {
+            var options = new Tensor.Options().device(data.device()).dtype(data.dtype());
+            state = Tensor.zeros(options, layers * (bidirectional ? 2L : 1L), batch, hidden);
+        } else if (sorted != null) {
+            state = state.indexSelect(1, sorted);
+        }
+        Tensor[] out = Aten.callGrad(relu ? AtenOps.RNN_RELU_DATA : AtenOps.RNN_TANH_DATA,
+                data, batchSizes, state, parameters, bias, layers, dropout, isTraining(), bidirectional);
+        Tensor last = unsorted == null ? out[1] : out[1].indexSelect(1, unsorted);
+
+        // Packs the output data again, restoring the original batch order on the way.
+        Tensor[] padded = Aten.callGrad(AtenOps.PAD_PACKED_SEQUENCE, out[0], batchSizes, false, 0.0, steps);
+        Tensor output = padded[0];
+        Tensor lengths = padded[1];
+        if (unsorted != null) {
+            output = output.indexSelect(1, unsorted);
+            lengths = lengths.indexSelect(0, unsorted.to(lengths.device()));
+        }
+        return new PackedOutput(PackedSequence.packPadded(output, lengths, false, sorted == null), last);
+    }
+
     @Override
     public Tensor forward(Tensor input) {
         return forward(input, null).output();

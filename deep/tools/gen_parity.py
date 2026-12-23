@@ -579,6 +579,35 @@ def layers():
     return out
 
 
+def packed():
+    """Recurrent layers on packed sequences; PackedParityTest mirrors this."""
+    nn = torch.nn
+    torch.manual_seed(37)
+    def x(*shape):
+        return torch.rand(shape, dtype=torch.float64) * 2 - 1
+    pack, pad = nn.utils.rnn.pack_padded_sequence, nn.utils.rnn.pad_packed_sequence
+    seq, h0, c0 = x(5, 3, 3), x(4, 3, 4), x(4, 3, 4)
+    lengths = torch.tensor([3, 5, 4])
+    out = {"seq": seq, "h0": h0, "c0": c0, "lengths": lengths}
+    for name, module in [("rnnTanh", nn.RNN(3, 4, 2, bidirectional=True)),
+                         ("rnnRelu", nn.RNN(3, 4, 2, nonlinearity="relu", bidirectional=True)),
+                         ("gru", nn.GRU(3, 4, 2, bidirectional=True)),
+                         ("lstm", nn.LSTM(3, 4, 2, bidirectional=True))]:
+        module = module.double()
+        for k, v in module.state_dict().items():
+            out[f"{name}.state.{k}"] = v.clone().contiguous()
+        input = seq.clone().requires_grad_()
+        y, states = module(pack(input, lengths, enforce_sorted=False), (h0, c0) if name == "lstm" else h0)
+        states = states if name == "lstm" else (states,)
+        out[f"{name}.data"] = y.data.detach().clone()
+        out[f"{name}.padded"] = pad(y)[0].detach().clone()
+        for key, state in zip(["hn", "cn"], states):
+            out[f"{name}.{key}"] = state.detach().clone().contiguous()
+        (y.data.sum() + states[0].sum()).backward()
+        out[f"{name}.grad"] = input.grad.clone()
+    return out
+
+
 if __name__ == "__main__":
     OUT.mkdir(parents=True, exist_ok=True)
     save_file(ops(), OUT / "ops.safetensors", metadata={"torch": torch.__version__})
@@ -588,5 +617,6 @@ if __name__ == "__main__":
     save_file(typed_ops(), OUT / "typed_ops.safetensors", metadata={"torch": torch.__version__})
     save_file(functional_ops(), OUT / "functional_ops.safetensors", metadata={"torch": torch.__version__})
     save_file(layers(), OUT / "layers.safetensors", metadata={"torch": torch.__version__})
+    save_file(packed(), OUT / "packed.safetensors", metadata={"torch": torch.__version__})
     (OUT / "module_names.txt").write_text(module_names())
     print(f"wrote {OUT} with torch {torch.__version__}")

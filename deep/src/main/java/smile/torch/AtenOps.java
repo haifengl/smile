@@ -290,4 +290,7 @@ public final class AtenOps {
     public static final String SELU = "aten::selu";
     public static final String HARDTANH = "aten::hardtanh";
     public static final String RRELU = "aten::rrelu";
+    public static final String RNN_TANH_DATA = "aten::rnn_tanh.data";
+    public static final String RNN_RELU_DATA = "aten::rnn_relu.data";
+    public static final String PAD_PACKED_SEQUENCE = "aten::_pad_packed_sequence";
 }

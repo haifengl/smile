@@ -183,6 +183,20 @@ public class LayerParityTest {
     }
 
     @Test
+    void loadStateDictLoadsBuffersAndRejectsOtherShapes() {
+        var layer = new BatchNorm3dLayer(3);
+        layer.to(Device.CPU(), ScalarType.Double);
+        layer.loadStateDict(state("batchNorm3d"), true);
+        layer.eval();
+        fixtures.assertClose("batchNorm3d.out", layer.forward(fixtures.get("batchNorm3d.in0")),
+                ParityFixtures.Kind.CONVOLUTION);
+
+        // A tensor that would broadcast to the target is still the wrong tensor.
+        Tensor scalar = Tensor.ones(1).to(ScalarType.Double);
+        assertThrows(IllegalStateException.class, () -> layer.loadStateDict(Map.of("weight", scalar), false));
+    }
+
+    @Test
     void parametersReceiveGradients() {
         for (Layer layer : List.of(new Conv3dLayer(3, 2, 3), new ConvTranspose2dLayer(3, 2, 2, 2))) {
             long[] shape = layer instanceof Conv3dLayer ? new long[] {1, 3, 4, 4, 4} : new long[] {1, 3, 4, 4};

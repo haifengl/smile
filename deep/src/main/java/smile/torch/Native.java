@@ -54,11 +54,6 @@ public final class Native {
 
     private static final class Bindings {
         static final Linker LINKER = Linker.nativeLinker();
-        static final MethodHandle LOAD_STATE_DICT = LINKER.downcallHandle(
-                smile_torch_h.SYMBOL_LOOKUP.findOrThrow("smile_module_load_state_dict"),
-                FunctionDescriptor.of(ValueLayout.JAVA_INT,
-                        ValueLayout.ADDRESS, ValueLayout.ADDRESS, ValueLayout.ADDRESS,
-                        ValueLayout.JAVA_LONG, ValueLayout.JAVA_INT));
         static final MethodHandle TENSOR_COPY = LINKER.downcallHandle(
                 smile_torch_h.SYMBOL_LOOKUP.findOrThrow("smile_tensor_copy_"),
                 FunctionDescriptor.ofVoid(ValueLayout.ADDRESS, ValueLayout.ADDRESS));
@@ -1169,45 +1164,20 @@ public final class Native {
     }
 
     /**
-     * Loads a flat state dict into a module by matching {@code named_parameters()} keys.
+     * Loads a flat state dict into a module by matching the names of its parameters and buffers.
      *
      * @param module the native {@code ST_Module} handle.
-     * @param stateDict map from fully-qualified parameter name to tensor.
-     * @param strict when {@code true}, every module parameter must be present and
-     *               every state-dict key must match a module parameter.
+     * @param stateDict map from fully-qualified name to tensor.
+     * @param strict when {@code true}, every parameter and buffer must be present and
+     *               every state-dict key must match one of them.
+     * @throws IllegalStateException if a tensor has a different shape than its target,
+     *               or keys are missing or unexpected in strict mode.
      */
     public static void loadStateDict(MemorySegment module, Map<String, Tensor> stateDict, boolean strict) {
-        if (stateDict.isEmpty()) {
-            if (strict) {
-                throw new IllegalArgumentException("Empty state dict with strict=true");
-            }
-            return;
+        if (stateDict.isEmpty() && strict) {
+            throw new IllegalArgumentException("Empty state dict with strict=true");
         }
-
-        try (Arena arena = Arena.ofConfined()) {
-            int n = stateDict.size();
-            MemorySegment names = arena.allocate(ValueLayout.ADDRESS, n);
-            MemorySegment tensors = arena.allocate(ValueLayout.ADDRESS, n);
-            int i = 0;
-            for (var entry : stateDict.entrySet()) {
-                names.setAtIndex(ValueLayout.ADDRESS, i, arena.allocateFrom(entry.getKey()));
-                tensors.setAtIndex(ValueLayout.ADDRESS, i, entry.getValue().handle());
-                i++;
-            }
-
-            int rc;
-            try {
-                rc = (int) Bindings.LOAD_STATE_DICT.invokeExact(
-                        module, names, tensors, (long) n, strict ? 1 : 0);
-            } catch (Throwable t) {
-                throw new RuntimeException("smile_module_load_state_dict failed", t);
-            }
-            if (rc != 0) {
-                String msg = lastError();
-                throw new RuntimeException(msg.isEmpty()
-                        ? "smile_module_load_state_dict failed" : msg);
-            }
-        }
+        NamedTensors.load(module, stateDict, strict);
     }
 
     /**
