@@ -30,6 +30,7 @@ import org.junit.jupiter.api.*;
 import smile.util.function.TimeFunction;
 import smile.vision.transform.Transform;
 import static org.junit.jupiter.api.Assertions.*;
+import static org.junit.jupiter.api.Assumptions.assumeTrue;
 
 /**
  * Integration tests for {@link EfficientNet}. These tests require pre-trained
@@ -41,8 +42,14 @@ import static org.junit.jupiter.api.Assertions.*;
  */
 @Tag("integration")
 public class EfficientNetTest {
+    /** The pre-trained V2S weights are required by both tests but not committed to the repository. */
+    private static final Path V2S_WEIGHTS = Path.of("model/EfficientNet/efficientnet_v2_s.safetensors");
+
     @Test
     public void testGivenEfficientNetV2SWhenForwardOnPandaAndLennaThenTop1MatchesExpected() throws IOException {
+        assumeTrue(Files.isRegularFile(V2S_WEIGHTS),
+                "pre-trained weights not found: " + V2S_WEIGHTS
+                        + "; generate them with bin/convert-efficientnet.py");
         Device device = Device.preferredDevice();
 
         var model = EfficientNet.V2S();
@@ -67,6 +74,9 @@ public class EfficientNetTest {
 
     @Test
     public void testGivenEfficientNetV2SWhenTrainingOneEpochThenNoException() throws IOException {
+        assumeTrue(Files.isRegularFile(V2S_WEIGHTS),
+                "pre-trained weights not found: " + V2S_WEIGHTS
+                        + "; generate them with bin/convert-efficientnet.py");
         if (!Files.exists(Path.of("data/imagenet-mini"))) {
             System.out.println("ImageNet-mini dataset not found, skipping EfficientNet training test.");
             return;
