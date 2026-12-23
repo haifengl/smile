@@ -86,6 +86,10 @@ public class Precision implements Metric {
             this.tp = output.newZeros(length);
             this.fp = output.newZeros(length);
             this.size = output.newZeros(numClasses);
+            // The states outlive any scope of the caller.
+            this.tp.detachFromScopes();
+            this.fp.detachFromScopes();
+            this.size.detachFromScopes();
         }
 
         Tensor prediction = output.dim() == 2 ?
@@ -120,6 +124,17 @@ public class Precision implements Metric {
         fp.close();
         one.close();
         size.close();
+    }
+
+    @Override
+    public Metric merge(Metric other) {
+        Precision o = Metrics.same(this, other);
+        if (o.tp != null) {
+            tp = Metrics.add(tp, o.tp);
+            fp = Metrics.add(fp, o.fp);
+            size = Metrics.add(size, o.size);
+        }
+        return this;
     }
 
     /**

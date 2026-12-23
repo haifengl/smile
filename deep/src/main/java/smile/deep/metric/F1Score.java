@@ -86,6 +86,14 @@ public class F1Score implements Metric {
     }
 
     @Override
+    public Metric merge(Metric other) {
+        F1Score o = Metrics.same(this, other);
+        precision.merge(o.precision);
+        recall.merge(o.recall);
+        return this;
+    }
+
+    @Override
     public double compute() {
         if (strategy == Averaging.Macro || strategy == Averaging.Weighted) {
             if (precision.tp == null) return 0.0;

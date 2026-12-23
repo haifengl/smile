@@ -36,6 +36,8 @@ import smile.deep.data.SampleSource;
 import smile.deep.layer.Layer;
 import smile.deep.layer.SequentialBlock;
 import smile.deep.metric.Accuracy;
+import smile.deep.metric.IoU;
+import smile.deep.metric.MetricCollection;
 import smile.deep.optim.lr.LRScheduler;
 import smile.deep.amp.AmpMode;
 import smile.deep.optim.lr.ReduceLROnPlateau;
@@ -231,6 +233,28 @@ public class TrainerTest {
             assertTrue(result.stoppedEarly());
             assertEquals(4, result.epochs());
             assertTrue(Files.size(best) > 0);
+        }
+    }
+
+    @Test
+    public void testEarlyStoppingOnOneValueOfAMultiValuedMetric() {
+        var net = net(1);
+        try (var optimizer = Optimizer.sgd(net, 0.0).build(); var train = data(2); var test = data(2);
+             var trainer = Trainer.<SampleBatch>builder(net).optimizer(optimizer).loss(Loss.nll()).epochs(50)
+                     .callback(new EarlyStopping("IoU[1]", 3, 0))
+                     .build()) {
+            var result = trainer.fit(train, test, new MetricCollection(new Accuracy(), new IoU(2)));
+            assertTrue(result.stoppedEarly());
+            // Three evaluations after the last improvement of that value, whatever the others did.
+            var values = result.evaluations().stream().mapToDouble(r -> r.get("IoU[1]")).toArray();
+            int best = 0;
+            for (int k = 1; k < values.length; k++) {
+                if (values[k] > values[best]) best = k;
+            }
+            assertEquals(best + 3, values.length - 1);
+            var results = result.evaluations().getLast();
+            assertTrue(results.keySet().containsAll(List.of("Accuracy", "IoU", "IoU[0]", "IoU[1]", "loss")),
+                    results.toString());
         }
     }
 

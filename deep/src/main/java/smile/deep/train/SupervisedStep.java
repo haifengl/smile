@@ -55,7 +55,7 @@ record SupervisedStep<B extends Batch>(Loss criterion) implements TrainStep<B> {
         // Outside the scope, as metrics keep tensors across batches.
         try (output) {
             for (Metric metric : metrics) {
-                metric.update(output, sample.target());
+                metric.update(sample, output);
             }
         }
         return loss;

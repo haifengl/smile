@@ -91,6 +91,9 @@ public class Recall implements Metric {
             long length = strategy == Averaging.Macro || strategy == Averaging.Weighted ? numClasses : 1;
             this.tp = output.newZeros(length);
             this.size = output.newZeros(numClasses);
+            // The states outlive any scope of the caller.
+            this.tp.detachFromScopes();
+            this.size.detachFromScopes();
         }
 
         Tensor prediction = output.dim() == 2 ?
@@ -118,6 +121,16 @@ public class Recall implements Metric {
         tp.close();
         one.close();
         size.close();
+    }
+
+    @Override
+    public Metric merge(Metric other) {
+        Recall o = Metrics.same(this, other);
+        if (o.tp != null) {
+            tp = Metrics.add(tp, o.tp);
+            size = Metrics.add(size, o.size);
+        }
+        return this;
     }
 
     /**

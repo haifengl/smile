@@ -292,7 +292,7 @@ public class Model implements Function<Tensor, Tensor> {
                 // Outside the scope, as metrics keep tensors across batches.
                 try (output) {
                     for (var metric : metrics) {
-                        metric.update(output, batch.target());
+                        metric.update(batch, output);
                     }
                 }
                 return error;
@@ -348,7 +348,7 @@ public class Model implements Function<Tensor, Tensor> {
 
         Map<String, Double> map = new TreeMap<>();
         for (var metric : metrics) {
-            map.put(metric.name(), metric.compute());
+            map.putAll(metric.results());
         }
         return map;
     }

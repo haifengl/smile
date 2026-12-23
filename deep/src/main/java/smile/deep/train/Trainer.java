@@ -34,6 +34,7 @@ import smile.deep.data.DataLoaderState;
 import smile.deep.data.Resumable;
 import smile.deep.layer.Layer;
 import smile.deep.metric.Metric;
+import smile.deep.metric.MetricCollection;
 import smile.deep.amp.AmpMode;
 import smile.deep.amp.Autocast;
 import smile.deep.amp.GradScaler;
@@ -428,9 +429,22 @@ public final class Trainer<B extends Batch> implements AutoCloseable {
         }
 
         Map<String, Double> results = new TreeMap<>();
-        for (Metric metric : metrics) results.put(metric.name(), metric.compute());
+        for (Metric metric : metrics) results.putAll(metric.results());
         if (count > 0) results.put("loss", total / count);
         return results;
+    }
+
+    /** Returns whether larger is better for a result of the metrics, or null if none has it. */
+    private static Boolean direction(String name, Metric[] metrics) {
+        for (Metric metric : metrics) {
+            if (metric instanceof MetricCollection collection) {
+                Boolean higher = direction(name, collection.metrics().toArray(Metric[]::new));
+                if (higher != null) return higher;
+            } else if (metric.name().equals(name) || metric.results().containsKey(name)) {
+                return metric.higherIsBetter();
+            }
+        }
+        return null;
     }
 
     /** Writes a checkpoint, if there is a checkpoint directory. */
@@ -613,9 +627,8 @@ public final class Trainer<B extends Batch> implements AutoCloseable {
         @Override
         public boolean higherIsBetter(String name) {
             if (name.equals("loss")) return false;
-            for (Metric metric : metrics) {
-                if (metric.name().equals(name)) return metric.higherIsBetter();
-            }
+            Boolean higher = direction(name, metrics);
+            if (higher != null) return higher;
             throw new IllegalArgumentException("No metric named " + name);
         }
     }

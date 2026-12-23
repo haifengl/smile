@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Generates the PyTorch golden fixtures read by smile.deep.tensor.ParityFixtures.
 
-Run by hand (never in CI) with torch and safetensors installed, then commit the output:
+Run by hand (never in CI) with torch, safetensors and scikit-learn installed, then commit the output:
 
     python3 deep/tools/gen_parity.py
 
@@ -714,6 +714,60 @@ def losses():
     return {k: v.reshape(1) if v.dim() == 0 else v.contiguous() for k, v in t.items()}
 
 
+# Keep in step with MetricParityTest.
+def metrics():
+    """Metric values from scikit-learn (1.10), an implementation independent of smile's."""
+    import numpy as np
+    from sklearn import metrics as m
+    g = torch.Generator().manual_seed(5)
+    logits = torch.randn(60, 4, generator=g, dtype=torch.float64)
+    classes = torch.randint(0, 4, (60,), generator=g)
+    probs = logits.softmax(1)
+    # Rounded, so that several samples share a score.
+    scores = (torch.rand(60, generator=g, dtype=torch.float64) * 20).round() / 20
+    binary = (torch.rand(60, generator=g) < scores * 0.7 + 0.15).long()
+    seg = torch.randn(3, 4, 5, 5, generator=g, dtype=torch.float64)
+    seg[:, 2] -= 100  # class 2 is never predicted, nor in the target
+    mask = torch.randint(0, 3, (3, 5, 5), generator=g)
+    mask[mask == 2] = 3
+    mask[0, 0, :] = 255  # ignored
+    target = 1000 + torch.randn(50, generator=g, dtype=torch.float64)
+    output = target + 0.5 * torch.randn(50, generator=g, dtype=torch.float64)
+    t = {"in.logits": logits, "in.classes": classes, "in.probs": probs, "in.scores": scores, "in.binary": binary,
+         "in.seg": seg.contiguous(), "in.mask": mask, "in.output": output, "in.target": target}
+
+    def put(name, value):
+        t[name] = torch.as_tensor(np.atleast_1d(np.asarray(value, dtype=np.float64)).copy())
+
+    y, p = classes.numpy(), logits.argmax(1).numpy()
+    put("confusion", m.confusion_matrix(y, p, labels=range(4)))
+    put("accuracy", m.accuracy_score(y, p))
+    put("top2", m.top_k_accuracy_score(y, logits.numpy(), k=2, labels=range(4)))
+    put("auroc", m.roc_auc_score(binary.numpy(), scores.numpy()))
+    put("ap", m.average_precision_score(binary.numpy(), scores.numpy()))
+    precision, recall, thresholds = m.precision_recall_curve(binary.numpy(), scores.numpy())
+    put("pr.precision", precision)
+    put("pr.recall", recall)
+    put("pr.thresholds", thresholds)
+    onehot = torch.nn.functional.one_hot(classes, 4).numpy()
+    put("auroc.classes", m.roc_auc_score(onehot, probs.numpy(), average=None))
+    put("ap.classes", m.average_precision_score(onehot, probs.numpy(), average=None))
+    keep = mask.numpy().ravel() < 4
+    y, p = mask.numpy().ravel()[keep], seg.argmax(1).numpy().ravel()[keep]
+    put("iou", m.jaccard_score(y, p, average="macro"))
+    put("iou.classes", m.jaccard_score(y, p, labels=[0, 1, 3], average=None))
+    put("dice", m.f1_score(y, p, average="macro"))
+    put("dice.classes", m.f1_score(y, p, labels=[0, 1, 3], average=None))
+    put("mse", m.mean_squared_error(target.numpy(), output.numpy()))
+    put("mae", m.mean_absolute_error(target.numpy(), output.numpy()))
+    put("r2", m.r2_score(target.numpy(), output.numpy()))
+    ignored = classes.clone()
+    ignored[::7] = -100
+    put("perplexity", torch.nn.functional.cross_entropy(logits, ignored).exp().item())
+    t["in.tokens"] = ignored
+    return t
+
+
 if __name__ == "__main__":
     OUT.mkdir(parents=True, exist_ok=True)
     save_file(ops(), OUT / "ops.safetensors", metadata={"torch": torch.__version__})
@@ -729,3 +783,4 @@ if __name__ == "__main__":
     print(f"wrote {OUT} with torch {torch.__version__}")
     save_file(autograd(), OUT / "autograd.safetensors", metadata={"torch": torch.__version__})
     save_file(losses(), OUT / "losses.safetensors", metadata={"torch": torch.__version__})
+    save_file(metrics(), OUT / "metrics.safetensors", metadata={"torch": torch.__version__})
