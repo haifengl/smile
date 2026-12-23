@@ -11,6 +11,7 @@ ONNX Runtime inference (`smile.onnx`) out of the box — plus ONNX GenAI
 
 | Guide | Covers |
 |---|---|
+| [MIGRATION.md](MIGRATION.md) | Upgrading code that trains or saves models: what changed in `smile.deep` |
 | [LLM.md](LLM.md) | `smile.llm` — tokenizer, LLaMA-3, Qwen3.5, MiniMax-M3, DeepSeek-V4.1, inference engine, KV cache, quantization, tensor parallelism |
 | [VISION.md](VISION.md) | `smile.vision` — transforms, `ImageDataset`, EfficientNet-V2, ImageNet labels |
 | [ONNX.md](ONNX.md) | `smile.onnx` — ONNX Runtime sessions, tensors, execution providers |
@@ -22,31 +23,21 @@ ONNX Runtime inference (`smile.onnx`) out of the box — plus ONNX GenAI
 
 1. [Prerequisites & Dependencies](#prerequisites--dependencies)
 2. [Module Structure](#module-structure)
-3. [Tensors (`smile.deep.tensor`)](#tensors-smiledeeptensor)
-   - [Factory Methods](#factory-methods)
-   - [Indexing](#indexing)
-   - [Arithmetic & Math](#arithmetic--math)
-   - [Tensor Scope (Memory Management)](#tensor-scope-memory-management)
-   - [dtype / device Control](#dtype--device-control)
-4. [Layers (`smile.deep.layer`)](#layers-smiledeeplayer)
-   - [Dense / Activation Shortcuts](#dense--activation-shortcuts)
-   - [Convolutional Layers](#convolutional-layers)
-   - [Pooling Layers](#pooling-layers)
-   - [Normalization Layers](#normalization-layers)
-   - [Sequence & Attention Layers](#sequence--attention-layers)
-   - [Dropout & Embedding](#dropout--embedding)
-   - [Sequential Composition](#sequential-composition)
-5. [Activation Functions (`smile.deep.activation`)](#activation-functions-smiledeepactivation)
-6. [Loss Functions (`smile.deep.Loss`)](#loss-functions-smiledeeploss)
-7. [Optimizers (`smile.deep.Optimizer`)](#optimizers-smiledeepoptimizer)
-8. [Model API (`smile.deep.Model`)](#model-api-smiledeepmodel)
-   - [Trainer](#trainer-smiledeeptrain)
-9. [Metrics (`smile.deep.metric`)](#metrics-smiledeepmetric)
-10. [Data Loading (`smile.deep.Dataset`)](#data-loading-smiledeepdataset)
-11. [CUDA Utilities (`smile.deep.CUDA`)](#cuda-utilities-smiledeepcuda)
-12. [End-to-End Examples](#end-to-end-examples)
-    - [Training a LeNet on MNIST](#training-a-lenet-on-mnist)
-    - [CPU-only MLP Training](#cpu-only-mlp-training)
+3. [Quick Start](#quick-start)
+4. [Tensors](#tensors-smiledeeptensor)
+5. [Layers](#layers-smiledeeplayer)
+6. [Activation Functions](#activation-functions-smiledeepactivation)
+7. [Loss Functions](#loss-functions-smiledeeploss)
+8. [Optimizers and Schedules](#optimizers-and-schedules)
+9. [Training](#training)
+10. [Mixed Precision](#mixed-precision-smiledeepamp)
+11. [Autograd](#autograd)
+12. [Metrics](#metrics-smiledeepmetric)
+13. [Data Loading](#data-loading-smiledeepdataset)
+14. [Persistence](#persistence)
+15. [Reproducibility](#reproducibility)
+16. [CUDA](#cuda)
+17. [A LeNet on MNIST](#a-lenet-on-mnist)
 
 ---
 
@@ -62,6 +53,8 @@ dependencies {
 Runtime requirements:
 
 - Java 25 or newer.
+- `smile_torch` built from the same source version, against LibTorch 2.16.0. A function missing
+  from an older build fails with `UnsupportedOperationException`.
 - The native `smile_torch` shared library and its LibTorch dependencies must be
   discoverable by the platform loader:
   - **Windows:** `PATH` (the FFM bindings load by bare name, so a stale copy in
@@ -108,8 +101,12 @@ smile.deep
 ├── tensor/        Tensor class, Index, Device, DeviceType, ScalarType, Layout
 ├── layer/         Layer interface and all built-in layer implementations
 ├── activation/    ActivationFunction and ~14 activation modules
-├── metric/        Accuracy, Precision, Recall, F1Score, Averaging
-├── Loss.java      Static factory for all standard loss functions
+├── metric/        Classification, ranking, segmentation and regression metrics
+├── amp/           Autocast, GradScaler, AmpMode
+├── Loss.java      Loss factories (MultiLoss for more than two tensors)
+├── Functional.java  Stateless operators, with PyTorch's options
+├── Autograd.java, AutogradFunction.java, Checkpoint.java
+├── CudaStream.java, CudaEvent.java
 ├── Optimizer.java Optimizer SPI and builders (optim/: algorithms, optim/lr: schedules)
 ├── Model.java     Abstract base class for trainable models
 ├── train/         Trainer, TrainStep, callbacks, resumable checkpoints
@@ -167,6 +164,73 @@ ONNX Runtime is linked separately through `smile.onnx.foreign`.
 
 ---
 
+## Quick Start
+
+A complete training run. `ReferenceExampleTest` runs this code.
+
+<!-- reference-example -->
+```java
+import smile.deep.layer.Layer;
+import smile.deep.layer.SequentialBlock;
+import smile.deep.metric.Accuracy;
+import smile.deep.optim.lr.LRScheduler;
+import smile.deep.tensor.Tensor;
+import smile.deep.train.EarlyStopping;
+import smile.deep.train.ModelCheckpoint;
+import smile.deep.train.ProgressLogger;
+import smile.deep.train.Trainer;
+import smile.math.MathEx;
+
+// Two classes: whether the sum of four features is positive.
+MathEx.setSeed(1);
+Torch.manualSeed(1);
+float[][] x = new float[2000][4];
+int[] y = new int[x.length];
+for (int i = 0; i < x.length; i++) {
+    double sum = 0;
+    for (int j = 0; j < 4; j++) {
+        x[i][j] = (float) MathEx.random(-1, 1);
+        sum += x[i][j];
+    }
+    y[i] = sum > 0 ? 1 : 0;
+}
+
+var net = new SequentialBlock(Layer.relu(4, 32), Layer.linear(32, 2));
+Path best = dir.resolve("best.safetensors");
+
+try (var train = Dataset.of(x, y, 64);
+     var test = Dataset.of(x, y, 256);
+     var optimizer = Optimizer.adamW(net, 0.01).weightDecay(0.01).build();
+     var trainer = Trainer.<SampleBatch>builder(net)
+             .optimizer(optimizer)
+             .scheduler(LRScheduler.warmupCosine(optimizer, 20, 160, 0.1))
+             .loss(Loss.crossEntropy())
+             .epochs(5)
+             .gradClipNorm(1.0)
+             .callback(new ProgressLogger())
+             .callback(new EarlyStopping("loss", 3, 0))
+             .callback(new ModelCheckpoint(best, "Accuracy"))
+             .build()) {
+    trainer.fit(train, test, new Accuracy());
+}
+
+// The best weights, loaded into a fresh model.
+var restored = new SequentialBlock(Layer.relu(4, 32), Layer.linear(32, 2));
+restored.load(best.toString());
+restored.eval();
+var accuracy = new Accuracy();
+try (var test = Dataset.of(x, y, 256); var guard = Tensor.noGradGuard()) {
+    for (SampleBatch batch : test) {
+        try (batch; Tensor output = restored.apply(batch.data())) {
+            accuracy.update(output, batch.target());
+        }
+    }
+}
+```
+<!-- reference-example-end -->
+
+---
+
 ## Tensors (`smile.deep.tensor`)
 
 `Tensor` is the central data structure — a multidimensional array backed by a
@@ -207,7 +271,7 @@ Tensor t = Tensor.rand(4, 4);
 
 Tensor col1 = t.get(Index.Colon, Index.of(1));  // all rows, column 1 → shape [4]
 Tensor row2 = t.get(Index.of(2));               // row 2 → shape [4]
-Tensor sub  = t.get(Index.Slice(1, 3));         // rows 1–2 → shape [2, 4]
+Tensor sub  = t.get(Index.slice(1, 3));         // rows 1–2 → shape [2, 4]
 Tensor last = t.get(Index.Ellipsis, Index.of(3)); // last col via ellipsis
 Tensor newDim = t.get(Index.None, Index.of(0)); // insert batch dim → shape [1, 4]
 
@@ -239,7 +303,7 @@ a.fill_(0.0f);
 // Reduction
 double s = a.sum().doubleValue();
 Tensor argmax = a.argmax(0, false);   // index of max along dim 0
-Tensor topk2  = a.topk(2, 0, true, true).get0(); // top-2 values
+Tensor topk2  = a.topk(2, 0, true, true)._1();   // top-2 values (_2(): their indices)
 
 // Shape, combining, scan & linear algebra utilities (all autograd-safe)
 long[] shape = a.shape();
@@ -247,7 +311,7 @@ int    rank  = a.dim();
 long   rows  = a.size(0);
 Tensor flat  = a.view(-1);
 Tensor t2d   = flat.reshape(3, 1);
-Tensor tr    = t2d.t();                          // transpose
+Tensor tr    = t2d.transpose(0, 1);            // transpose
 Tensor contig = tr.contiguous();                 // force contiguous memory layout
 Tensor joined = Tensor.cat(0, a, b);             // concatenate along dim
 Tensor stacked = Tensor.stack(0, a, b);          // stack along new dim
@@ -256,25 +320,26 @@ Tensor padded = a.pad(new long[]{2, 0}, 0.0);    // constant n-D padding
 Tensor lse = a.logcumsumexp(0);                  // cumulative log-sum-exp (and cumsum)
 
 // Type casting
-Tensor fp16 = a.to(ScalarType.Float16);
-Tensor onCuda = a.to(new Device(DeviceType.CUDA, 0));
+Tensor fp16 = a.to(ScalarType.Half);
+Tensor onCuda = a.to(Device.CUDA((byte) 0));
 ```
 
 ### Tensor Scope (Memory Management)
 
-Use `AutoScope` to batch-free many tensors at once:
+Tensors created while a scope is pushed are closed when it is popped:
 
 ```java
-try (var scope = new smile.util.AutoScope()) {
-    Tensor.push(scope);
-    // ... all tensors created here are tracked
-    Tensor result = computeSomething();
-    result.retain(); // keep this one after scope exit
-    Tensor.pop();    // closes all tracked tensors except retained ones
+Tensor result;
+Tensor.push(new smile.util.AutoScope());
+try {
+    result = computeSomething();
+    result.detachFromScopes();   // the caller keeps this one
+} finally {
+    Tensor.pop();                // closes the others
 }
 ```
 
-For inference loops you can also use `Tensor.noGradGuard()`:
+For inference use `Tensor.noGradGuard()`:
 
 ```java
 try (var guard = Tensor.noGradGuard()) {
@@ -287,12 +352,12 @@ try (var guard = Tensor.noGradGuard()) {
 
 ```java
 // Set global defaults (affects all subsequent factory calls)
-Tensor.setDefaultOptions(new Options()
-        .dtype(ScalarType.Float32)
-        .device(Device.ofCPU()));
+Tensor.setDefaultOptions(new Tensor.Options()
+        .dtype(ScalarType.Float)
+        .device(Device.CPU()));
 
 // Per-tensor override
-Tensor t = Tensor.ones(new Options().dtype(ScalarType.Float64), 3, 3);
+Tensor t = Tensor.ones(new Tensor.Options().dtype(ScalarType.Double), 3, 3);
 ```
 
 ---
@@ -405,6 +470,26 @@ EmbeddingLayer emb = Layer.embedding(50000, 256);        // vocab=50k, dim=256
 EmbeddingLayer emb2 = Layer.embedding(50000, 256, 1.0);  // with scale alpha
 ```
 
+### Modules, hooks and more layers
+
+Besides the layers above there are `Conv3d`, transposed convolutions, 1-D and 3-D pooling,
+upsampling, padding, `Fold`/`Unfold`, `InstanceNorm`, `BatchNorm3d`, `RNN` and recurrent cells,
+`Bilinear`, `PReLU`, `EmbeddingBag` and more. Parameter names are PyTorch's, so a PyTorch
+`state_dict` saved as safetensors loads into them.
+
+```java
+Map<String, Tensor> params = net.namedParameters();    // "0.0.weight", ...
+long count = net.numParameters(true);                  // trainable only
+net.freeze();                                          // net.unfreeze()
+
+try (var hook = net.registerForwardHook((layer, input, output) -> null)) {
+    net.apply(x);                                      // hooks run through apply, not forward
+}
+```
+
+Stateless operators are in `smile.deep.Functional` (`interpolate`, `pad`, `oneHot`, convolutions,
+losses, ...), and `smile.deep.tensor.Linalg` and `Fft` mirror `torch.linalg` and `torch.fft`.
+
 ### Sequential Composition
 
 ```java
@@ -452,7 +537,7 @@ Tensor x = Tensor.randn(8, 16);
 ReLU relu = new ReLU(true);          // inplace=true
 Tensor y = relu.forward(x);
 
-GELU gelu = new GELU();
+GELU gelu = new GELU(false);
 Tensor z = gelu.forward(x);
 ```
 
@@ -460,59 +545,61 @@ Tensor z = gelu.forward(x);
 
 ## Loss Functions (`smile.deep.Loss`)
 
-`Loss` is a `BiFunction<Tensor, Tensor, Tensor>`.  All standard PyTorch losses
-are available as static factories:
+`Loss` is a `BiFunction<Tensor, Tensor, Tensor>` of a prediction and a target. Without arguments a
+factory follows PyTorch's defaults:
 
 ```java
-Loss l1  = Loss.l1();              // MAE
-Loss mse  = Loss.mse();             // MSE
-Loss bce  = Loss.bce();             // Binary cross-entropy (requires sigmoid input)
-Loss bceL = Loss.bceWithLogits();   // BCE + sigmoid (numerically stable)
-Loss ce   = Loss.crossEntropy();    // Softmax cross-entropy (standard classification)
-Loss nll  = Loss.nll();             // NLL (requires log-softmax input)
-Loss sl1  = Loss.smoothL1();        // Huber/smooth-L1 (beta=1)
-Loss hub  = Loss.huber(0.5);        // Huber with explicit delta=0.5
-Loss kl   = Loss.kl();              // KL divergence
-Loss hinge = Loss.hingeEmbedding(); // Hinge embedding
+Loss ce    = Loss.crossEntropy();    // logits; class indices or class probabilities
+Loss nll   = Loss.nll();             // log probabilities
+Loss bce   = Loss.bce();             // probabilities
+Loss bceL  = Loss.bceWithLogits();   // logits
+Loss mse   = Loss.mse();
+Loss l1    = Loss.l1();
+Loss huber = Loss.huber(0.5);        // also smoothL1, kl, hingeEmbedding, poissonNll,
+                                     // softMargin, multiLabelSoftMargin, multiMargin
 
-Tensor lossTensor = ce.apply(logits, labels);
-double lossVal    = lossTensor.doubleValue();
+Loss weighted = Loss.crossEntropy(Loss.CrossEntropyOptions.defaults()
+        .withWeight(classWeights)    // on the device of the logits
+        .withLabelSmoothing(0.1)
+        .withIgnoreIndex(-100)
+        .withReduction(Reduction.NONE));
 ```
 
-For losses with three arguments:
+A loss of more than two tensors is a `MultiLoss`:
 
 ```java
-// Margin ranking and triplet margin
-Tensor mrLoss = Loss.marginRanking(input1, input2, target);
-Tensor tmLoss = Loss.tripleMarginRanking(anchor, positive, negative);
+MultiLoss ctc = Loss.ctc(0, Reduction.MEAN, true);     // blank, reduction, zeroInfinity
+Tensor loss = ctc.apply(logProbs, targets, inputLengths, targetLengths);
+Tensor triplet = Loss.tripletMargin(1.0, 2.0, Reduction.MEAN).apply(anchor, positive, negative);
 ```
 
 ---
 
-## Optimizers (`smile.deep.Optimizer`)
+## Optimizers and Schedules
 
 ```java
-import smile.deep.Optimizer;
-
-Optimizer sgd   = Optimizer.sgd(model.net(), 0.01).option("momentum", 0.9).build();
-Optimizer adam  = Optimizer.adam(model.net(), 1e-3).build();
-Optimizer adamW = Optimizer.adamW(model.net(), 1e-3).weightDecay(0.05)
+Optimizer adamW = Optimizer.adamW(net, 1e-3).weightDecay(0.05)
         .group(p -> p.isBias() || p.isNorm(), g -> g.set("weight_decay", 0))
         .build();
-// also rmsprop, adagrad, adadelta, adamax, nadam, radam, lbfgs, lion
+// also sgd, adam, rmsprop, adagrad, adadelta, adamax, nadam, radam, lbfgs, lion
 
-// Per step
-optimizer.zeroGrad();
+adamW.zeroGrad();
 loss.backward();
-optimizer.step();
+GradClip.clipNorm(net.parameters(), 1.0, 2.0, false).close();   // smile.deep.optim
+adamW.step();
 
-// Learning rate schedules (smile.deep.optim.lr); Model.train steps the one set here
-model.setScheduler(LRScheduler.warmupCosine(adamW, 500, 10_000, 0.01));
+LRScheduler schedule = LRScheduler.warmupCosine(adamW, 500, 10_000, 0.01);   // smile.deep.optim.lr
+schedule.step();                                                             // after each step
 ```
+
+`LBFGS` needs a closure: `optimizer.step(() -> ...)`. Extend `Optimizer` for your own algorithm,
+and use `state()`/`loadState` to save its state.
 
 ---
 
-## Model API (`smile.deep.Model`)
+## Training
+
+### Model (`smile.deep.Model`)
 
 Compose a `Model` from a `LayerBlock` to define custom architectures:
 
@@ -529,7 +616,7 @@ LayerBlock net = new LayerBlock("MyCNN") {
     @Override
     public Tensor forward(Tensor input) {
         Tensor h = conv1.forward(input);
-        h = h.relu_();
+        h = new ReLU(true).forward(h);
         h = Layer.maxPool2d(2).forward(h);
         h = h.view(h.size(0), -1);
         return fc.forward(h);
@@ -539,7 +626,7 @@ LayerBlock net = new LayerBlock("MyCNN") {
 Model model = new Model(net);
 ```
 
-### Training Loop
+#### Training Loop
 
 ```java
 Optimizer optimizer = Optimizer.adam(model.net(), 1e-3).build();
@@ -563,9 +650,7 @@ The `Model.train(...)` method handles:
 
 It is a shorthand for `Trainer`.
 
----
-
-## Trainer (`smile.deep.train`)
+### Trainer (`smile.deep.train`)
 
 ```java
 model.net().to(device);                       // before creating the optimizer
@@ -595,43 +680,99 @@ an epoch needs training data that is `Resumable`, such as a `DataLoader`,
 The random number generator of `MathEx`, which some image transforms use, isn't
 saved.
 
+A step that isn't `loss(model(data), target)` looks like this. Override `evaluate` too if you
+pass metrics:
+
+```java
+TrainStep<PaddedBatch> step = (context, batch) ->
+        criterion.apply(context.model().apply(batch.data()), batch.target());
+```
+
+---
+
+## Mixed Precision (`smile.deep.amp`)
+
+With the trainer, `.amp(AmpMode.BF16)` or `.amp(AmpMode.FP16)`. By hand:
+
+```java
+var scaler = new GradScaler();                          // only FP16 needs one
+try (var cast = Autocast.enable(DeviceType.CUDA, ScalarType.Half)) {
+    loss = criterion.apply(net.apply(x), y);
+}
+scaler.scale(loss).backward();
+scaler.step(optimizer);                                 // skipped if a gradient overflowed
+scaler.update();
+```
+
+---
+
+## Autograd
+
+```java
+// Gradients without touching .grad(), and a gradient of a gradient
+Tensor dx = Autograd.grad(new Tensor[] {y}, new Tensor[] {x}, null, true, true, false)[0];
+dx.square().sum().backward();                           // e.g. a gradient penalty
+
+// Recompute activations in backward to save memory
+Tensor out = Checkpoint.sequential(blocks, 4, x);
+
+// Hooks, and the gradient of a tensor that isn't a leaf
+hidden.retainGrad();
+var handle = x.registerHook(grad -> grad.mul(0.5));     // close() removes it
+linear.registerFullBackwardHook((layer, gradInput, gradOutput) -> null);
+
+try (var anomaly = Autograd.detectAnomaly(true)) {      // names the operator that made a NaN
+    loss.backward();
+}
+```
+
+An operator with its own gradient extends `AutogradFunction`:
+
+```java
+class Exp extends AutogradFunction {
+    @Override
+    protected Tensor[] forward(Context context, Tensor... inputs) {
+        Tensor y = inputs[0].exp();
+        context.saveForBackward(y);
+        return new Tensor[] {y};
+    }
+
+    @Override
+    protected Tensor[] backward(Context context, Tensor... grads) {
+        return new Tensor[] {grads[0].mul(context.saved()[0])};
+    }
+}
+Tensor y = new Exp().apply(x)[0];
+```
+
+Limits: `Checkpoint` works with `backward()` only, not `Autograd.grad` or `createGraph`, and runs
+the segment twice, so batch normalization updates its statistics twice. Anomaly detection is on
+for all threads. Tensors that hooks and `AutogradFunction` receive are released when they return.
+
 ---
 
 ## Metrics (`smile.deep.metric`)
 
-All metrics implement `Metric`:
+A `Metric` accumulates over batches: `update(output, target)`, then `compute()`; `reset()` starts
+over. `results()` returns several values by name, and `merge` combines metrics evaluated on parts
+of the data.
 
-```java
-public interface Metric {
-    void   update(Tensor output, Tensor target);
-    double compute();
-    void   reset();
-    String name();
-}
-```
-
-Available metrics:
-
-| Class | Description |
+| Class | Measures |
 |---|---|
-| `Accuracy` | # correct / total |
-| `Precision` | TP / (TP + FP) |
-| `Recall` | TP / (TP + FN) |
-| `F1Score` | Harmonic mean of precision and recall |
-
-For multi-class classification pass an `Averaging` strategy:
+| `Accuracy`, `Precision`, `Recall`, `F1Score` | Classification; multi-class takes an `Averaging` |
+| `TopKAccuracy`, `ConfusionMatrix` | Multi-class classification |
+| `AUROC`, `AveragePrecision`, `PrecisionRecallCurve` | Ranking; they keep every score until reset |
+| `IoU`, `Dice` | Segmentation, per class and their mean |
+| `MeanSquaredError`, `MeanAbsoluteError`, `R2Score` | Regression |
+| `Perplexity` | Language models |
+| `MetricCollection` | Several of the above as one |
 
 ```java
-Accuracy acc   = new Accuracy();
-Precision mp   = new Precision(Averaging.Macro);
-Recall   mr    = new Recall(Averaging.Micro);
-F1Score  wf1   = new F1Score(Averaging.Weighted);
-F1Score  binF1 = new F1Score();   // binary (uses threshold 0.5)
-
-acc.update(output, target);   // call once per batch
-double result = acc.compute(); // fraction correct
-acc.reset();                   // clear accumulators
+var metrics = new MetricCollection(new Accuracy(), new IoU(3));
+Map<String, Double> results = trainer.evaluate(test, metrics);   // "Accuracy", "IoU", "IoU[0]", ...
 ```
+
+`EarlyStopping` and `ModelCheckpoint` can monitor any of those names, or `"loss"`.
 
 ---
 
@@ -656,7 +797,7 @@ For other data, implement `SampleSource<T>` (random access by index) and a
 `Collate<T, SampleBatch>` that turns a list of samples into a batch:
 
 ```java
-DataLoader<Image, SampleBatch> loader = DataLoader.builder(source, collate)
+DataLoader<BufferedImage, SampleBatch> loader = DataLoader.builder(source, collate)
         .batchSize(64)
         .shuffle(42)
         .dropLast(true)
@@ -678,7 +819,7 @@ whole batches ahead of time and deliver them in the same order, so the source
 and the collate must be thread-safe:
 
 ```java
-var loader = DataLoader.builder(source, Collates.padded(0))  // PaddedBatch: data, lengths, target
+var loader = DataLoader.builder(sequences, Collates.padded(0))  // PaddedBatch: data, lengths, target
         .batchSize(64)
         .shuffle(42)
         .numWorkers(4)        // 2 batches ahead per worker: prefetchFactor
@@ -687,6 +828,10 @@ var loader = DataLoader.builder(source, Collates.padded(0))  // PaddedBatch: dat
 ```
 
 Close the loader to release the batches prepared ahead.
+
+With `.device(Device.CUDA())` batches arrive on the GPU. While one is in use, the next is copied
+on a side stream, if a worker has it ready. A batch type of your own must then implement
+`Batch.tensors()`, and you close the batches: no `AutoScope` tracks them.
 
 | Need | Use |
 |---|---|
@@ -700,54 +845,68 @@ random transforms don't repeat from run to run.
 
 ---
 
-## CUDA Utilities (`smile.deep.CUDA`)
+## Persistence
+
+Weights are saved as [safetensors](https://github.com/huggingface/safetensors):
+
+```java
+model.save("model.safetensors");
+model.load("model.safetensors");                     // shapes and names must match
+
+Map<String, Tensor> weights = net.weights();         // parameters and buffers, by name
+net.loadWeights(weights, false);                     // false: ignore missing and unexpected ones
+SafeTensors file = SafeTensors.read("other.safetensors", Device.CPU());
+net.loadWeights(file.tensors(), true);
+```
+
+`.pt` files of LibTorch can still be read and written with a deprecation warning. Read them only
+from a source you trust, and convert them. A trainer's `checkpointDir` holds the whole training
+state (model, optimizer, schedule, random state, data position); see [Training](#training).
+
+---
+
+## Reproducibility
+
+```java
+Torch.manualSeed(42);                    // LibTorch: initialization, dropout
+MathEx.setSeed(42);                      // smile: Dataset shuffling, random transforms
+Generator g = Generator.of(Device.CPU(), 7);
+Tensor noise = Tensor.randn(g, 3, 4);    // a stream of its own
+```
+
+`Trainer.Builder.seed` and `.deterministic(true)` set these for a run. Results can still differ
+between devices and library versions.
+
+---
+
+## CUDA
 
 ```java
 boolean available = CUDA.isAvailable();
-int     count     = CUDA.deviceCount();
-int     current   = CUDA.currentDevice();
-long    free      = CUDA.memoryReserved();     // bytes
+long    count     = CUDA.deviceCount();
+long    free      = CUDA.freeMemory(0);              // bytes
+boolean bf16      = Tensor.isBF16Supported();        // Ampere or newer
+```
 
-boolean bf16 = Tensor.isBF16Supported();       // Ampere or newer
+`CudaStream` and `CudaEvent` run work side by side, and time it:
+
+```java
+try (var side = new CudaStream(Device.CUDA()); var done = new CudaEvent();
+     var main = CudaStream.current(Device.CUDA())) {
+    Tensor copy;
+    try (var guard = side.use()) {
+        copy = pinned.to(Device.CUDA(), true);       // runs beside the work of the main stream
+        done.record(side);
+    }
+    main.waitFor(done);                              // before the main stream reads it
+    copy.recordStream(main);                         // or its memory may be reused too early
+}
 ```
 
 ---
 
-## End-to-End Examples
+## A LeNet on MNIST
 
-### CPU-only MLP Training
-
-```java
-import smile.deep.*;
-import smile.deep.layer.*;
-import smile.deep.tensor.Tensor;
-
-// 1. Build model
-SequentialBlock mlp = new SequentialBlock(
-    Layer.relu(784, 256),
-    Layer.relu(256, 128),
-    Layer.logSoftmax(128, 10)
-);
-Model model = new Model(mlp);
-
-// 2. Optimizer + loss
-Optimizer optimizer = Optimizer.adam(model.net(), 1e-3).build();
-Loss criterion = Loss.nll();
-
-// 3. Training loop
-for (int epoch = 0; epoch < 5; epoch++) {
-    for (SampleBatch batch : trainData) {
-        optimizer.zeroGrad();
-        Tensor logp  = model.forward(batch.data());
-        Tensor loss  = criterion.apply(logp, batch.target());
-        loss.backward();
-        optimizer.step();
-        batch.close();
-    }
-}
-```
-
-### Training a LeNet on MNIST
 
 ```java
 LayerBlock net = new LayerBlock("LeNet") {

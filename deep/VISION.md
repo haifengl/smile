@@ -149,7 +149,8 @@ import smile.vision.EfficientNet;
 VisionModel model = EfficientNet.V2S();
 
 // Or specify a custom checkpoint path
-VisionModel model = EfficientNet.V2S("checkpoints/efficientnet_v2_s.pt");
+VisionModel model = EfficientNet.V2S("checkpoints/efficientnet_v2_s.safetensors");
+// bin/convert-efficientnet.py converts the torchvision weights to this format
 
 // Run inference on one or more images
 BufferedImage img = ImageIO.read(new File("dog.jpg"));
