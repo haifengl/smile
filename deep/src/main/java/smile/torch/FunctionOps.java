@@ -23,7 +23,11 @@ import java.lang.foreign.MemorySegment;
 import java.lang.invoke.MethodHandle;
 import java.lang.invoke.MethodHandles;
 import java.lang.invoke.MethodType;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.atomic.AtomicLong;
+import java.util.function.Function;
 import smile.deep.tensor.Tensor;
+import smile.util.AutoScope;
 
 import static java.lang.foreign.ValueLayout.ADDRESS;
 import static java.lang.foreign.ValueLayout.JAVA_INT;
@@ -84,6 +88,20 @@ public final class FunctionOps {
         static final MethodHandle FAIL = h("smile_function_frame_fail", FunctionDescriptor.ofVoid(ADDRESS, ADDRESS));
         static final MethodHandle GRAD_MODE = h("smile_grad_mode_set", FunctionDescriptor.of(JAVA_INT, JAVA_INT));
 
+        static final MethodHandle GRAD = h("smile_autograd_grad", FunctionDescriptor.of(JAVA_INT,
+                ADDRESS, JAVA_LONG, ADDRESS, JAVA_LONG, ADDRESS, JAVA_INT, JAVA_INT, JAVA_INT, ADDRESS));
+        static final MethodHandle BACKWARD_EX = h("smile_tensor_backward_ex",
+                FunctionDescriptor.ofVoid(ADDRESS, ADDRESS, JAVA_INT, JAVA_INT));
+        static final MethodHandle RETAIN_GRAD = h("smile_tensor_retain_grad", FunctionDescriptor.ofVoid(ADDRESS));
+        static final MethodHandle REGISTER_HOOK = h("smile_tensor_register_hook",
+                FunctionDescriptor.of(JAVA_LONG, ADDRESS, JAVA_LONG, ADDRESS, ADDRESS));
+        static final MethodHandle REMOVE_HOOK = h("smile_tensor_remove_hook",
+                FunctionDescriptor.ofVoid(ADDRESS, JAVA_LONG));
+        static final MethodHandle SET_ANOMALY = h("smile_autograd_set_anomaly",
+                FunctionDescriptor.of(JAVA_INT, JAVA_INT, JAVA_INT));
+        static final MethodHandle CHECKPOINT_VALID = h("smile_autograd_is_checkpoint_valid",
+                FunctionDescriptor.of(JAVA_INT));
+
         private static MethodHandle h(String name, FunctionDescriptor descriptor) {
             return smile_torch_h.SYMBOL_LOOKUP.find(name)
                     .map(symbol -> Linker.nativeLinker().downcallHandle(symbol, descriptor))
@@ -99,6 +117,23 @@ public final class FunctionOps {
         static final MemorySegment BACKWARD = call("backward");
         static final MemorySegment RELEASE = stub("release",
                 MethodType.methodType(void.class, long.class), FunctionDescriptor.ofVoid(JAVA_LONG));
+
+        static final MemorySegment HOOK = call("hook");
+        static final MemorySegment RELEASE_HOOK = stub("releaseHook",
+                MethodType.methodType(void.class, long.class), FunctionDescriptor.ofVoid(JAVA_LONG));
+
+        static int hook(long id, MemorySegment tensors, long n, MemorySegment frame) {
+            try {
+                runHook(id, wrap(tensors, n)[0], frame);
+                return 0;
+            } catch (Throwable t) {
+                return fail(frame, t);
+            }
+        }
+
+        static void releaseHook(long id) {
+            HOOKS.remove(id);
+        }
 
         private static MemorySegment call(String name) {
             return stub(name,
@@ -149,6 +184,162 @@ public final class FunctionOps {
                 // The native side reports a failure without a message.
             }
             return 1;
+        }
+    }
+
+    private static final ConcurrentHashMap<Long, Function<Tensor, Tensor>> HOOKS = new ConcurrentHashMap<>();
+    private static final AtomicLong HOOK_IDS = new AtomicLong();
+
+    private static void runHook(long id, Tensor grad, MemorySegment frame) {
+        AutoScope scope = new AutoScope();
+        scope.add(grad);
+        Tensor.push(scope);
+        try {
+            Function<Tensor, Tensor> hook = HOOKS.get(id);
+            Tensor replaced = hook == null ? null : hook.apply(grad);
+            if (replaced != null) outputs(frame, new Tensor[] {replaced});
+        } finally {
+            Tensor.pop();
+        }
+    }
+
+    /**
+     * Registers a hook on the gradient of a tensor.
+     * @param tensor the tensor handle.
+     * @param hook returns a replacement of the gradient, or null to keep it.
+     * @return the position of the hook.
+     */
+    public static long registerHook(MemorySegment tensor, Function<Tensor, Tensor> hook) {
+        long id = HOOK_IDS.incrementAndGet();
+        HOOKS.put(id, hook);
+        long position;
+        try {
+            position = (long) B.REGISTER_HOOK.invokeExact(tensor, id, Stubs.HOOK, Stubs.RELEASE_HOOK);
+        } catch (Throwable t) {
+            HOOKS.remove(id);
+            throw new IllegalStateException("smile_tensor_register_hook", t);
+        }
+        if (position < 0) {
+            HOOKS.remove(id);
+            throw new IllegalStateException(Native.lastError());
+        }
+        return position;
+    }
+
+    /**
+     * Removes a hook.
+     * @param tensor the tensor handle.
+     * @param position the position returned by {@link #registerHook}.
+     */
+    public static void removeHook(MemorySegment tensor, long position) {
+        try {
+            B.REMOVE_HOOK.invokeExact(tensor, position);
+        } catch (Throwable t) {
+            throw new IllegalStateException("smile_tensor_remove_hook", t);
+        }
+        checkError();
+    }
+
+    /** The number of hooks alive, for tests. @return the count. */
+    public static int liveHooks() {
+        return HOOKS.size();
+    }
+
+    /**
+     * {@code torch.autograd.grad}.
+     * @param outputs the outputs.
+     * @param inputs the inputs.
+     * @param gradOutputs the gradients of the outputs, or null.
+     * @param retainGraph whether to keep the graph.
+     * @param createGraph whether to record the gradient computation.
+     * @param allowUnused whether an input may be unused.
+     * @return the gradients, null for unused inputs.
+     */
+    public static Tensor[] grad(Tensor[] outputs, Tensor[] inputs, Tensor[] gradOutputs,
+                                boolean retainGraph, boolean createGraph, boolean allowUnused) {
+        try (Arena arena = Arena.ofConfined()) {
+            MemorySegment results = arena.allocate(ADDRESS, Math.max(1, inputs.length));
+            MemorySegment seeds = gradOutputs == null ? MemorySegment.NULL : handles(arena, gradOutputs);
+            int rc;
+            try {
+                rc = (int) B.GRAD.invokeExact(handles(arena, outputs), (long) outputs.length,
+                        handles(arena, inputs), (long) inputs.length,
+                        seeds,
+                        retainGraph ? 1 : 0, createGraph ? 1 : 0, allowUnused ? 1 : 0, results);
+            } catch (Throwable t) {
+                throw new IllegalStateException("smile_autograd_grad", t);
+            } finally {
+                java.lang.ref.Reference.reachabilityFence(outputs);
+                java.lang.ref.Reference.reachabilityFence(inputs);
+                java.lang.ref.Reference.reachabilityFence(gradOutputs);
+            }
+            if (rc < 0) {
+                throw new IllegalStateException(Native.lastError());
+            }
+            return wrap(results, inputs.length);
+        }
+    }
+
+    /**
+     * {@code Tensor.backward} with options.
+     * @param tensor the tensor handle.
+     * @param gradient the gradient handle, or NULL for a scalar.
+     * @param retainGraph whether to keep the graph.
+     * @param createGraph whether to record the gradient computation.
+     */
+    public static void backward(MemorySegment tensor, MemorySegment gradient,
+                                boolean retainGraph, boolean createGraph) {
+        try {
+            B.BACKWARD_EX.invokeExact(tensor, gradient, retainGraph ? 1 : 0, createGraph ? 1 : 0);
+        } catch (Throwable t) {
+            throw new IllegalStateException("smile_tensor_backward_ex", t);
+        }
+        checkError();
+    }
+
+    /**
+     * Keeps the gradient of a non-leaf tensor.
+     * @param tensor the tensor handle.
+     */
+    public static void retainGrad(MemorySegment tensor) {
+        try {
+            B.RETAIN_GRAD.invokeExact(tensor);
+        } catch (Throwable t) {
+            throw new IllegalStateException("smile_tensor_retain_grad", t);
+        }
+        checkError();
+    }
+
+    /**
+     * Sets anomaly detection for all threads.
+     * @param enabled whether to detect anomalies.
+     * @param checkNan whether a NaN gradient is an error.
+     * @return the previous enabled (bit 0) and check_nan (bit 1).
+     */
+    public static int setAnomaly(boolean enabled, boolean checkNan) {
+        try {
+            return (int) B.SET_ANOMALY.invokeExact(enabled ? 1 : 0, checkNan ? 1 : 0);
+        } catch (Throwable t) {
+            throw new IllegalStateException("smile_autograd_set_anomaly", t);
+        }
+    }
+
+    /**
+     * In backward: returns whether {@code backward()}, rather than {@code autograd.grad}, is running.
+     * @return true under {@code backward()}.
+     */
+    public static boolean isCheckpointValid() {
+        try {
+            return (int) B.CHECKPOINT_VALID.invokeExact() != 0;
+        } catch (Throwable t) {
+            throw new IllegalStateException("smile_autograd_is_checkpoint_valid", t);
+        }
+    }
+
+    private static void checkError() {
+        String error = Native.lastError();
+        if (!error.isEmpty()) {
+            throw new IllegalStateException(error);
         }
     }
 

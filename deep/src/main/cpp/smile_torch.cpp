@@ -27,6 +27,9 @@
 
 #include "smile_torch.h"
 #include <ATen/autocast_mode.h>
+#include <torch/csrc/autograd/anomaly_mode.h>
+#include <torch/csrc/autograd/autograd.h>
+#include <torch/csrc/autograd/engine.h>
 
 // ── libtorch headers ──────────────────────────────────────────────────────────
 #include <torch/csrc/api/include/torch/torch.h>
@@ -1851,6 +1854,68 @@ int smile_grad_mode_set(int enabled) {
     const bool previous = at::GradMode::is_enabled();
     at::GradMode::set_enabled(enabled != 0);
     return previous ? 1 : 0;
+}
+
+int smile_autograd_grad(ST_Tensor *outputs, int64_t n_outputs, ST_Tensor *inputs, int64_t n_inputs,
+                        ST_Tensor *grad_outputs, int retain_graph, int create_graph, int allow_unused,
+                        ST_Tensor *results) {
+    ST_TRY_BEGIN
+        auto ys = unwrap(outputs, n_outputs);
+        auto xs = unwrap(inputs, n_inputs);
+        std::vector<at::Tensor> seeds;
+        if (grad_outputs) seeds = unwrap(grad_outputs, n_outputs);
+        auto grads = torch::autograd::grad(ys, xs, seeds, retain_graph != 0, create_graph != 0,
+                                           allow_unused != 0);
+        for (size_t i = 0; i < grads.size(); i++) {
+            results[i] = grads[i].defined() ? new ST_Tensor_{ grads[i] } : nullptr;
+        }
+        return 0;
+    ST_TRY_END
+    return -1;
+}
+
+void smile_tensor_backward_ex(ST_Tensor t, ST_Tensor gradient, int retain_graph, int create_graph) {
+    if (!t) { set_error("smile_tensor_backward_ex: null tensor"); return; }
+    ST_TRY_BEGIN
+        t->t.backward(gradient ? gradient->t : at::Tensor(), retain_graph != 0, create_graph != 0);
+    ST_TRY_END
+}
+
+void smile_tensor_retain_grad(ST_Tensor t) {
+    if (!t) { set_error("smile_tensor_retain_grad: null tensor"); return; }
+    ST_TRY_BEGIN t->t.retain_grad(); ST_TRY_END
+}
+
+int64_t smile_tensor_register_hook(ST_Tensor t, int64_t id, st_function_call hook,
+                                   st_function_release release) {
+    if (!t) { set_error("smile_tensor_register_hook: null tensor"); return -1; }
+    ST_TRY_BEGIN
+        auto releaser = std::make_shared<FunctionReleaser>(release, id);
+        return static_cast<int64_t>(t->t.register_hook([=](const at::Tensor &grad) -> at::Tensor {
+            (void)releaser;  // released with the hook
+            auto results = call_java(hook, id, nullptr, { grad });
+            return results.empty() || !results[0].defined() ? grad : results[0];
+        }));
+    ST_TRY_END
+    // The releaser ran if the registration failed.
+    return -1;
+}
+
+void smile_tensor_remove_hook(ST_Tensor t, int64_t position) {
+    if (!t) return;
+    ST_TRY_BEGIN t->t.remove_hook(static_cast<unsigned>(position)); ST_TRY_END
+}
+
+int smile_autograd_set_anomaly(int enabled, int check_nan) {
+    const int previous = (torch::autograd::AnomalyMode::is_enabled() ? 1 : 0)
+                       | (torch::autograd::AnomalyMode::should_check_nan() ? 2 : 0);
+    torch::autograd::AnomalyMode::set_enabled(enabled != 0, check_nan != 0);
+    return previous;
+}
+
+int smile_autograd_is_checkpoint_valid(void) {
+    ST_TRY_BEGIN return torch::autograd::Engine::get_default_engine().is_checkpoint_valid() ? 1 : 0; ST_TRY_END
+    return 0;
 }
 
 struct ST_Autocast_ {

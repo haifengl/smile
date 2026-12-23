@@ -1736,6 +1736,29 @@ SMILE_API void smile_function_frame_fail(ST_FunctionFrame frame, const char *mes
 /** Turns autograd recording on or off on this thread and returns the previous setting. */
 SMILE_API int smile_grad_mode_set(int enabled);
 
+/**
+ * torch.autograd.grad: writes the gradient of each input to results, NULL for an unused one.
+ * grad_outputs, or an element of it, may be NULL for a scalar output. Returns 0, or -1 on error.
+ */
+SMILE_API int smile_autograd_grad(ST_Tensor *outputs, int64_t n_outputs, ST_Tensor *inputs, int64_t n_inputs,
+                                  ST_Tensor *grad_outputs, int retain_graph, int create_graph, int allow_unused,
+                                  ST_Tensor *results);
+/** backward with a gradient (NULL for a scalar), retain_graph and create_graph. */
+SMILE_API void smile_tensor_backward_ex(ST_Tensor t, ST_Tensor gradient, int retain_graph, int create_graph);
+/** Keeps the gradient of a non-leaf tensor. */
+SMILE_API void smile_tensor_retain_grad(ST_Tensor t);
+/**
+ * Registers a hook on the gradient of a tensor. The callback receives the gradient and may set
+ * one replacement with smile_function_frame_outputs. Returns the position of the hook, or -1.
+ */
+SMILE_API int64_t smile_tensor_register_hook(ST_Tensor t, int64_t id, st_function_call hook,
+                                             st_function_release release);
+SMILE_API void smile_tensor_remove_hook(ST_Tensor t, int64_t position);
+/** Sets anomaly detection, for all threads. Returns the previous enabled (1) | check_nan (2). */
+SMILE_API int smile_autograd_set_anomaly(int enabled, int check_nan);
+/** In backward: whether backward() is running rather than autograd.grad(). */
+SMILE_API int smile_autograd_is_checkpoint_valid(void);
+
 #ifdef __cplusplus
 } /* extern "C" */
 #endif

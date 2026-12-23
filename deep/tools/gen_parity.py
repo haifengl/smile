@@ -631,6 +631,27 @@ def amp():
     return out
 
 
+# Keep in step with AutogradTest.
+def autograd():
+    """Gradient penalties, which differentiate a gradient."""
+    g = torch.Generator().manual_seed(3)
+    x = torch.randn(5, 3, generator=g, dtype=torch.float64)
+    w1 = torch.randn(3, 4, generator=g, dtype=torch.float64)
+    w2 = torch.randn(4, 1, generator=g, dtype=torch.float64)
+    tensors = {"in.x": x, "in.w1": w1, "in.w2": w2}
+    for name, activation in (("tanh", torch.tanh), ("exp", torch.exp)):
+        a, b, c = x.clone().requires_grad_(), w1.clone().requires_grad_(), w2.clone().requires_grad_()
+        y = activation(a @ b) @ c
+        dx, = torch.autograd.grad(y.sum(), a, create_graph=True)
+        penalty = ((dx.norm(2, dim=1) - 1) ** 2).mean()
+        penalty.backward()
+        tensors[f"{name}.dx"] = dx.detach().contiguous()
+        tensors[f"{name}.penalty"] = penalty.detach().reshape(1)
+        for key, t in (("x", a), ("w1", b), ("w2", c)):
+            tensors[f"{name}.grad.{key}"] = t.grad.contiguous()
+    return tensors
+
+
 if __name__ == "__main__":
     OUT.mkdir(parents=True, exist_ok=True)
     save_file(ops(), OUT / "ops.safetensors", metadata={"torch": torch.__version__})
@@ -644,3 +665,4 @@ if __name__ == "__main__":
     save_file(amp(), OUT / "amp.safetensors", metadata={"torch": torch.__version__})
     (OUT / "module_names.txt").write_text(module_names())
     print(f"wrote {OUT} with torch {torch.__version__}")
+    save_file(autograd(), OUT / "autograd.safetensors", metadata={"torch": torch.__version__})

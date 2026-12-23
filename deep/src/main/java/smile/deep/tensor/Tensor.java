@@ -61,6 +61,8 @@ public class Tensor implements AutoCloseable {
     final MemorySegment handle;
     /** Releases the native handle once this tensor becomes unreachable. */
     private final Cleaner.Cleanable cleanable;
+    /** Whether {@link #close()} has released the handle. */
+    private boolean closed;
 
     /**
      * Sets the default options to create tensors. This does not affect
@@ -231,6 +233,7 @@ public class Tensor implements AutoCloseable {
         for (AutoScope scope : stack) {
             scope.remove(this);
         }
+        closed = true;
         cleanable.clean();
     }
 
@@ -537,6 +540,50 @@ public class Tensor implements AutoCloseable {
     public void backward() {
         smile_tensor_backward(handle);
         throwIfNativeError();
+    }
+
+    /**
+     * Computes the gradients.
+     * @param gradient the gradient of this tensor, or null if it is a scalar.
+     * @param retainGraph whether to keep the graph for another backward.
+     * @param createGraph whether to record the gradient computation, so that the
+     *                    gradients can be differentiated again.
+     */
+    public void backward(Tensor gradient, boolean retainGraph, boolean createGraph) {
+        smile.torch.FunctionOps.backward(handle, gradient == null ? MemorySegment.NULL : gradient.handle,
+                retainGraph, createGraph);
+        java.lang.ref.Reference.reachabilityFence(gradient);
+    }
+
+    /**
+     * Makes {@link #backward()} keep the gradient of this non-leaf tensor in {@link #grad()}.
+     * @return this tensor.
+     */
+    public Tensor retainGrad() {
+        smile.torch.FunctionOps.retainGrad(handle);
+        return this;
+    }
+
+    /**
+     * Registers a hook that is called with the gradient of this tensor whenever it is computed,
+     * as {@code torch.Tensor.register_hook}. The hook returns a replacement gradient, or null to
+     * keep it. The gradient it receives, and tensors it creates, are released when it returns:
+     * call {@link #detachFromScopes} on the ones to keep. For CUDA the hook runs on a thread of
+     * the autograd engine.
+     *
+     * @param hook the hook.
+     * @return the handle that removes the hook. Closing it after this tensor is closed does nothing.
+     */
+    public smile.deep.layer.HookHandle registerHook(java.util.function.Function<Tensor, Tensor> hook) {
+        Objects.requireNonNull(hook, "hook");
+        long position = smile.torch.FunctionOps.registerHook(handle, hook);
+        boolean[] removed = {false};
+        return () -> {
+            if (!removed[0] && !closed) {
+                removed[0] = true;
+                smile.torch.FunctionOps.removeHook(handle, position);
+            }
+        };
     }
 
     /**

@@ -22,13 +22,15 @@ import java.util.concurrent.CopyOnWriteArrayList;
 import smile.deep.tensor.Tensor;
 
 /**
- * The forward hooks of one layer. They run in registration order.
+ * The hooks of one layer. They run in registration order.
  *
  * @author Haifeng Li
  */
 public final class Hooks {
     private final List<ForwardPreHook> pre = new CopyOnWriteArrayList<>();
     private final List<ForwardHook> post = new CopyOnWriteArrayList<>();
+
+    private final List<BackwardHook> backward = new CopyOnWriteArrayList<>();
 
     /** Constructor. */
     public Hooks() {
@@ -40,6 +42,10 @@ public final class Hooks {
 
     HookHandle addPost(ForwardHook hook) {
         return add(post, hook);
+    }
+
+    HookHandle addBackward(BackwardHook hook) {
+        return add(backward, hook);
     }
 
     /** Each registration has its own entry, so that one handle removes exactly its registration. */
@@ -56,7 +62,7 @@ public final class Hooks {
     }
 
     boolean isEmpty() {
-        return pre.isEmpty() && post.isEmpty();
+        return pre.isEmpty() && post.isEmpty() && backward.isEmpty();
     }
 
     Tensor run(Layer layer, Tensor input) {
@@ -64,7 +70,8 @@ public final class Hooks {
             Tensor replaced = hook.apply(layer, input);
             if (replaced != null) input = replaced;
         }
-        Tensor output = layer.forward(input);
+        Tensor output = backward.isEmpty() ? layer.forward(input)
+                : BackwardProbe.forward(layer, input, backward);
         for (var hook : post) {
             Tensor replaced = hook.apply(layer, input, output);
             if (replaced != null) output = replaced;

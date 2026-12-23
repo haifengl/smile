@@ -87,6 +87,17 @@ public interface Layer extends Function<Tensor, Tensor> {
         return requireHooks().addPost(hook);
     }
 
+    /**
+     * Registers a hook that runs during backward, after the gradients of the input and the output
+     * of this layer are known, as {@code torch.nn.Module.register_full_backward_hook}. Modifying
+     * the output of a layer with such a hook in place is not allowed.
+     * @param hook the hook.
+     * @return the handle that removes the hook.
+     */
+    default HookHandle registerFullBackwardHook(BackwardHook hook) {
+        return requireHooks().addBackward(hook);
+    }
+
     private Hooks requireHooks() {
         Hooks hooks = hooks();
         if (hooks == null) {
