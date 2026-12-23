@@ -32,7 +32,12 @@ import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.ThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.Future;
 import smile.deep.CUDA;
+import smile.deep.CudaEvent;
+import smile.deep.CudaStream;
+import smile.deep.tensor.Device;
+import smile.deep.tensor.Tensor;
 
 /**
  * Loads mini-batches from a {@link SampleSource}.
@@ -42,6 +47,11 @@ import smile.deep.CUDA;
  * ahead of time, and they are delivered in the same order as without workers.
  * The source and the collate are then used by several threads at once, and the
  * batches aren't tracked by the {@code AutoScope}s of the calling thread.
+ *
+ * <p>With a {@link Builder#device device}, batches are delivered on it. On CUDA, the
+ * batch after the one delivered is copied on a side stream while that one is in use,
+ * if a worker has prepared it, so copies overlap the computation. The caller closes
+ * the batches, which no {@code AutoScope} tracks.
  *
  * <p>Each iterator passes over one epoch. A new iterator starts the next epoch,
  * whether or not the previous one was run to its end. The position that
@@ -64,10 +74,14 @@ public final class DataLoader<T, B extends Batch> implements BatchDataset<B>, Re
     private final int numWorkers;
     private final int prefetch;
     private final boolean pinMemory;
+    /** The device of the batches, or null to leave them where the collate puts them. */
+    private final Device device;
+    /** The stream of the copies, or null unless the device is CUDA. */
+    private final CudaStream copies;
     /** The batches being prepared, of each iterator that has some. */
-    private final Set<Deque<Task>> prefetching = Collections.newSetFromMap(new IdentityHashMap<>());
+    private final Set<Ahead> prefetching = Collections.newSetFromMap(new IdentityHashMap<>());
     private ThreadPoolExecutor executor;
-    private Deque<Task> previous;
+    private Ahead previous;
     private long seed;
     private long epoch;
     private long batch;
@@ -84,7 +98,30 @@ public final class DataLoader<T, B extends Batch> implements BatchDataset<B>, Re
         this.dropLast = builder.dropLast;
         this.numWorkers = builder.numWorkers;
         this.prefetch = builder.numWorkers * builder.prefetchFactor;
-        this.pinMemory = builder.pinMemory && CUDA.isAvailable();
+        this.device = builder.device;
+        boolean cuda = device != null && device.isCUDA();
+        // An asynchronous copy needs pinned memory.
+        this.pinMemory = (builder.pinMemory || cuda) && CUDA.isAvailable();
+        this.copies = cuda ? new CudaStream(device) : null;
+    }
+
+    /** What is prepared ahead for an iterator. */
+    private final class Ahead {
+        /** The batches being loaded by workers. */
+        private final Deque<Task> tasks = new ArrayDeque<>();
+        /** The next batch, being copied to the device, or null. */
+        private Staged staged;
+    }
+
+    /** A batch on the device, and the end of its copy. */
+    private final class Staged {
+        private final B batch;
+        private final CudaEvent copied;
+
+        private Staged(B batch, CudaEvent copied) {
+            this.batch = batch;
+            this.copied = copied;
+        }
     }
 
     /**
@@ -146,9 +183,9 @@ public final class DataLoader<T, B extends Batch> implements BatchDataset<B>, Re
 
         // The batches prepared for the superseded iterator are no longer wanted.
         release(previous);
-        Deque<Task> queue = new ArrayDeque<>();
-        previous = queue;
-        fill(queue, index, first, batches);
+        Ahead ahead = new Ahead();
+        previous = ahead;
+        fill(ahead, index, first, batches);
 
         return new Iterator<>() {
             private long next = first;
@@ -164,15 +201,9 @@ public final class DataLoader<T, B extends Batch> implements BatchDataset<B>, Re
                     throw new NoSuchElementException("No more batches");
                 }
                 checkOpen();
-                B result;
-                if (numWorkers == 0) {
-                    result = pinned(load(index, next, null));
-                } else {
-                    fill(queue, index, next, batches);
-                    result = take(queue);
-                }
+                B result = copies == null ? host(ahead, index, next, batches) : staged(ahead, index, next, batches);
                 next++;
-                fill(queue, index, next, batches);
+                fill(ahead, index, next, batches);
                 if (latest == id) {
                     boolean end = next == batches;
                     epoch = end ? current + 1 : current;
@@ -196,10 +227,87 @@ public final class DataLoader<T, B extends Batch> implements BatchDataset<B>, Re
         }
     }
 
+    /** Returns batch k in host memory, on the device if it isn't CUDA. */
+    private B host(Ahead ahead, long[] index, long k, long batches) {
+        B batch;
+        if (numWorkers == 0) {
+            batch = pinned(load(index, k, null));
+        } else {
+            fill(ahead, index, k, batches);
+            batch = take(ahead);
+        }
+        if (device == null || copies != null) return batch;
+        try (batch) {
+            @SuppressWarnings("unchecked")
+            B moved = (B) batch.to(device);
+            return moved;
+        }
+    }
+
+    /** Returns batch k on the CUDA device, and starts the copy of the one after it. */
+    private B staged(Ahead ahead, long[] index, long k, long batches) {
+        Staged current = ahead.staged;
+        ahead.staged = null;
+        if (current == null) current = copy(host(ahead, index, k, batches));
+
+        try {
+            fill(ahead, index, k + 1, batches);
+            // Only a batch that is ready: waiting here would delay the computation of this one.
+            Task task = ahead.tasks.peek();
+            if (task != null && task.state() == Future.State.SUCCESS) {
+                ahead.staged = copy(take(ahead));
+                prefetching.add(ahead);
+            } else if (ahead.tasks.isEmpty()) {
+                prefetching.remove(ahead);
+            }
+
+            // The computation is submitted to the stream of this thread: it waits for the copy,
+            // and the memory isn't reused before it is done.
+            try (CudaStream stream = CudaStream.current(device)) {
+                stream.waitFor(current.copied);
+                for (Tensor t : current.batch.tensors()) {
+                    if (t.device().isCUDA()) t.recordStream(stream);
+                }
+            }
+        } catch (RuntimeException | Error ex) {
+            current.batch.close();
+            throw ex;
+        } finally {
+            current.copied.close();
+        }
+        return current.batch;
+    }
+
+    /** Starts the copy of a batch to the device on the side stream, and closes the batch. */
+    @SuppressWarnings("unchecked")
+    private Staged copy(B batch) {
+        try (batch) {
+            if (batch.tensors().isEmpty()) {
+                throw new UnsupportedOperationException(batch.getClass().getName()
+                        + " doesn't implement Batch.tensors(), which a loader with a device needs");
+            }
+            CudaEvent copied = new CudaEvent();
+            B moved = null;
+            try (var guard = copies.use()) {
+                moved = (B) batch.to(device, true);
+                // It is kept for a later call, outside the scopes of the caller.
+                moved.tensors().forEach(Tensor::detachFromScopes);
+                copied.record(copies);
+            } catch (RuntimeException | Error ex) {
+                if (moved != null) moved.close();
+                copied.close();
+                throw ex;
+            }
+            return new Staged(moved, copied);
+        }
+    }
+
     /** Submits batches until {@link #prefetch} of them are in the queue. */
-    private void fill(Deque<Task> queue, long[] index, long next, long batches) {
+    private void fill(Ahead ahead, long[] index, long next, long batches) {
         if (numWorkers == 0) return;
-        for (long k = next + queue.size(); k < batches && queue.size() < prefetch; k++) {
+        Deque<Task> queue = ahead.tasks;
+        int staged = ahead.staged == null ? 0 : 1;
+        for (long k = next + staged + queue.size(); k < batches && queue.size() < prefetch; k++) {
             if (executor == null) {
                 executor = new ThreadPoolExecutor(numWorkers, numWorkers, 30, TimeUnit.SECONDS,
                         new LinkedBlockingQueue<>(), Thread.ofPlatform().name("data-loader-", 0).daemon().factory());
@@ -207,24 +315,25 @@ public final class DataLoader<T, B extends Batch> implements BatchDataset<B>, Re
             }
             Task task = new Task(index, k, new AtomicBoolean());
             queue.add(task);
-            prefetching.add(queue);
+            prefetching.add(ahead);
             executor.execute(task);
         }
     }
 
     /** Waits for the next batch of a queue. */
-    private B take(Deque<Task> queue) {
+    private B take(Ahead ahead) {
+        Deque<Task> queue = ahead.tasks;
         Task task = queue.peek();
         try {
             B result = task.get();
             queue.poll();
-            if (queue.isEmpty()) prefetching.remove(queue);
+            if (queue.isEmpty() && ahead.staged == null) prefetching.remove(ahead);
             return result;
         } catch (InterruptedException ex) {
             Thread.currentThread().interrupt();
             throw new IllegalStateException("Interrupted while loading data", ex);
         } catch (ExecutionException ex) {
-            release(queue);
+            release(ahead);
             if (ex.getCause() instanceof RuntimeException cause) throw cause;
             if (ex.getCause() instanceof Error cause) throw cause;
             throw new IllegalStateException("Failed to load a batch", ex.getCause());
@@ -232,8 +341,14 @@ public final class DataLoader<T, B extends Batch> implements BatchDataset<B>, Re
     }
 
     /** Closes the batches of a queue, waiting for those being prepared. */
-    private void release(Deque<Task> queue) {
-        if (queue == null) return;
+    private void release(Ahead ahead) {
+        if (ahead == null) return;
+        if (ahead.staged != null) {
+            ahead.staged.batch.close();
+            ahead.staged.copied.close();
+            ahead.staged = null;
+        }
+        Deque<Task> queue = ahead.tasks;
         queue.forEach(task -> task.cancelled.set(true));
         boolean interrupted = false;
         for (Task task = queue.poll(); task != null; task = queue.poll()) {
@@ -249,7 +364,7 @@ public final class DataLoader<T, B extends Batch> implements BatchDataset<B>, Re
                 }
             }
         }
-        prefetching.remove(queue);
+        prefetching.remove(ahead);
         if (interrupted) Thread.currentThread().interrupt();
     }
 
@@ -302,6 +417,7 @@ public final class DataLoader<T, B extends Batch> implements BatchDataset<B>, Re
         closed = true;
         new ArrayList<>(prefetching).forEach(this::release);
         if (executor != null) executor.shutdown();
+        if (copies != null) copies.close();
         Samples.close(List.of(source));
     }
 
@@ -321,6 +437,7 @@ public final class DataLoader<T, B extends Batch> implements BatchDataset<B>, Re
         private int numWorkers = 0;
         private int prefetchFactor = 2;
         private boolean pinMemory;
+        private Device device;
 
         private Builder(SampleSource<T> source, Collate<T, B> collate) {
             this.source = Objects.requireNonNull(source);
@@ -391,6 +508,18 @@ public final class DataLoader<T, B extends Batch> implements BatchDataset<B>, Re
         public Builder<T, B> prefetchFactor(int prefetchFactor) {
             if (prefetchFactor <= 0) throw new IllegalArgumentException("prefetchFactor must be positive: " + prefetchFactor);
             this.prefetchFactor = prefetchFactor;
+            return this;
+        }
+
+        /**
+         * Delivers the batches on a device. On CUDA they are pinned and copied on a
+         * side stream, ahead of time if there are {@link #numWorkers workers}. The
+         * batch type must implement {@link Batch#tensors()}.
+         * @param device the device.
+         * @return this builder.
+         */
+        public Builder<T, B> device(Device device) {
+            this.device = Objects.requireNonNull(device);
             return this;
         }
 

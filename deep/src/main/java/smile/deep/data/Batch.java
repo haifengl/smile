@@ -16,7 +16,9 @@
  */
 package smile.deep.data;
 
+import java.util.List;
 import smile.deep.tensor.Device;
+import smile.deep.tensor.Tensor;
 
 /**
  * A mini-batch of samples. A batch owns its tensors and releases them on
@@ -54,6 +56,17 @@ public interface Batch extends AutoCloseable {
      */
     default Batch pin() {
         return this;
+    }
+
+    /**
+     * Returns the tensors of this batch. A {@link DataLoader} with a
+     * {@link DataLoader.Builder#device device} needs them all, to keep their memory
+     * until the computation that uses them is done.
+     *
+     * @return the tensors, or an empty list if the batch type doesn't report them.
+     */
+    default List<Tensor> tensors() {
+        return List.of();
     }
 
     @Override

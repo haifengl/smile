@@ -46,6 +46,11 @@ public record PaddedBatch(Tensor data, Tensor lengths, Tensor target) implements
         return copy(Tensor::pin, t -> t.to(Device.CPU()));
     }
 
+    @Override
+    public java.util.List<Tensor> tensors() {
+        return java.util.List.of(data, lengths, target);
+    }
+
     private PaddedBatch copy(UnaryOperator<Tensor> operator, UnaryOperator<Tensor> host) {
         Tensor x = operator.apply(data);
         Tensor n = null;

@@ -1736,6 +1736,33 @@ SMILE_API void smile_function_frame_fail(ST_FunctionFrame frame, const char *mes
 /** Turns autograd recording on or off on this thread and returns the previous setting. */
 SMILE_API int smile_grad_mode_set(int enabled);
 
+/* =========================================================================
+ * Device streams and events.
+ * ========================================================================= */
+typedef struct ST_Stream_ *ST_Stream;
+typedef struct ST_Event_ *ST_Event;
+/** A stream of the device's pool. */
+SMILE_API ST_Stream smile_stream_new(int device_type, int8_t index);
+/** The stream that this thread submits to. */
+SMILE_API ST_Stream smile_stream_current(int device_type, int8_t index);
+/** Makes a stream current on this thread and returns the previous one of its device. */
+SMILE_API ST_Stream smile_stream_exchange(ST_Stream stream);
+SMILE_API void smile_stream_synchronize(ST_Stream stream);
+/** Returns 1 if all work of the stream is done, 0 if not, -1 on error. */
+SMILE_API int smile_stream_query(ST_Stream stream);
+SMILE_API void smile_stream_free(ST_Stream stream);
+SMILE_API ST_Event smile_event_new(int device_type, int timing);
+/** Marks the current end of the work of a stream. */
+SMILE_API void smile_event_record(ST_Event event, ST_Stream stream);
+/** Makes the later work of a stream wait for the event. */
+SMILE_API void smile_event_block(ST_Event event, ST_Stream stream);
+SMILE_API void smile_event_synchronize(ST_Event event);
+SMILE_API int smile_event_query(ST_Event event);
+SMILE_API double smile_event_elapsed_ms(ST_Event start, ST_Event end);
+SMILE_API void smile_event_free(ST_Event event);
+/** Keeps the memory of a tensor until the work of another stream that used it is done. */
+SMILE_API void smile_tensor_record_stream(ST_Tensor tensor, ST_Stream stream);
+
 /**
  * torch.autograd.grad: writes the gradient of each input to results, NULL for an unused one.
  * grad_outputs, or an element of it, may be NULL for a scalar output. Returns 0, or -1 on error.

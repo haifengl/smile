@@ -47,6 +47,14 @@ public record ListBatch(Tensor data, List<Tensor> targets) implements Batch {
         return copy(Tensor::pin);
     }
 
+    @Override
+    public List<Tensor> tensors() {
+        List<Tensor> all = new ArrayList<>(targets.size() + 1);
+        all.add(data);
+        all.addAll(targets);
+        return all;
+    }
+
     private ListBatch copy(UnaryOperator<Tensor> operator) {
         Tensor x = operator.apply(data);
         List<Tensor> y = new ArrayList<>(targets.size());

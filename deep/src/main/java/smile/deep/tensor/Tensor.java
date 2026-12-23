@@ -556,6 +556,16 @@ public class Tensor implements AutoCloseable {
     }
 
     /**
+     * Records that work on a stream uses this CUDA tensor, which was created on another
+     * stream, so that its memory isn't reused before that work is done. Make the
+     * stream wait for the work that wrote the tensor first.
+     * @param stream the stream that uses the tensor.
+     */
+    public void recordStream(smile.deep.CudaStream stream) {
+        stream.record(handle);
+    }
+
+    /**
      * Makes {@link #backward()} keep the gradient of this non-leaf tensor in {@link #grad()}.
      * @return this tensor.
      */

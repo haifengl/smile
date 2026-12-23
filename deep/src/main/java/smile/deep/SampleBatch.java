@@ -45,6 +45,11 @@ public record SampleBatch(Tensor data, Tensor target) implements Batch {
         return copy(Tensor::pin);
     }
 
+    @Override
+    public java.util.List<Tensor> tensors() {
+        return java.util.List.of(data, target);
+    }
+
     private SampleBatch copy(UnaryOperator<Tensor> operator) {
         Tensor x = operator.apply(data);
         try {

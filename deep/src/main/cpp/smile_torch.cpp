@@ -39,6 +39,8 @@
 #include <c10/core/ScalarType.h>
 #include <c10/core/Device.h>
 #include <c10/core/DeviceType.h>
+#include <c10/core/Event.h>
+#include <c10/core/impl/DeviceGuardImplInterface.h>
 #include <ATen/core/dispatch/Dispatcher.h>
 #include <ATen/core/ivalue.h>
 
@@ -1916,6 +1918,73 @@ int smile_autograd_set_anomaly(int enabled, int check_nan) {
 int smile_autograd_is_checkpoint_valid(void) {
     ST_TRY_BEGIN return torch::autograd::Engine::get_default_engine().is_checkpoint_valid() ? 1 : 0; ST_TRY_END
     return 0;
+}
+
+struct ST_Stream_ { c10::Stream stream; };
+struct ST_Event_ { c10::Event event; };
+
+static const c10::impl::DeviceGuardImplInterface *stream_impl(c10::DeviceType type) {
+    return c10::impl::getDeviceGuardImpl(type);
+}
+
+ST_Stream smile_stream_new(int device_type, int8_t index) {
+    ST_TRY_BEGIN
+        const auto type = to_device_type(device_type);
+        return new ST_Stream_{ stream_impl(type)->getStreamFromGlobalPool(c10::Device(type, index), false) };
+    ST_TRY_END
+    return nullptr;
+}
+
+ST_Stream smile_stream_current(int device_type, int8_t index) {
+    ST_TRY_BEGIN
+        const auto type = to_device_type(device_type);
+        return new ST_Stream_{ stream_impl(type)->getStream(c10::Device(type, index)) };
+    ST_TRY_END
+    return nullptr;
+}
+
+ST_Stream smile_stream_exchange(ST_Stream s) {
+    ST_TRY_BEGIN
+        return new ST_Stream_{ stream_impl(s->stream.device_type())->exchangeStream(s->stream) };
+    ST_TRY_END
+    return nullptr;
+}
+
+void smile_stream_synchronize(ST_Stream s) { ST_TRY_BEGIN s->stream.synchronize(); ST_TRY_END }
+
+int smile_stream_query(ST_Stream s) {
+    ST_TRY_BEGIN return s->stream.query() ? 1 : 0; ST_TRY_END
+    return -1;
+}
+
+void smile_stream_free(ST_Stream s) { delete s; }
+
+ST_Event smile_event_new(int device_type, int timing) {
+    ST_TRY_BEGIN
+        return new ST_Event_{ c10::Event(to_device_type(device_type),
+                timing ? c10::EventFlag::BACKEND_DEFAULT : c10::EventFlag::PYTORCH_DEFAULT) };
+    ST_TRY_END
+    return nullptr;
+}
+
+void smile_event_record(ST_Event e, ST_Stream s) { ST_TRY_BEGIN e->event.record(s->stream); ST_TRY_END }
+void smile_event_block(ST_Event e, ST_Stream s) { ST_TRY_BEGIN e->event.block(s->stream); ST_TRY_END }
+void smile_event_synchronize(ST_Event e) { ST_TRY_BEGIN e->event.synchronize(); ST_TRY_END }
+
+int smile_event_query(ST_Event e) {
+    ST_TRY_BEGIN return e->event.query() ? 1 : 0; ST_TRY_END
+    return -1;
+}
+
+double smile_event_elapsed_ms(ST_Event start, ST_Event end) {
+    ST_TRY_BEGIN return start->event.elapsedTime(end->event); ST_TRY_END
+    return 0;
+}
+
+void smile_event_free(ST_Event e) { delete e; }
+
+void smile_tensor_record_stream(ST_Tensor t, ST_Stream s) {
+    ST_TRY_BEGIN t->t.record_stream(s->stream); ST_TRY_END
 }
 
 struct ST_Autocast_ {
