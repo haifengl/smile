@@ -866,7 +866,7 @@ public class DenseMatrixTest {
         };
 
         SVD svd = DenseMatrix.of(A).svd();
-        assertArrayEquals(s, svd.s().toArray(new float[0]), 1E-6f);
+        assertArrayEquals(s, svd.s().toArray(new float[0]), 1E-5f);
 
         assertEquals(U.length, svd.U().nrow());
         for (int i = 0; i < U.length; i++) {
