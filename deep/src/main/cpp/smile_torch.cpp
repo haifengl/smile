@@ -1730,6 +1730,129 @@ void smile_tensor_zero_grad(ST_Tensor t, int set_to_none) {
     ST_TRY_END
 }
 
+struct ST_FunctionFrame_ {
+    torch::autograd::AutogradContext *ctx;
+    torch::autograd::variable_list outputs;
+    std::string error;
+};
+
+namespace {
+/** Releases the Java state of a call when its graph node is destroyed. */
+struct FunctionReleaser : torch::CustomClassHolder {
+    st_function_release release;
+    int64_t id;
+    FunctionReleaser(st_function_release release, int64_t id) : release(release), id(id) {}
+    ~FunctionReleaser() override { release(id); }
+};
+
+struct PendingFunction {
+    int64_t id;
+    st_function_call forward;
+    st_function_call backward;
+    st_function_release release;
+};
+/** Hands the callbacks to forward, whose arguments must all be tensors. */
+thread_local PendingFunction pending_function;
+
+torch::autograd::variable_list call_java(st_function_call call, int64_t id, torch::autograd::AutogradContext *ctx,
+                                         const torch::autograd::variable_list &tensors) {
+    ST_FunctionFrame_ frame{ ctx, {}, {} };
+    std::vector<ST_Tensor> handles;
+    handles.reserve(tensors.size());
+    for (const auto &t : tensors) handles.push_back(t.defined() ? new ST_Tensor_{ t } : nullptr);
+    if (call(id, handles.data(), static_cast<int64_t>(handles.size()), &frame) != 0) {
+        throw std::runtime_error(frame.error.empty() ? "custom autograd function failed" : frame.error);
+    }
+    return frame.outputs;
+}
+
+struct SmileFunction : torch::autograd::Function<SmileFunction> {
+    static torch::autograd::variable_list forward(torch::autograd::AutogradContext *ctx,
+                                                  at::TensorList inputs) {
+        const PendingFunction call = pending_function;  // a nested apply overwrites it
+        ctx->saved_data["id"] = call.id;
+        ctx->saved_data["backward"] = static_cast<int64_t>(reinterpret_cast<uintptr_t>(call.backward));
+        ctx->saved_data["releaser"] = c10::IValue::make_capsule(
+                c10::make_intrusive<FunctionReleaser>(call.release, call.id));
+        return call_java(call.forward, call.id, ctx, inputs.vec());
+    }
+
+    static torch::autograd::variable_list backward(torch::autograd::AutogradContext *ctx,
+                                                   torch::autograd::variable_list grads) {
+        auto call = reinterpret_cast<st_function_call>(
+                static_cast<uintptr_t>(ctx->saved_data["backward"].toInt()));
+        return call_java(call, ctx->saved_data["id"].toInt(), ctx, grads);
+    }
+};
+
+std::vector<at::Tensor> unwrap(ST_Tensor *tensors, int64_t n) {
+    std::vector<at::Tensor> list;
+    list.reserve(static_cast<size_t>(n));
+    for (int64_t i = 0; i < n; i++) list.push_back(tensors[i] ? tensors[i]->t : at::Tensor());
+    return list;
+}
+}  // namespace
+
+int smile_autograd_function_apply(int64_t id, st_function_call forward, st_function_call backward,
+                                  st_function_release release, ST_Tensor *inputs, int64_t n,
+                                  ST_Tensor *outputs, int max_outputs) {
+    ST_TRY_BEGIN
+        auto list = unwrap(inputs, n);
+        pending_function = { id, forward, backward, release };
+        // apply() only sees the tensors of a TensorList: a vector would pass for a non-tensor argument.
+        auto results = SmileFunction::apply(at::TensorList(list));
+        if (static_cast<int64_t>(results.size()) > max_outputs) {
+            set_error("smile_autograd_function_apply: too many outputs");
+            return -1;
+        }
+        for (size_t i = 0; i < results.size(); i++) outputs[i] = new ST_Tensor_{ results[i] };
+        return static_cast<int>(results.size());
+    ST_TRY_END
+    return -1;
+}
+
+void smile_function_frame_outputs(ST_FunctionFrame frame, ST_Tensor *tensors, int64_t n) {
+    ST_TRY_BEGIN frame->outputs = unwrap(tensors, n); ST_TRY_END
+}
+
+void smile_function_frame_save(ST_FunctionFrame frame, ST_Tensor *tensors, int64_t n) {
+    ST_TRY_BEGIN frame->ctx->save_for_backward(unwrap(tensors, n)); ST_TRY_END
+}
+
+void smile_function_frame_mark_non_differentiable(ST_FunctionFrame frame, ST_Tensor *tensors, int64_t n) {
+    ST_TRY_BEGIN frame->ctx->mark_non_differentiable(unwrap(tensors, n)); ST_TRY_END
+}
+
+int smile_function_frame_saved(ST_FunctionFrame frame, ST_Tensor *tensors, int max_tensors) {
+    ST_TRY_BEGIN
+        auto saved = frame->ctx->get_saved_variables();
+        if (static_cast<int64_t>(saved.size()) > max_tensors) {
+            set_error("smile_function_frame_saved: too many saved tensors");
+            return -1;
+        }
+        for (size_t i = 0; i < saved.size(); i++) {
+            tensors[i] = saved[i].defined() ? new ST_Tensor_{ saved[i] } : nullptr;
+        }
+        return static_cast<int>(saved.size());
+    ST_TRY_END
+    return -1;
+}
+
+int smile_function_frame_needs_input_grad(ST_FunctionFrame frame, int64_t i) {
+    ST_TRY_BEGIN return frame->ctx->needs_input_grad(static_cast<size_t>(i)) ? 1 : 0; ST_TRY_END
+    return 1;
+}
+
+void smile_function_frame_fail(ST_FunctionFrame frame, const char *message) {
+    if (frame && message) frame->error = message;
+}
+
+int smile_grad_mode_set(int enabled) {
+    const bool previous = at::GradMode::is_enabled();
+    at::GradMode::set_enabled(enabled != 0);
+    return previous ? 1 : 0;
+}
+
 struct ST_Autocast_ {
     at::DeviceType device;
     bool enabled;

@@ -1699,6 +1699,43 @@ SMILE_API void smile_autocast_exit(ST_Autocast autocast);
 /** Returns the dtype of autocast on this thread, or -1 if it is off. */
 SMILE_API int smile_autocast_dtype(int device_type);
 
+/* =========================================================================
+ * Custom autograd functions with callbacks. The callbacks must not throw, and backward
+ * and release may run on the threads of the autograd engine or of whoever frees the graph.
+ * ========================================================================= */
+/** The state of one forward or backward callback, valid until it returns. */
+typedef struct ST_FunctionFrame_ *ST_FunctionFrame;
+/**
+ * Runs forward (tensors are the inputs) or backward (tensors are the gradients of the outputs,
+ * NULL where undefined). The callee owns the tensor handles. Returns 0, or nonzero after
+ * smile_function_frame_fail.
+ */
+typedef int (*st_function_call)(int64_t id, ST_Tensor *tensors, int64_t n, ST_FunctionFrame frame);
+/** The graph node of a call is gone. */
+typedef void (*st_function_release)(int64_t id);
+
+/**
+ * Applies a custom function to the inputs. Writes up to max_outputs results to outputs and
+ * returns their number, or -1 on error.
+ */
+SMILE_API int smile_autograd_function_apply(int64_t id, st_function_call forward, st_function_call backward,
+                                            st_function_release release, ST_Tensor *inputs, int64_t n,
+                                            ST_Tensor *outputs, int max_outputs);
+/** Sets the outputs of forward, or the gradients of the inputs in backward (NULL for none). */
+SMILE_API void smile_function_frame_outputs(ST_FunctionFrame frame, ST_Tensor *tensors, int64_t n);
+/** In forward: keeps tensors for backward. */
+SMILE_API void smile_function_frame_save(ST_FunctionFrame frame, ST_Tensor *tensors, int64_t n);
+/** In forward: marks outputs as not differentiable. */
+SMILE_API void smile_function_frame_mark_non_differentiable(ST_FunctionFrame frame, ST_Tensor *tensors, int64_t n);
+/** In backward: writes the saved tensors and returns their number, or -1 if they can't be had. */
+SMILE_API int smile_function_frame_saved(ST_FunctionFrame frame, ST_Tensor *tensors, int max_tensors);
+/** Returns whether the gradient of an input is needed. */
+SMILE_API int smile_function_frame_needs_input_grad(ST_FunctionFrame frame, int64_t i);
+/** Records why the callback fails. */
+SMILE_API void smile_function_frame_fail(ST_FunctionFrame frame, const char *message);
+/** Turns autograd recording on or off on this thread and returns the previous setting. */
+SMILE_API int smile_grad_mode_set(int enabled);
+
 #ifdef __cplusplus
 } /* extern "C" */
 #endif
