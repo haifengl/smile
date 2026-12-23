@@ -18,11 +18,19 @@ package smile.deep.tensor;
 
 import java.io.IOException;
 import java.io.UncheckedIOException;
+import java.lang.foreign.Arena;
+import java.lang.foreign.FunctionDescriptor;
+import java.lang.foreign.Linker;
+import java.lang.foreign.MemorySegment;
+import java.lang.foreign.SymbolLookup;
+import java.lang.foreign.ValueLayout;
+import java.lang.invoke.MethodHandle;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import smile.deep.CUDA;
+import smile.util.OS;
 
 /**
  * Asserts that running a closure repeatedly does not accumulate native memory.
@@ -98,7 +106,55 @@ public final class LeakAssert {
         return new String(p.getInputStream().readAllBytes());
     }
 
-    private static long rssKb() {
+    /** The linker for the Windows working-set query. */
+    private static final Linker LINKER = Linker.nativeLinker();
+    /** PROCESS_QUERY_LIMITED_INFORMATION, sufficient for GetProcessMemoryInfo. */
+    private static final int PROCESS_QUERY_LIMITED_INFORMATION = 0x1000;
+    /** Size of PROCESS_MEMORY_COUNTERS through its last field, PeakPagefileUsage (64-bit JVM). */
+    private static final int PROCESS_MEMORY_COUNTERS_SIZE = 72;
+    /** Offset of PROCESS_MEMORY_COUNTERS.WorkingSetSize: after the cb and PageFaultCount DWORDs and PeakWorkingSetSize. */
+    private static final long WORKING_SET_SIZE_OFFSET = 16;
+
+    /** psapi/kernel32 downcalls, bound only on Windows (the libraries do not exist elsewhere). */
+    private static final class Windows {
+        private static final SymbolLookup KERNEL32 = SymbolLookup.libraryLookup("kernel32", Arena.global());
+        private static final SymbolLookup PSAPI = SymbolLookup.libraryLookup("psapi", Arena.global());
+        private static final MethodHandle OPEN_PROCESS = LINKER.downcallHandle(
+                KERNEL32.find("OpenProcess").orElseThrow(),
+                FunctionDescriptor.of(ValueLayout.ADDRESS, ValueLayout.JAVA_INT, ValueLayout.JAVA_INT, ValueLayout.JAVA_INT));
+        private static final MethodHandle GET_PROCESS_MEMORY_INFO = LINKER.downcallHandle(
+                PSAPI.find("GetProcessMemoryInfo").orElseThrow(),
+                FunctionDescriptor.of(ValueLayout.JAVA_INT, ValueLayout.ADDRESS, ValueLayout.ADDRESS, ValueLayout.JAVA_INT));
+        private static final MethodHandle CLOSE_HANDLE = LINKER.downcallHandle(
+                KERNEL32.find("CloseHandle").orElseThrow(),
+                FunctionDescriptor.of(ValueLayout.JAVA_INT, ValueLayout.ADDRESS));
+
+        static long rssKb() {
+            try (Arena arena = Arena.ofConfined()) {
+                MemorySegment handle = (MemorySegment) OPEN_PROCESS.invoke(
+                        PROCESS_QUERY_LIMITED_INFORMATION, 0, (int) ProcessHandle.current().pid());
+                if (handle.address() == 0) throw new IllegalStateException("OpenProcess failed");
+                try {
+                    MemorySegment counters = arena.allocate(PROCESS_MEMORY_COUNTERS_SIZE);
+                    counters.set(ValueLayout.JAVA_INT, 0, PROCESS_MEMORY_COUNTERS_SIZE);   // cb
+                    int ok = (int) GET_PROCESS_MEMORY_INFO.invoke(handle, counters, PROCESS_MEMORY_COUNTERS_SIZE);
+                    if (ok == 0) throw new IllegalStateException("GetProcessMemoryInfo failed");
+                    return counters.get(ValueLayout.JAVA_LONG, WORKING_SET_SIZE_OFFSET) / 1024;
+                } finally {
+                    CLOSE_HANDLE.invoke(handle);
+                }
+            } catch (Throwable e) {
+                throw new IllegalStateException("Failed to read the process working set", e);
+            }
+        }
+    }
+
+    /**
+     * The resident set size of the current process in KB: RssAnon on Linux, the physical footprint on macOS, and the
+     * working set on Windows.
+     * @return the resident memory size in KB.
+     */
+    public static long rssKb() {
         try {
             Path status = Path.of("/proc/self/status");   // Linux; containers often have no ps
             // RssAnon, not VmRSS: it leaves out the Java heap, which ZGC maps as shared memory and may release
@@ -115,6 +171,7 @@ public final class LeakAssert {
                 Matcher footprint = FOOTPRINT.matcher(output("/usr/bin/footprint", "-p", pid, "-f", "bytes"));
                 if (footprint.find()) return Long.parseLong(footprint.group(1)) / 1024;
             }
+            if (OS.isWindows()) return Windows.rssKb();
             return Long.parseLong(output("ps", "-o", "rss=", "-p", pid).trim());
         } catch (IOException e) {
             throw new UncheckedIOException(e);

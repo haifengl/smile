@@ -183,7 +183,7 @@ public class AtenGradTest {
     }
 
     @Test
-    void testGivenManyCallsThenNativeMemoryGrowthMatchesTypedPath() throws Exception {
+    void testGivenManyCallsThenNativeMemoryGrowthMatchesTypedPath() throws InterruptedException {
         // RSS under ZGC also tracks uncollected Java garbage, so force a collection before each reading and compare the
         // grad dispatcher with controls (the existing typed path and the no-grad dispatcher) run through the same loop.
         int n = 300_000;
@@ -199,7 +199,7 @@ public class AtenGradTest {
         }
     }
 
-    private static long growth(int n, Runnable op) throws Exception {
+    private static long growth(int n, Runnable op) throws InterruptedException {
         for (int i = 0; i < 20_000; i++) op.run();
         System.gc();
         Thread.sleep(200);
@@ -210,8 +210,7 @@ public class AtenGradTest {
         return rssKb() - before;
     }
 
-    private static long rssKb() throws Exception {
-        Process p = new ProcessBuilder("ps", "-o", "rss=", "-p", Long.toString(ProcessHandle.current().pid())).start();
-        return Long.parseLong(new String(p.getInputStream().readAllBytes()).trim());
+    private static long rssKb() {
+        return smile.deep.tensor.LeakAssert.rssKb();
     }
 }
