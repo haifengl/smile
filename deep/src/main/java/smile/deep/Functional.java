@@ -974,4 +974,37 @@ public interface Functional {
             return reduction == Reduction.NONE ? sample.copy() : reduction.apply(sample);
         }
     }
+
+    /**
+     * Multi-class hinge loss.
+     *
+     * @param input the scores [batch, class].
+     * @param target the classes [batch].
+     * @param p the power of the hinge, 1 or 2.
+     * @param margin the margin.
+     * @param weight the weight of each class, or null.
+     * @param reduction how to reduce the losses.
+     * @return the loss.
+     */
+    static Tensor multiMarginLoss(Tensor input, Tensor target, int p, double margin, Tensor weight, Reduction reduction) {
+        return Aten.oneGrad(AtenOps.MULTI_MARGIN_LOSS, input, target, p, margin, weight, reduction.code());
+    }
+
+    /**
+     * Connectionist temporal classification loss.
+     *
+     * @param logProbs the log probabilities [time, batch, class].
+     * @param targets the label sequences [batch, length], or all of them concatenated.
+     * @param inputLengths the number of time steps of each sample.
+     * @param targetLengths the number of labels of each sample.
+     * @param blank the class of the blank label.
+     * @param reduction how to reduce the losses. The mean divides each loss by its target length.
+     * @param zeroInfinity whether to turn infinite losses, of targets too long for their input, to zero.
+     * @return the loss.
+     */
+    static Tensor ctcLoss(Tensor logProbs, Tensor targets, long[] inputLengths, long[] targetLengths,
+                          int blank, Reduction reduction, boolean zeroInfinity) {
+        return Aten.oneGrad(AtenOps.CTC_LOSS_INTLIST, logProbs, targets, inputLengths, targetLengths,
+                blank, reduction.code(), zeroInfinity);
+    }
 }

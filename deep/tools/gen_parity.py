@@ -652,6 +652,68 @@ def autograd():
     return tensors
 
 
+# Keep in step with LossParityTest.
+def losses():
+    """Every loss with its options, at FP64."""
+    f = torch.nn.functional
+    g = torch.Generator().manual_seed(11)
+    x = torch.randn(6, 4, generator=g, dtype=torch.float64)
+    y = torch.randn(6, 4, generator=g, dtype=torch.float64)
+    z = torch.randn(6, 4, generator=g, dtype=torch.float64)
+    q = torch.rand(6, 4, generator=g, dtype=torch.float64)
+    w = torch.rand(6, 4, generator=g, dtype=torch.float64) + 0.5
+    cw = torch.tensor([0.5, 1.0, 2.0, 0.25], dtype=torch.float64)
+    cls = torch.tensor([0, 3, 1, -100, 2, 3])
+    lab = torch.tensor([0, 3, 1, 0, 2, 3])
+    sign = torch.where(q > 0.5, 1.0, -1.0).double()
+    logp = x.log_softmax(1)
+    time = torch.randn(8, 3, 5, generator=g, dtype=torch.float64).log_softmax(2)
+    targets = torch.tensor([[1, 2, 3], [4, 4, 0], [2, 1, 0]])
+    ilen = torch.tensor([8, 7, 2])
+    tlen = torch.tensor([3, 2, 2])
+    short = torch.tensor([8, 7, 1])  # too short for the third target: an infinite loss
+    t = {"in.x": x, "in.y": y, "in.z": z, "in.q": q, "in.w": w, "in.cw": cw, "in.cls": cls, "in.lab": lab,
+         "in.sign": sign, "in.logp": logp, "in.time": time.contiguous(), "in.targets": targets,
+         "in.ilen": ilen, "in.tlen": tlen, "in.short": short}
+    for r in ("none", "mean", "sum"):
+        t[f"crossEntropy.{r}"] = f.cross_entropy(x, cls, weight=cw, label_smoothing=0.1, reduction=r)
+        t[f"crossEntropy.soft.{r}"] = f.cross_entropy(x, q / q.sum(1, keepdim=True), weight=cw, reduction=r)
+        t[f"nll.{r}"] = f.nll_loss(logp, cls, weight=cw, reduction=r)
+        t[f"bceWithLogits.{r}"] = f.binary_cross_entropy_with_logits(x, q, weight=w, pos_weight=cw, reduction=r)
+        t[f"bce.{r}"] = f.binary_cross_entropy(q, (y > 0).double(), weight=w, reduction=r)
+        t[f"multiMargin.{r}"] = f.multi_margin_loss(x, lab, p=2, margin=0.5, weight=cw, reduction=r)
+        t[f"ctc.{r}"] = f.ctc_loss(time, targets, ilen, tlen, blank=0, reduction=r)
+        t[f"ctc.zeroInfinity.{r}"] = f.ctc_loss(time, targets, short, tlen, reduction=r, zero_infinity=True)
+    t["crossEntropy.ignore"] = f.cross_entropy(x, lab, ignore_index=3)
+    t["default.l1"] = f.l1_loss(x, y)
+    t["default.mse"] = f.mse_loss(x, y)
+    t["default.nll"] = f.nll_loss(logp, lab)
+    t["default.crossEntropy"] = f.cross_entropy(x, lab)
+    t["default.hingeEmbedding"] = f.hinge_embedding_loss(x, sign)
+    t["default.bce"] = f.binary_cross_entropy(q, (y > 0).double())
+    t["default.bceWithLogits"] = f.binary_cross_entropy_with_logits(x, q)
+    t["default.smoothL1"] = f.smooth_l1_loss(x, y)
+    t["default.huber"] = f.huber_loss(x, y, delta=0.7)
+    # The mean over elements, as smile's kl() has always been.
+    t["default.kl"] = f.kl_div(logp, q, reduction="mean")
+    t["default.marginRanking"] = f.margin_ranking_loss(x, y, sign)
+    t["default.tripletMargin"] = f.triplet_margin_loss(x, y, z)
+    t["l1.sum"] = f.l1_loss(x, y, reduction="sum")
+    t["mse.none"] = f.mse_loss(x, y, reduction="none")
+    t["smoothL1.beta"] = f.smooth_l1_loss(x, y, beta=0.3, reduction="sum")
+    t["huber.none"] = f.huber_loss(x, y, delta=0.3, reduction="none")
+    t["kl.logTarget"] = f.kl_div(logp, y.log_softmax(1), reduction="sum", log_target=True)
+    t["hingeEmbedding.margin"] = f.hinge_embedding_loss(x, sign, margin=2.0, reduction="sum")
+    t["poissonNll"] = f.poisson_nll_loss(x, q, log_input=True, full=True, reduction="sum")
+    t["softMargin"] = f.soft_margin_loss(x, sign, reduction="sum")
+    t["multiLabelSoftMargin"] = f.multilabel_soft_margin_loss(x, (y > 0).double())
+    t["gaussianNll"] = f.gaussian_nll_loss(x, y, q)
+    t["cosineEmbedding"] = f.cosine_embedding_loss(x, y, sign[:, 0], margin=0.2)
+    t["marginRanking"] = f.margin_ranking_loss(x, y, sign, margin=0.5, reduction="sum")
+    t["tripletMargin"] = f.triplet_margin_loss(x, y, z, margin=2.0, p=1.0, reduction="sum")
+    return {k: v.reshape(1) if v.dim() == 0 else v.contiguous() for k, v in t.items()}
+
+
 if __name__ == "__main__":
     OUT.mkdir(parents=True, exist_ok=True)
     save_file(ops(), OUT / "ops.safetensors", metadata={"torch": torch.__version__})
@@ -666,3 +728,4 @@ if __name__ == "__main__":
     (OUT / "module_names.txt").write_text(module_names())
     print(f"wrote {OUT} with torch {torch.__version__}")
     save_file(autograd(), OUT / "autograd.safetensors", metadata={"torch": torch.__version__})
+    save_file(losses(), OUT / "losses.safetensors", metadata={"torch": torch.__version__})

@@ -251,6 +251,7 @@ public final class AtenOps {
     public static final String COSINE_EMBEDDING_LOSS = "aten::cosine_embedding_loss";
     public static final String SOFT_MARGIN_LOSS = "aten::soft_margin_loss";
     public static final String POISSON_NLL_LOSS = "aten::poisson_nll_loss";
+    public static final String MULTI_MARGIN_LOSS = "aten::multi_margin_loss";
     public static final String LINALG_SVD = "aten::linalg_svd";
     public static final String LINALG_QR = "aten::linalg_qr";
     public static final String LINALG_CHOLESKY = "aten::linalg_cholesky";
