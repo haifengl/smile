@@ -26,6 +26,7 @@
 #define SMILE_TORCH_BUILD
 
 #include "smile_torch.h"
+#include <ATen/autocast_mode.h>
 
 // ── libtorch headers ──────────────────────────────────────────────────────────
 #include <torch/csrc/api/include/torch/torch.h>
@@ -1727,6 +1728,63 @@ void smile_tensor_zero_grad(ST_Tensor t, int set_to_none) {
             grad.zero_();
         }
     ST_TRY_END
+}
+
+struct ST_Autocast_ {
+    at::DeviceType device;
+    bool enabled;
+    bool cache;
+    at::ScalarType dtype;
+};
+
+ST_Autocast smile_autocast_enter(int device_type, int dtype, int cache_enabled) {
+    ST_TRY_BEGIN
+        auto device = to_device_type(device_type);
+        auto scalar = static_cast<at::ScalarType>(dtype);
+        if (!at::autocast::is_autocast_available(device)) {
+            set_error("smile_autocast_enter: autocast is not available for this device");
+            return nullptr;
+        }
+        if (scalar != at::kBFloat16 && scalar != at::kHalf) {
+            set_error("smile_autocast_enter: the dtype must be Half or BFloat16");
+            return nullptr;
+        }
+        auto *previous = new ST_Autocast_{ device, at::autocast::is_autocast_enabled(device),
+                                           at::autocast::is_autocast_cache_enabled(),
+                                           at::autocast::get_autocast_dtype(device) };
+        // The cast cache isn't keyed by dtype: a region nested in one of another dtype mustn't reuse it.
+        if (previous->enabled && previous->dtype != scalar) at::autocast::clear_cache();
+        at::autocast::set_autocast_enabled(device, true);
+        at::autocast::set_autocast_dtype(device, scalar);
+        at::autocast::set_autocast_cache_enabled(cache_enabled != 0);
+        at::autocast::increment_nesting();
+        return previous;
+    ST_TRY_END
+    return nullptr;
+}
+
+void smile_autocast_exit(ST_Autocast autocast) {
+    if (!autocast) return;
+    ST_TRY_BEGIN
+        const bool dtype_changes = autocast->enabled
+                && at::autocast::get_autocast_dtype(autocast->device) != autocast->dtype;
+        if (at::autocast::decrement_nesting() == 0 || dtype_changes) {
+            at::autocast::clear_cache();
+        }
+        at::autocast::set_autocast_enabled(autocast->device, autocast->enabled);
+        at::autocast::set_autocast_dtype(autocast->device, autocast->dtype);
+        at::autocast::set_autocast_cache_enabled(autocast->cache);
+    ST_TRY_END
+    delete autocast;
+}
+
+int smile_autocast_dtype(int device_type) {
+    ST_TRY_BEGIN
+        auto device = to_device_type(device_type);
+        return at::autocast::is_autocast_enabled(device)
+                ? static_cast<int>(at::autocast::get_autocast_dtype(device)) : -1;
+    ST_TRY_END
+    return -1;
 }
 
 int smile_module_load_weights(ST_Module m, const char **names, ST_Tensor *tensors, int64_t n, int strict) {

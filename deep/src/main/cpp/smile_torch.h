@@ -1688,6 +1688,17 @@ SMILE_API int smile_aten_call(const char *name, const char *overload, ST_AtenArg
 SMILE_API int smile_aten_call_ex(const char *name, const char *overload, ST_AtenArgs args,
                                  ST_Tensor *outputs, int max_outputs, int flags);
 
+/* =========================================================================
+ * Autocast (mixed precision). The state is thread-local: exit on the thread that entered.
+ * ========================================================================= */
+typedef struct ST_Autocast_ *ST_Autocast;
+/** Enables autocast of a device type with a dtype, and returns what restores the previous state, or NULL on error. */
+SMILE_API ST_Autocast smile_autocast_enter(int device_type, int dtype, int cache_enabled);
+/** Restores the state before enter, clearing the cast cache when leaving the outermost region, and frees the handle. */
+SMILE_API void smile_autocast_exit(ST_Autocast autocast);
+/** Returns the dtype of autocast on this thread, or -1 if it is off. */
+SMILE_API int smile_autocast_dtype(int device_type);
+
 #ifdef __cplusplus
 } /* extern "C" */
 #endif

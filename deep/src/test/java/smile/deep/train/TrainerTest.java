@@ -37,6 +37,7 @@ import smile.deep.layer.Layer;
 import smile.deep.layer.SequentialBlock;
 import smile.deep.metric.Accuracy;
 import smile.deep.optim.lr.LRScheduler;
+import smile.deep.amp.AmpMode;
 import smile.deep.optim.lr.ReduceLROnPlateau;
 import smile.deep.optim.lr.StepUnit;
 import smile.deep.tensor.Device;
@@ -110,6 +111,10 @@ public class TrainerTest {
         }
 
         Run(long seed, Path checkpoints, Device device) {
+            this(seed, checkpoints, device, AmpMode.OFF);
+        }
+
+        Run(long seed, Path checkpoints, Device device, AmpMode amp) {
             net = net(seed);
             net.to(device);
             optimizer = Optimizer.adamW(net, 0.05).build();
@@ -119,6 +124,7 @@ public class TrainerTest {
                     .loss(Loss.nll())
                     .epochs(6)
                     .accumulate(2)
+                    .amp(amp)
                     .gradClipNorm(1.0)
                     .ema(0.9, 10)
                     .seed(42)
@@ -140,20 +146,31 @@ public class TrainerTest {
 
     @Test
     public void testKilledRunResumesTheSameLossCurve(@TempDir Path dir) {
-        verifyResume(dir, Device.CPU(), 1E-6);
+        verifyResume(dir, Device.CPU(), AmpMode.OFF, 1E-6);
     }
 
     @Test
     public void testKilledRunResumesOnCuda(@TempDir Path dir) {
         assumeTrue(CUDA.isAvailable());
         // The dropout masks come from the CUDA generator, which the checkpoint restores.
-        verifyResume(dir, Device.CUDA(), 1E-4);
+        verifyResume(dir, Device.CUDA(), AmpMode.OFF, 1E-4);
     }
 
-    private static void verifyResume(Path dir, Device device, double tolerance) {
+    @Test
+    public void testKilledFp16RunResumesWithItsGradientScale(@TempDir Path dir) {
+        verifyResume(dir, Device.CPU(), AmpMode.FP16, 1E-6);
+    }
+
+    @Test
+    public void testKilledFp16RunResumesOnCuda(@TempDir Path dir) {
+        assumeTrue(CUDA.isAvailable());
+        verifyResume(dir, Device.CUDA(), AmpMode.FP16, 1E-3);
+    }
+
+    private static void verifyResume(Path dir, Device device, AmpMode amp, double tolerance) {
         FitResult whole;
         List<Float> expected;
-        try (var run = new Run(1, dir.resolve("whole"), device); var train = data(2); var test = data(2)) {
+        try (var run = new Run(1, dir.resolve("whole"), device, amp); var train = data(2); var test = data(2)) {
             whole = run.trainer.fit(train, test, new Accuracy());
             expected = weights(run.net);
         }
@@ -165,13 +182,13 @@ public class TrainerTest {
         assertFalse(whole.stoppedEarly());
 
         Path checkpoints = dir.resolve("killed");
-        try (var run = new Run(1, checkpoints, device); var train = data(2); var test = data(2)) {
+        try (var run = new Run(1, checkpoints, device, amp); var train = data(2); var test = data(2)) {
             run.kill.at = 16;   // after the checkpoint of step 14, in the middle of an epoch
             assertThrows(IllegalStateException.class, () -> run.trainer.fit(train, test, new Accuracy()));
         }
 
         // Another initialization and shuffling seed: everything comes from the checkpoint.
-        try (var run = new Run(7, checkpoints, device); var train = data(8); var test = data(8)) {
+        try (var run = new Run(7, checkpoints, device, amp); var train = data(8); var test = data(8)) {
             run.trainer.resume(checkpoints);
             var rest = run.trainer.fit(train, test, new Accuracy());
             assertEquals(30, rest.steps());

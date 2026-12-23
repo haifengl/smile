@@ -34,6 +34,14 @@ public enum DeviceType {
     /** The native {@code ST_DeviceType} code. */
     final int code;
 
+    /**
+     * Returns the code of this device type in the native library.
+     * @return the {@code ST_DeviceType} value.
+     */
+    public int code() {
+        return code;
+    }
+
     /** Constructor. */
     DeviceType(int code) {
         this.code = code;

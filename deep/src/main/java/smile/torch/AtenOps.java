@@ -293,4 +293,5 @@ public final class AtenOps {
     public static final String RNN_TANH_DATA = "aten::rnn_tanh.data";
     public static final String RNN_RELU_DATA = "aten::rnn_relu.data";
     public static final String PAD_PACKED_SEQUENCE = "aten::_pad_packed_sequence";
+    public static final String AMP_UNSCALE_ = "aten::_amp_foreach_non_finite_check_and_unscale_";
 }

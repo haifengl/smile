@@ -608,6 +608,29 @@ def packed():
     return out
 
 
+def amp():
+    """The GradScaler sequence with forced overflows; AmpTest mirrors this."""
+    g = torch.Generator().manual_seed(41)
+    x = torch.rand((12, 8), generator=g) * 2 - 1
+    x[2, 0] = float("inf")
+    x[7, 3] = float("inf")
+    w = (torch.rand(8, generator=g) * 2 - 1).requires_grad_()
+    out = {"x": x, "w0": w.detach().clone()}
+    optimizer = torch.optim.SGD([w], lr=0.05, momentum=0.9)
+    scaler = torch.amp.GradScaler("cpu", init_scale=1024, growth_factor=2, backoff_factor=0.5, growth_interval=3)
+    scales, weights = [], []
+    for row in x:
+        optimizer.zero_grad()
+        scaler.scale((w * row).sum().pow(2)).backward()
+        scaler.step(optimizer)
+        scaler.update()
+        scales.append(scaler.get_scale())
+        weights.append(w.detach().clone())
+    out["scales"] = torch.tensor(scales)
+    out["weights"] = torch.stack(weights)
+    return out
+
+
 if __name__ == "__main__":
     OUT.mkdir(parents=True, exist_ok=True)
     save_file(ops(), OUT / "ops.safetensors", metadata={"torch": torch.__version__})
@@ -618,5 +641,6 @@ if __name__ == "__main__":
     save_file(functional_ops(), OUT / "functional_ops.safetensors", metadata={"torch": torch.__version__})
     save_file(layers(), OUT / "layers.safetensors", metadata={"torch": torch.__version__})
     save_file(packed(), OUT / "packed.safetensors", metadata={"torch": torch.__version__})
+    save_file(amp(), OUT / "amp.safetensors", metadata={"torch": torch.__version__})
     (OUT / "module_names.txt").write_text(module_names())
     print(f"wrote {OUT} with torch {torch.__version__}")

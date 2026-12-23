@@ -34,6 +34,9 @@ import smile.deep.data.DataLoaderState;
 import smile.deep.data.Resumable;
 import smile.deep.layer.Layer;
 import smile.deep.metric.Metric;
+import smile.deep.amp.AmpMode;
+import smile.deep.amp.Autocast;
+import smile.deep.amp.GradScaler;
 import smile.deep.optim.GradClip;
 import smile.deep.optim.LBFGS;
 import smile.deep.optim.ModelEma;
@@ -44,6 +47,7 @@ import smile.deep.optim.lr.StepUnit;
 import smile.util.AutoScope;
 import smile.deep.tensor.Device;
 import smile.deep.tensor.DeviceType;
+import smile.deep.tensor.ScalarType;
 import smile.deep.tensor.Tensor;
 
 /**
@@ -85,6 +89,7 @@ public final class Trainer<B extends Batch> implements AutoCloseable {
     private final TrainStep<B> trainStep;
     private final List<Callback> callbacks;
     private final ModelEma ema;
+    private final GradScaler scaler;
     private final Context context = new Context();
     private Metric[] metrics = new Metric[0];
     private Path resumeFrom;
@@ -107,6 +112,7 @@ public final class Trainer<B extends Batch> implements AutoCloseable {
         this.scheduler = builder.scheduler;
         this.trainStep = builder.step;
         this.callbacks = List.copyOf(builder.callbacks);
+        this.scaler = builder.amp == AmpMode.FP16 ? new GradScaler() : null;
         this.ema = builder.emaDecay < 0 ? null : new ModelEma(model, builder.emaDecay, builder.emaTau);
     }
 
@@ -208,12 +214,12 @@ public final class Trainer<B extends Batch> implements AutoCloseable {
                 pending++;
                 epochDone = !batches.hasNext();
                 boolean update = pending == config.accumulate || epochDone;
-                trainOn(batch, update);
+                boolean applied = trainOn(batch, update);
                 if (!update) continue;
 
                 pending = 0;
                 step++;
-                if (scheduler != null && scheduler.unit() == StepUnit.BATCH) scheduler.step();
+                if (applied && scheduler != null && scheduler.unit() == StepUnit.BATCH) scheduler.step();
                 if (step % config.logEvery == 0) log();
 
                 evaluationDue |= config.evalUnit == StepUnit.BATCH && step % config.evalEvery == 0;
@@ -270,7 +276,8 @@ public final class Trainer<B extends Batch> implements AutoCloseable {
 
     /** Runs the forward and backward pass of a batch, and the optimizer if it is due. */
     @SuppressWarnings("unchecked")
-    private void trainOn(B batch, boolean update) {
+    private boolean trainOn(B batch, boolean update) {
+        boolean applied = update;
         try (batch; B placed = (B) batch.to(context.device(), true)) {
             AutoScope scope = new AutoScope();
             Tensor.push(scope);
@@ -280,7 +287,7 @@ public final class Trainer<B extends Batch> implements AutoCloseable {
                     Tensor[] last = new Tensor[1];
                     hostLoss += optimizer.step(() -> {
                         optimizer.zeroGrad();
-                        Tensor loss = trainStep.loss(context, placed);
+                        Tensor loss = loss(placed);
                         loss.backward();
                         clip();
                         last[0] = loss.detach();
@@ -291,12 +298,9 @@ public final class Trainer<B extends Batch> implements AutoCloseable {
                     optimizer.zeroGrad();
                     if (ema != null) ema.update(model);
                 } else {
-                    Tensor loss = trainStep.loss(context, placed);
-                    if (config.accumulate == 1) {
-                        loss.backward();
-                    } else {
-                        loss.mul(1.0f / config.accumulate).backward();
-                    }
+                    Tensor loss = loss(placed);
+                    Tensor share = config.accumulate == 1 ? loss : loss.mul(1.0f / config.accumulate);
+                    (scaler == null ? share : scaler.scale(share)).backward();
 
                     Tensor value = loss.detach();
                     Tensor sum = lossSum == null ? value.detach() : lossSum.add(value);
@@ -307,15 +311,35 @@ public final class Trainer<B extends Batch> implements AutoCloseable {
                     callbacks.forEach(c -> c.onBatchEnd(context, value));
 
                     if (update) {
+                        if (scaler != null) scaler.unscale(optimizer);
                         clip();
-                        optimizer.step();
+                        if (scaler == null) {
+                            optimizer.step();
+                        } else {
+                            applied = scaler.step(optimizer);
+                            scaler.update();
+                        }
                         optimizer.zeroGrad();
-                        if (ema != null) ema.update(model);
+                        if (applied && ema != null) ema.update(model);
                     }
                 }
             } finally {
                 Tensor.pop();
             }
+        }
+        return applied;
+    }
+
+    /** The mixed precision region of a forward pass, or null for full precision. */
+    private Autocast autocast() {
+        if (config.amp == AmpMode.OFF) return null;
+        return Autocast.enable(context.device().type(),
+                config.amp == AmpMode.BF16 ? ScalarType.BFloat16 : ScalarType.Half);
+    }
+
+    private Tensor loss(B batch) {
+        try (Autocast autocast = autocast()) {
+            return trainStep.loss(context, batch);
         }
     }
 
@@ -388,6 +412,7 @@ public final class Trainer<B extends Batch> implements AutoCloseable {
         try (var guard = Tensor.noGradGuard()) {
             for (B batch : data) {
                 try (batch; B placed = (B) batch.to(context.device(), true);
+                     Autocast autocast = autocast();
                      Tensor loss = trainStep.evaluate(context, placed, metrics)) {
                     if (loss == null) continue;
                     Tensor next = sum == null ? loss.detach() : sum.add(loss);
@@ -425,6 +450,7 @@ public final class Trainer<B extends Batch> implements AutoCloseable {
                     "batch_size", position.batchSize(), "epoch", position.epoch(), "batch", position.batch()));
         }
         if (scheduler != null) state.put("scheduler", scheduler.state());
+        if (scaler != null) state.put("scaler", scaler.state());
         List<Map<String, Object>> saved = new ArrayList<>();
         for (Callback callback : callbacks) {
             saved.add(Map.of("class", callback.getClass().getName(), "state", callback.state()));
@@ -506,6 +532,11 @@ public final class Trainer<B extends Batch> implements AutoCloseable {
                 throw new IllegalArgumentException("The trainer and the checkpoint differ in having a scheduler");
             }
             if (scheduler != null) scheduler.loadState((Map<String, String>) state.get("scheduler"));
+
+            if ((scaler == null) != (state.get("scaler") == null)) {
+                throw new IllegalArgumentException("The trainer and the checkpoint differ in using FP16");
+            }
+            if (scaler != null) scaler.loadState((Map<String, String>) state.get("scaler"));
 
             if ((ema == null) != (state.get("ema_updates") == null)) {
                 throw new IllegalArgumentException("The trainer and the checkpoint differ in having EMA");
@@ -603,6 +634,7 @@ public final class Trainer<B extends Batch> implements AutoCloseable {
         private int epochs = 0;
         private long maxSteps = Long.MAX_VALUE;
         private int accumulate = 1;
+        private AmpMode amp = AmpMode.OFF;
         private double gradClipNorm = 0;
         private double emaDecay = -1;
         private double emaTau = 0;
@@ -682,6 +714,19 @@ public final class Trainer<B extends Batch> implements AutoCloseable {
         public Builder<B> maxSteps(long maxSteps) {
             if (maxSteps <= 0) throw new IllegalArgumentException("maxSteps must be positive: " + maxSteps);
             this.maxSteps = maxSteps;
+            return this;
+        }
+
+        /**
+         * Trains in mixed precision. The forward pass and the loss run under
+         * {@link Autocast}, and FP16 also scales the gradients, skipping the
+         * optimizer step (and the scheduler and the average) when they overflow.
+         * The parameters stay in FP32.
+         * @param mode the mixed precision.
+         * @return this builder.
+         */
+        public Builder<B> amp(AmpMode mode) {
+            this.amp = Objects.requireNonNull(mode);
             return this;
         }
 
@@ -827,6 +872,9 @@ public final class Trainer<B extends Batch> implements AutoCloseable {
             }
             if (scheduler != null && scheduler.optimizer() != optimizer) {
                 throw new IllegalArgumentException("The scheduler schedules another optimizer");
+            }
+            if (optimizer instanceof LBFGS && amp == AmpMode.FP16) {
+                throw new IllegalArgumentException("LBFGS doesn't support FP16");
             }
             if (optimizer instanceof LBFGS && accumulate > 1) {
                 throw new IllegalArgumentException("LBFGS doesn't support gradient accumulation");
