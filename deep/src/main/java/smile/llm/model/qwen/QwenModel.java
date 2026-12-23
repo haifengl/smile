@@ -99,6 +99,8 @@ public class QwenModel extends LayerBlock {
     DeltaNetStatePool deltaNetStatePool;
     /** Per-rank CUDA graph session for uniform decode (Phase 2c/2d). */
     DecodeCudaGraphSession decodeGraphSession;
+    /** The FlashInfer plan epoch at which the current decode graph warmup started. */
+    private long decodeGraphPlanEpoch;
     /** Prefetched graph for the next {@code numPages} bucket (Phase 2e). */
     DecodeCudaGraphSession decodeGraphPrefetchSession;
     int prefetchTargetBatch = -1;
@@ -1102,6 +1104,11 @@ public class QwenModel extends LayerBlock {
                 return decodeGraphLogitsBuf;
             }
 
+            // A new cohort drops the decode plan; a warmup before that doesn't count.
+            if (decodeGraphPlanEpoch != kvCachePool.flashInferPlanEpoch()) {
+                decodeGraphPlanEpoch = kvCachePool.flashInferPlanEpoch();
+                decodeGraphSession.restartWarmup();
+            }
             boolean capture = decodeGraphSession.shouldCapture(batch, numPages, tpRank);
             if (capture) {
                 if (decodeGraphLogitsBuf == null) {

@@ -70,6 +70,16 @@ public final class DecodeCudaGraphSession implements AutoCloseable {
     }
 
     /**
+     * Starts the eager warmup of the current bucket over, if it has no graph yet. Call this
+     * when state that the warmup steps built for the capture has been dropped.
+     */
+    public void restartWarmup() {
+        if (!ready) {
+            warmupRemaining = DecodeCudaGraph.warmupSteps();
+        }
+    }
+
+    /**
      * Marks one eager warmup step for the current bucket.
      *
      * @param batch    decode batch size.

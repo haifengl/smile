@@ -142,7 +142,8 @@ static bool decode_cuda_graph_env() {
     static int cached = -1;
     if (cached < 0) {
         const char *env = std::getenv("SMILE_DECODE_CUDA_GRAPH");
-        cached = (env != nullptr && env[0] == '1' && env[1] == '\0') ? 1 : 0;
+        // Default on; SMILE_DECODE_CUDA_GRAPH=0 disables (must match DecodeCudaGraph.java).
+        cached = (env != nullptr && env[0] == '0' && env[1] == '\0') ? 0 : 1;
     }
     return cached != 0;
 }

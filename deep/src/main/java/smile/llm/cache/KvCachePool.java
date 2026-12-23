@@ -183,6 +183,8 @@ public class KvCachePool implements AutoCloseable {
 
     /** When true, B=1 decode uses a stable GPU KV index buffer for CUDA graph capture. */
     private boolean decodeGraphBuffers;
+    /** Counts the times the FlashInfer decode plan was dropped. */
+    private long flashInferPlanEpoch;
     /** Reused KV slot index {@code [1]} for graph decode {@link #put}. */
     private Tensor decodeKvIndexBuf;
 
@@ -2059,10 +2061,21 @@ public class KvCachePool implements AutoCloseable {
      * @return CSR metadata; caller owns and must close.
      */
     /**
+     * Returns how many times the cached FlashInfer decode plan was dropped. A CUDA graph
+     * capture needs the eager warmup steps of its bucket to run after the last drop.
+     *
+     * @return the plan epoch.
+     */
+    public long flashInferPlanEpoch() {
+        return flashInferPlanEpoch;
+    }
+
+    /**
      * Releases step-scoped FlashInfer metadata (if any). Called automatically
      * at the start of each {@link #activateStep}.
      */
     public void clearStepFlashInferMetadata() {
+        flashInferPlanEpoch++;
         if (flashInferWorkspace != null) {
             flashInferWorkspace.invalidateRuntimeCache();
             // The verify plan is content-independent (split-KV disabled) and the graph reads its own
