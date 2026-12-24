@@ -252,6 +252,39 @@ public class OidcSpiAndSecurityUnitTest {
         assertEquals(0, cleared.getMaxAge());
     }
 
+    /**
+     * Post-login redirects must stay path-only: whatever a client puts in the
+     * return cookie (or the {@code return_to} query), the resulting
+     * {@code Location} target is one of the four same-origin SPA constants and
+     * never an absolute or protocol-relative URI. Guards against the
+     * CodeQL "untrusted URL redirection" pattern returning via an
+     * origin-prefixed redirect.
+     */
+    @Test
+    public void testPostLoginUriIsAlwaysPathOnlySpaRoute() {
+        List<String> allowed = List.of(
+                OAuthReturnPath.INFER, OAuthReturnPath.INFER_PATH,
+                OAuthReturnPath.CHAT, OAuthReturnPath.MODELS);
+        List<String> adversarial = List.of(
+                "", "   ",
+                "https://evil.com", "http://evil.com/chat/",
+                "//evil.com", "/\\evil.com", "..", "/../secret",
+                "/chat?next=//evil.com", "/chat#//evil.com",
+                "chat", "/unknown/route", "%2F%2Fevil.com");
+        // List.of rejects null elements, but the null return cookie is a real
+        // input path (no cookie set) and must fall back to the chat route.
+        assertTrue(allowed.contains(AuthResource.postLoginUri(null).toString()));
+        for (String raw : adversarial) {
+            URI location = AuthResource.postLoginUri(raw);
+            assertTrue(allowed.contains(location.toString()),
+                    () -> "unexpected post-login redirect target for input <" + raw + ">: " + location);
+            assertFalse(location.isAbsolute(),
+                    () -> "post-login redirect must not be absolute for input <" + raw + ">: " + location);
+            assertFalse(location.toString().startsWith("//"),
+                    () -> "post-login redirect must not be protocol-relative for input <" + raw + ">: " + location);
+        }
+    }
+
     @Test
     public void testBlobNamespaceResolverSupportsOidcUsers() {
         BlobNamespaceResolver resolver = new BlobNamespaceResolver();
