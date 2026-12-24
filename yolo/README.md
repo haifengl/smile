@@ -62,3 +62,21 @@ var segmenter = YoloModels.segment(Path.of("yolo26n-seg.safetensors"), config);
 
 `smile.vision.yolo.eval` computes average precision for boxes, masks, rotated boxes and keypoints,
 classification accuracy, mean IoU and the depth errors.
+
+## Tools
+
+The Python scripts in [tools](tools) are AGPL-3.0 like the rest of this module and use the
+`ultralytics` package, which you install yourself. They download nothing. Loading a `.pt`
+file runs code stored in it, so use only checkpoints that you trust.
+
+```shell
+# .pt to .safetensors for the LibTorch backend
+python tools/convert.py yolo26n.pt
+
+# Expected outputs of the integration tests, from DIR/models/yolo26n*.pt
+python tools/reference.py DIR --aerial-image boats.jpg
+```
+
+The integration tests run when `SMILE_YOLO_DIR` is set to `DIR`. `DIR/models` needs the
+`.pt`, `.onnx` and `.safetensors` files of the seven nano models, and of `yolo26s` for
+detection.
