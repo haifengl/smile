@@ -15,8 +15,8 @@
 # along with SMILE YOLO. If not, see <https://www.gnu.org/licenses/>.
 """Records the ultralytics outputs that the SMILE YOLO integration tests compare against.
 
-Reads DIR/models/yolo26n*.pt and writes DIR/reference/. Set SMILE_YOLO_DIR to
-DIR to run the tests. Needs the ultralytics package; loading a .pt file runs
+Reads DIR/models/yolo26n*.pt and writes DIR/reference/. The tests use
+DIR = model/yolo. Needs the ultralytics package; loading a .pt file runs
 code stored in it, so use only checkpoints that you trust.
 """
 import argparse

@@ -71,12 +71,13 @@ file runs code stored in it, so use only checkpoints that you trust.
 
 ```shell
 # .pt to .safetensors for the LibTorch backend
-python tools/convert.py yolo26n.pt
+python tools/convert.py model/yolo/models/*.pt
 
-# Expected outputs of the integration tests, from DIR/models/yolo26n*.pt
-python tools/reference.py DIR --aerial-image boats.jpg
+# Expected outputs of the integration tests, from model/yolo/models/yolo26n*.pt
+python tools/reference.py model/yolo --aerial-image boats.jpg
 ```
 
-The integration tests run when `SMILE_YOLO_DIR` is set to `DIR`. `DIR/models` needs the
-`.pt`, `.onnx` and `.safetensors` files of the seven nano models, and of `yolo26s` for
-detection.
+The integration tests read `model/yolo` under the SMILE root directory (git-ignored) and are
+skipped without it. `model/yolo/models` needs the `.pt`, `.onnx` and `.safetensors` files of
+the seven nano models and the `yolo26s` `.pt`, `.onnx` and `.safetensors` for detection;
+`model/yolo/reference` is written by the script above.

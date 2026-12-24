@@ -34,15 +34,15 @@ import static org.junit.jupiter.api.Assertions.*;
 
 /**
  * Runs the official nano models and compares with outputs recorded from the
- * reference implementation. Needs {@code SMILE_YOLO_DIR} with {@code models/}
+ * reference implementation. Needs {@code model/yolo} with {@code models/}
  * and {@code reference/}; skipped otherwise.
  */
 @Tag("integration")
 public class OnnxReferenceTest {
     private static Path dir() {
-        String dir = System.getenv("SMILE_YOLO_DIR");
-        Assumptions.assumeTrue(dir != null && Files.isDirectory(Path.of(dir, "models")), "SMILE_YOLO_DIR is not set");
-        return Path.of(dir);
+        Path dir = Path.of("model/yolo");
+        Assumptions.assumeTrue(Files.isDirectory(dir.resolve("models")), "model/yolo/models is not found");
+        return dir;
     }
 
     private static Path model(String suffix) {

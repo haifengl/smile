@@ -36,7 +36,7 @@ import static org.junit.jupiter.api.Assertions.*;
 
 /**
  * Runs the same weights through ONNX Runtime and LibTorch on the same input and
- * compares the outputs. Needs {@code SMILE_YOLO_DIR} with the official nano
+ * compares the outputs. Needs {@code model/yolo} with the official nano
  * models as {@code .onnx} and converted {@code .safetensors}; skipped otherwise.
  * A GPU computes convolutions in reduced precision (TF32 on Ampere), so CUDA
  * results are held to wider tolerances.
@@ -44,9 +44,8 @@ import static org.junit.jupiter.api.Assertions.*;
 @Tag("integration")
 public class CrossBackendParityTest {
     private static void check(String suffix, String image, Device device) throws IOException {
-        String dir = System.getenv("SMILE_YOLO_DIR");
-        Assumptions.assumeTrue(dir != null && Files.isDirectory(Path.of(dir, "models")), "SMILE_YOLO_DIR is not set");
-        Path root = Path.of(dir);
+        Path root = Path.of("model/yolo");
+        Assumptions.assumeTrue(Files.isDirectory(root.resolve("models")), "model/yolo/models is not found");
         var config = YoloConfig.builder().device(device).build();
         try (var onnx = new OnnxYoloBackend(root.resolve("models/yolo26" + suffix + ".onnx"), config);
              var torch = new TorchYoloBackend(root.resolve("models/yolo26" + suffix + ".safetensors"), config)) {
