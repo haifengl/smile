@@ -72,6 +72,18 @@ Business Source License 1.1 (BSL 1.1).
     License version 3.0 (AGPLv3) or later.
 
 ==============================================================================
+4. SMILE YOLO (AGPLv3 only)
+==============================================================================
+
+SMILE YOLO (`yolo`) is licensed solely under the GNU Affero General Public
+License version 3 (AGPLv3) or later. It is not offered under a commercial
+license. The commercial licenses described below, including their freedom from
+copyleft obligations and their intellectual-property indemnity, do not cover it.
+
+SMILE neither bundles nor downloads YOLO model weights, which are subject to
+the terms of their respective owners.
+
+==============================================================================
 Commercial Licensing, Procurement, and Support
 ==============================================================================
 

@@ -1,0 +1,64 @@
+# SMILE YOLO (`smile.vision.yolo`)
+
+YOLO26 computer vision on top of [SMILE Deep](../deep/README.md).
+
+## License
+
+This module is licensed under the **GNU Affero General Public License version 3 or later**
+([LICENSE](LICENSE)). Unlike the rest of SMILE, no commercial license is offered for it. If you let users interact over a network with a modified version,
+section 13 of the AGPL requires you to offer them its source code.
+
+The code is written in Java for SMILE and contains no Ultralytics source code. SMILE
+neither bundles nor downloads model weights. Weights have their own terms: the official
+pre-trained YOLO26 weights are offered by Ultralytics under AGPL-3.0 or their Enterprise
+license.
+
+## Usage
+
+Seven tasks behind one API: detection, instance segmentation, classification, pose, oriented
+boxes, semantic segmentation and depth. Give a local `.onnx` export (ONNX Runtime) or
+`.safetensors` weights (LibTorch).
+
+```java
+try (var detector = YoloModels.detect(Path.of("yolo26n.onnx"))) {
+    DetectionResult result = detector.predict(Path.of("street.jpg"));
+    for (Detection d : result.detections()) {
+        System.out.println(d.label() + " " + d.confidence() + " " + d.box());
+    }
+    BufferedImage annotated = YoloVisualizer.draw(ImageIO.read(new File("street.jpg")), result);
+}
+```
+
+Options such as the confidence threshold, device and precision are in `YoloConfig`:
+
+```java
+var config = YoloConfig.builder()
+        .confidenceThreshold(0.3f)
+        .device(Device.CUDA())
+        .build();
+var segmenter = YoloModels.segment(Path.of("yolo26n-seg.safetensors"), config);
+```
+
+| Task | Factory | Result |
+|------|---------|--------|
+| Detection | `YoloModels.detect` | boxes |
+| Instance segmentation | `YoloModels.segment` | boxes and masks (`toFullMask()` on demand) |
+| Classification | `YoloModels.classify` | top classes and all probabilities |
+| Pose | `YoloModels.pose` | boxes and keypoints |
+| Oriented boxes | `YoloModels.obb` | rotated boxes |
+| Semantic segmentation | `YoloModels.semantic` | class of every pixel |
+| Depth | `YoloModels.depth` | depth of every pixel |
+
+### Model files
+
+- `.onnx`: the metadata keys `task`, `names`, `imgsz`, `end2end` and `kpt_shape` of the common
+  exports are read. Without `task`, set it in `YoloConfig`.
+- `.safetensors`: the tensor names of the checkpoint (`model.0.conv.weight`, ...) with the
+  metadata keys `yolo.task`, `yolo.names` (JSON), `yolo.input_size` (`height,width`),
+  `yolo.end2end` and, for pose, `yolo.kpt_shape`. The network is built from the weight shapes, so
+  every model size loads. Only the non-maximum-suppression-free heads are run.
+
+### Evaluation
+
+`smile.vision.yolo.eval` computes average precision for boxes, masks, rotated boxes and keypoints,
+classification accuracy, mean IoU and the depth errors.

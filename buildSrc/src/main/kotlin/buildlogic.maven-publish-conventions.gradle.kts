@@ -25,11 +25,13 @@ publishing {
             }
             pom {
                 val isServeModule = project.path.startsWith(":serve")
+                // YOLO is AGPL only: no commercial license is offered for it.
+                val isYoloModule = project.path == ":yolo"
                 name = "${rootProject.name}-${project.name}"
                 description = "Statistical Machine Intelligence and Learning Engine"
                 url = "https://www.aihalo.dev/"
                 licenses {
-                    if (isServeModule) {
+                    if (isServeModule || isYoloModule) {
                         license {
                             name = "AGPL-3.0-or-later"
                             url = "https://www.gnu.org/licenses/agpl-3.0.html"
@@ -42,11 +44,13 @@ publishing {
                             distribution = "repo"
                         }
                     }
-                    license {
-                        name = "LicenseRef-SMILE-Commercial"
-                        url = "https://www.aihalo.dev/licensing.html"
-                        distribution = "repo"
-                        comments = "Commercial and OEM licenses available through HALO.AI LLC (sales@aihalo.dev)"
+                    if (!isYoloModule) {
+                        license {
+                            name = "LicenseRef-SMILE-Commercial"
+                            url = "https://www.aihalo.dev/licensing.html"
+                            distribution = "repo"
+                            comments = "Commercial and OEM licenses available through HALO.AI LLC (sales@aihalo.dev)"
+                        }
                     }
                 }
                 developers {

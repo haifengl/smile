@@ -27,5 +27,5 @@ if (providers.gradleProperty("chatOnly").isPresent) {
 } else if (providers.gradleProperty("serveOnly").isPresent) {
     include("base", "core", "deep", "serve")
 } else {
-    include("base", "core", "deep", "nlp", "plot", "spark", "kotlin", "serve", "chat", "studio")
+    include("base", "core", "deep", "yolo", "nlp", "plot", "spark", "kotlin", "serve", "chat", "studio")
 }

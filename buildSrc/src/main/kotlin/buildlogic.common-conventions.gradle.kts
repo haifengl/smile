@@ -63,6 +63,7 @@ tasks.withType<Jar>().all {
     val moduleLicense = when {
         project.path.startsWith(":serve") -> rootProject.file("serve/LICENSE")
         project.path == ":studio" -> rootProject.file("studio/LICENSE")
+        project.path == ":yolo" -> rootProject.file("yolo/LICENSE")
         else -> rootProject.file("LICENSE")
     }
     from(moduleLicense) {

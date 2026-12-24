@@ -213,7 +213,7 @@ lazy val root = project.in(file("."))
   .settings(
     (JavaUnidoc / unidoc / unidocProjectFilter) := inAnyProject -- inProjects(json, scalaModule, kotlinModule, studio)
   )
-  .aggregate(core, base, nlp, deep, plot, json, scalaModule, spark, kotlinModule, studio)
+  .aggregate(core, base, nlp, deep, yolo, plot, json, scalaModule, spark, kotlinModule, studio)
 
 lazy val base = project.in(file("base"))
   .settings(javaSettings*)
@@ -225,6 +225,17 @@ lazy val core = project.in(file("core"))
 lazy val deep = project.in(file("deep"))
   .settings(javaSettings*)
   .dependsOn(base)
+
+// AGPL-3.0 only (see yolo/LICENSE). Modules that are not AGPL, such as studio,
+// must not depend on it.
+lazy val yolo = project.in(file("yolo"))
+  .settings(javaSettings*)
+  .settings(
+    licenses := List(
+      "AGPL-3.0-or-later" -> uri("https://www.gnu.org/licenses/agpl-3.0.html")
+    )
+  )
+  .dependsOn(deep)
 
 lazy val nlp = project.in(file("nlp"))
   .settings(javaSettings*)

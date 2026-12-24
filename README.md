@@ -165,6 +165,7 @@ the module overview, or drill into individual topic guides.
 | [VISION.md](deep/VISION.md) | `smile.vision` — transforms, `ImageDataset`, EfficientNet-V2, ImageNet labels |
 | [ONNX.md](deep/ONNX.md) | ONNX Runtime inference (`smile.onnx`) — sessions, tensors, execution providers |
 | [ONNX_GENAI.md](deep/ONNX_GENAI.md) | ONNX Runtime GenAI (`smile.onnx.genai`) — generate loop, chat model, multimodal |
+| [YOLO](yolo/README.md) | `smile.vision.yolo` (separate AGPL module) — YOLO26 detection, segmentation, pose and more |
 
 The `deep/README.md` covers:
 - **`smile.deep.tensor`** — Tensor factory, indexing, arithmetic, AutoScope memory management, dtype/device
@@ -449,6 +450,7 @@ SMILE is always free for open-source projects, personal learning, and academic r
 |---|---|---|
 | **Core Engine** (`base`, `core`, `nlp`, `deep`, `plot`, `kotlin`, `scala`) | **GPLv3** — Free for open-source projects, personal learning, and academic research | Commercial / OEM license to embed and ship in proprietary products without GPLv3 source-disclosure obligations |
 | **SMILE Serve** (`serve`) | **AGPLv3** — Free for open-source use (subject to §13 network source disclosure) | Commercial license for proprietary and production deployments without AGPLv3 copyleft obligations |
+| **SMILE YOLO** (`yolo`) | **AGPLv3** only — see [yolo/README.md](yolo/README.md) | Not offered |
 | **SMILE Agent Studio** (`studio`) | **BSL 1.1** — Free for personal learning, academic research, and non-production evaluation (converts to AGPLv3 after 4 years) | Commercial license required for commercial production use |
 
 See [LICENSE](https://github.com/haifengl/smile/blob/master/LICENSE) for full terms. For commercial licensing and enterprise support, visit **[aihalo.dev/licensing.html](https://www.aihalo.dev/licensing.html)** or contact **sales@aihalo.dev**.
