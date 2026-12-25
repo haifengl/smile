@@ -829,6 +829,21 @@ would lose their draft history) and later arrivals decode plainly; in **threshol
 the steps when at most N are decoding and decode plainly together otherwise (a Qwen4 request that decoded plainly takes one plain
 token per round afterwards). `1` speculates only for a lone request; raise the value only after measuring your workload.
 
+**Adding a model family.** `ChatService` starts every model with the speculative flag set from `smile.chat.speculative`
+(`true` by default), whether or not the model can speculate. A flagged request leaves the batched decode path, so a model
+without a draft head then decodes one request at a time, with no error. A new family must therefore check "do I actually
+have a draft head?" and override the flag in `ChatService.finishModelSetup`:
+
+```java
+} else if (model instanceof NewModel newModel) {
+    this.speculative = config.speculative() && newModel.hasDraft();  // false if the family never speculates
+}
+```
+
+Check the checkpoint, not only the family: a Qwen checkpoint may come without MTP weights (MiniCPM-OCR). To verify, load such
+a checkpoint, confirm that the start-up log says `Speculation: off`, and confirm that concurrent requests run faster in
+aggregate than one at a time.
+
 ## 3. Building and Running
 
 All commands use the Gradle wrapper from the project root.
