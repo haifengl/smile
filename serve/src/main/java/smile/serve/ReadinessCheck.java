@@ -22,7 +22,7 @@ import smile.serve.model.ModelKind;
  *
  * <p>Reports UP only when the server can actually answer inference requests,
  * i.e. at least one SMILE or ONNX model is in the {@code ACTIVE} state, or a
- * chat model is loaded. A server whose every model has been unloaded (or is
+ * chat or speech-to-text model is loaded. A server whose every model has been unloaded (or is
  * draining) reports DOWN, so load balancers and benchmark harnesses stop
  * routing to it.
  *
@@ -69,7 +69,7 @@ public class ReadinessCheck implements HealthCheck {
         long activeOnnx = onnxService.allModels().stream()
                 .filter(m -> m.state() == OnnxModel.State.ACTIVE).count();
         long llm = catalog.list().stream()
-                .filter(m -> m.kind() == ModelKind.LLM).count();
+                .filter(m -> m.kind() == ModelKind.LLM || m.kind() == ModelKind.ASR).count();
         long quarantined = catalog.listQuarantined().size();
 
         HealthCheckResponseBuilder builder = HealthCheckResponse.named(NAME);

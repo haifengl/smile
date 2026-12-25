@@ -75,6 +75,32 @@ SMILE Serve (`serve/`) is a **pure stateless inference engine** with zero databa
 
 ---
 
+## Speech to Text
+
+Set `smile.asr.model` to a Whisper large-v3 checkpoint directory or Hugging Face repository id to serve
+`POST /v1/audio/transcriptions`, compatible with the OpenAI API. It runs on one GPU (`smile.asr.device`) in float16.
+
+```sh
+curl http://localhost:8080/v1/audio/transcriptions -F model=openai/whisper-large-v3 -F file=@speech.wav
+```
+
+| Field | Values |
+|---|---|
+| `file` | required. **WAV only** (PCM or float, any rate and channels); up to 25 MB and 30 minutes |
+| `model` | required; the served model |
+| `language` | ISO 639 code; detected if absent |
+| `prompt` | earlier text or words to expect |
+| `response_format` | `json` (default), `text`, `verbose_json`, `srt`, `vtt` |
+| `temperature` | only `0` |
+| `stream` | `true` sends `transcript.text.delta` and `transcript.text.done` events; only with `json` |
+| `timestamp_granularities[]` | `segment`, with `verbose_json` |
+
+Requests that arrive while the model is busy are then transcribed together, up to `smile.asr.max-batch-size` (8) 30-second
+chunks, the oldest first and then any that fit in the room left; a streaming request is transcribed alone. Up to `smile.asr.max-pending` (32) requests are admitted and more get
+429. A recording over 30 seconds is cut at quiet points. A decode stuck repeating a phrase is retried, except when streaming, where the
+text has already been sent. Silence may produce invented text. In `verbose_json`, `language` is the ISO 639 code.
+`/v1/audio/translations` and word timestamps are not supported.
+
 ## 1. Quick Start
 
 ### 1.1 Run with Docker

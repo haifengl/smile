@@ -308,4 +308,15 @@ public class ChatServiceTest {
         assertEquals(1, placement.dspark().tpRank());
         assertEquals(2, placement.vision().tpRank());
     }
+
+    @Test
+    public void testAWhisperCheckpointIsNotAChatModel(@org.junit.jupiter.api.io.TempDir java.nio.file.Path dir)
+            throws java.io.IOException {
+        assertFalse(ChatService.isSpeechCheckpoint(dir));
+        java.nio.file.Files.writeString(dir.resolve("config.json"), "{\"model_type\": \"llama\"}");
+        assertFalse(ChatService.isSpeechCheckpoint(dir));
+        java.nio.file.Files.writeString(dir.resolve("config.json"), "{\"model_type\": \"whisper\"}");
+        assertTrue(ChatService.isSpeechCheckpoint(dir));
+    }
 }
+

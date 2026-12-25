@@ -186,6 +186,11 @@ public class ChatService implements OpenAiModelContributor {
                 || (!localDir && looksLikeHuggingFaceRepoId(modelSpec)
                 && isBuiltinTorchFamily(modelSpec)));
 
+        // A Whisper directory has a tokenizer.json, which would pass for a Llama checkpoint.
+        if (localDir && isSpeechCheckpoint(localPath)) {
+            throw new BadRequestException("'" + modelSpec + "' is a speech-to-text model; set smile.asr.model instead");
+        }
+
         if (preferTorch) {
             logger.infof("CUDA devices detected: %d; loading builtin Torch chat model '%s'",
                     cudaDevices, modelSpec);
@@ -514,6 +519,13 @@ public class ChatService implements OpenAiModelContributor {
         return Files.isRegularFile(checkpointDir.resolve("tokenizer.model"))
                 || Files.isRegularFile(checkpointDir.resolve("original").resolve("tokenizer.model"))
                 || Files.isRegularFile(checkpointDir.resolve("tokenizer.json"));
+    }
+
+    /** Returns {@code true} when {@code config.json} identifies a Whisper checkpoint. */
+    static boolean isSpeechCheckpoint(Path checkpointDir) throws IOException {
+        Path config = checkpointDir.resolve("config.json");
+        return Files.isRegularFile(config) && "whisper".equals(
+                new tools.jackson.databind.ObjectMapper().readTree(config.toFile()).path("model_type").asString(""));
     }
 
     /**
