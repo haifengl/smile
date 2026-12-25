@@ -130,6 +130,41 @@ round, so that a short request does not wait for a long one to finish. Up to `sm
 requests are admitted and more get 429. GPU memory is kept after use and grows with the longest input seen: about
 17 GB after inputs of 8192 tokens. Lower `max-input-tokens` and `max-batch-tokens` to share a GPU with a chat model.
 
+## OCR
+
+[MiniCPM-OCR 1.0](https://huggingface.co/openbmb/MiniCPM-OCR-1.0) reads the text of an image through the chat API. Set
+`smile.chat.model` to a checkpoint directory or to the repository id; SMILE is checked with revision
+`883ca368d17335b9ce5aa6fef4d000ef0684fcaa`. It runs on one GPU in bfloat16. Read the model's licence before using it.
+
+```sh
+curl http://localhost:8080/v1/chat/completions -H 'Content-Type: application/json' -d @- <<EOF
+{"model": "openbmb/MiniCPM-OCR-1.0", "temperature": 0, "max_tokens": 2048, "messages": [{"role": "user", "content": [
+  {"type": "image_url", "image_url": {"url": "data:image/png;base64,$(base64 < page.png | tr -d '\n')"}},
+  {"type": "text", "text": "Text Recognition:"}]}]}
+EOF
+```
+
+The text of the message selects the task:
+
+| Text | Result |
+|---|---|
+| `Text Recognition:` | the text in reading order, as markdown |
+| `Table Recognition:` | a table in OTSL (`<fcel>`, `<nl>`, ...) |
+| `Formula Recognition:` | LaTeX |
+| `Chart Recognition:` | the data of a chart as a table |
+| `OCR:`, `Seal Recognition:`, `Spotting:` | further tasks of the model |
+
+- Use `temperature` 0.
+- `finish_reason` `length` means that the text is cut off. Raise `max_tokens` (and `smile.chat.max-seq-len`) for dense
+  pages. A model may also repeat a phrase until it reaches the limit.
+- Images must be `data:` URLs (PNG, JPEG and the other formats of Java ImageIO), up to 64 million pixels and an aspect
+  ratio of 200. A large image is cut into slices. A request body may have up to 27 MB
+  (`quarkus.http.limits.max-body-size`). `smile.serve.allow-remote-media` and `smile.serve.allow-local-media`
+  allow `http(s)` and file URLs; enable them only if every client is trusted.
+- Tools, audio and video are rejected.
+- This is page and region recognition. There is no layout detection, PDF input or document assembly: render the pages
+  of a document to images and send one request each.
+
 ## 1. Quick Start
 
 ### 1.1 Run with Docker
@@ -1854,7 +1889,7 @@ There are therefore two ways to run a chat model:
 ### 7.1 Supported Models
 
 The native path covers **Llama-3.1**, **Qwen3.8/3.5**, **MiniMax-M3.1-Flash / M3**,
-**DeepSeek-V4.1**, **GLM-5.3-Flash**, and **Inkling-2-Mini / Inkling-2-Small** checkpoints (see
+**DeepSeek-V4.1**, **GLM-5.3-Flash**, **Inkling-2-Mini / Inkling-2-Small** and [MiniCPM-OCR](#ocr) checkpoints (see
 [§2](#2-llm-decode-benchmarks) for benchmarks and
 [deep/LLM.md](../deep/LLM.md) for the implementation). Every other family is
 served through ONNX Runtime GenAI and requires only a GenAI-ready package —
@@ -2187,6 +2222,10 @@ stopping peer in-flight generations.
 Each `Message` has a `role` (`system`, `user`, `assistant`, or `tool`) and `content`.
 Assistant turns may include `tool_calls`; tool-result turns use `role: "tool"` and `tool_call_id`.
 Legacy `"ipython"` is accepted as an alias for `"tool"`.
+
+Images and videos of a message must be inline `data:` URLs. A request may name `http(s)` URLs only with
+`smile.serve.allow-remote-media=true`, and local files or `file:` URLs only with `smile.serve.allow-local-media=true`.
+Enable these only if every client is trusted: the server fetches or reads whatever the request names.
 
 #### Tool calling (Qwen3.8 / Qwen3.5 / Qwen3)
 

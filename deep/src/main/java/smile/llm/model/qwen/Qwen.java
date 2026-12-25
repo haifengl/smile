@@ -115,6 +115,8 @@ public class Qwen implements LanguageModel, AutoCloseable, smile.llm.engine.Mode
     final QwenModelArgs params;
     final QwenVisionArgs visionArgs;
     final QwenVlProcessor vlProcessor;
+    /** The image side of a model with its own vision tower; {@code null} for Qwen's. */
+    private VisionFrontEnd frontEnd;
     /** Long-lived TP worker pool; null when {@code models.length == 1}. */
     private final ExecutorService tpExecutor;
     /**
@@ -238,7 +240,7 @@ public class Qwen implements LanguageModel, AutoCloseable, smile.llm.engine.Mode
      * @return {@code true} when a vision tower is loaded.
      */
     public boolean isMultimodal() {
-        return visionArgs != null && model.visual() != null;
+        return frontEnd != null || visionArgs != null && model.visual() != null;
     }
 
     /**
@@ -248,6 +250,15 @@ public class Qwen implements LanguageModel, AutoCloseable, smile.llm.engine.Mode
      */
     public QwenVlProcessor vlProcessor() {
         return vlProcessor;
+    }
+
+    /**
+     * Returns whether the images go through the front end of another model.
+     *
+     * @return {@code true} with a vision front end.
+     */
+    public boolean hasFrontEnd() {
+        return frontEnd != null;
     }
 
     /**
@@ -279,6 +290,9 @@ public class Qwen implements LanguageModel, AutoCloseable, smile.llm.engine.Mode
         if (tpGroup != null) {
             tpGroup.close();
         }
+        if (frontEnd != null) {
+            frontEnd.close();
+        }
     }
 
     @Override
@@ -288,7 +302,7 @@ public class Qwen implements LanguageModel, AutoCloseable, smile.llm.engine.Mode
 
     @Override
     public String family() {
-        return family;
+        return frontEnd != null ? frontEnd.family() : family;
     }
 
     /**
@@ -465,6 +479,13 @@ public class Qwen implements LanguageModel, AutoCloseable, smile.llm.engine.Mode
 
     @Override
     public int[] encodeChat(Message[] dialog, smile.llm.ChatOptions options) {
+        if (frontEnd != null) {
+            try {
+                return frontEnd.process(dialog, options).inputIds();
+            } catch (IOException e) {
+                throw new IllegalArgumentException("Failed to process multimodal dialog: " + e.getMessage(), e);
+            }
+        }
         if (dialog != null) {
             for (Message m : dialog) {
                 if (m != null && m.hasMedia()) {
@@ -492,10 +513,7 @@ public class Qwen implements LanguageModel, AutoCloseable, smile.llm.engine.Mode
      */
     public QwenVlProcessor.ProcessedMultimodal processMultimodal(Message... dialog)
             throws IOException {
-        if (vlProcessor == null) {
-            throw new IllegalStateException("No VL processor (text-only checkpoint)");
-        }
-        return vlProcessor.process(dialog);
+        return processMultimodal(dialog, null);
     }
 
     /**
@@ -508,6 +526,9 @@ public class Qwen implements LanguageModel, AutoCloseable, smile.llm.engine.Mode
      */
     public QwenVlProcessor.ProcessedMultimodal processMultimodal(Message[] dialog, smile.llm.ChatOptions options)
             throws IOException {
+        if (frontEnd != null) {
+            return frontEnd.process(dialog, options);
+        }
         if (vlProcessor == null) {
             throw new IllegalStateException("No VL processor (text-only checkpoint)");
         }
@@ -650,6 +671,35 @@ public class Qwen implements LanguageModel, AutoCloseable, smile.llm.engine.Mode
                              double memFractionStatic, String kvCacheDtype, int pageSize,
                              ParallelConfig parallel, int modelLoaderThreads,
                              int speculativeRows, int speculativeDepth) throws IOException {
+        return build(checkpointDir, maxBatchSize, maxSeqLen, deviceId, memFractionStatic, kvCacheDtype,
+                pageSize, parallel, modelLoaderThreads, speculativeRows, speculativeDepth, null);
+    }
+
+    /**
+     * Loads a checkpoint whose text model is Qwen's, with the vision tower of
+     * another model if {@code frontEnd} is given. The other arguments are those
+     * of the method without it; a front end supports one device.
+     *
+     * @param checkpointDir model directory.
+     * @param maxBatchSize the most sequences in a batch.
+     * @param maxSeqLen the most tokens of a sequence, 0 for the model's limit.
+     * @param deviceId the CUDA device, or -1 for the CPU.
+     * @param memFractionStatic the fraction of GPU memory for weights and caches.
+     * @param kvCacheDtype the dtype of the KV cache, or {@code null}.
+     * @param pageSize tokens per KV cache page.
+     * @param parallel the parallel configuration.
+     * @param modelLoaderThreads safetensors loader threads; 0 for automatic.
+     * @param speculativeRows rows of speculating requests to provision.
+     * @param speculativeDepth draft depth to provision for.
+     * @param frontEnd loads the vision front end, or {@code null} for Qwen's own.
+     * @return the model.
+     * @throws IOException if the checkpoint cannot be read.
+     */
+    public static Qwen build(String checkpointDir, int maxBatchSize, int maxSeqLen, byte deviceId,
+                             double memFractionStatic, String kvCacheDtype, int pageSize,
+                             ParallelConfig parallel, int modelLoaderThreads,
+                             int speculativeRows, int speculativeDepth,
+                             VisionFrontEnd.Loader frontEnd) throws IOException {
         File dir = new File(checkpointDir);
         if (!dir.isDirectory()) {
             throw new IllegalArgumentException("Checkpoint directory not found: " + checkpointDir);
@@ -678,7 +728,11 @@ public class Qwen implements LanguageModel, AutoCloseable, smile.llm.engine.Mode
         }
 
         QwenModelArgs modelArgs = QwenModelArgs.fromHuggingFace(configJson.toString(), maxBatchSize, maxSeqLen);
-        QwenVisionArgs visionArgs = QwenVisionArgs.fromHuggingFace(configJson.toString());
+        if (frontEnd != null && parallelConfig.tpSize() > 1) {
+            throw new IllegalArgumentException("Tensor parallelism is not supported for " + dir.getName());
+        }
+        QwenVisionArgs visionArgs = frontEnd != null
+                ? null : QwenVisionArgs.fromHuggingFace(configJson.toString());
         if (visionArgs != null) {
             logger.info("Multimodal vision tower: depth={}, hidden={}, out={}, deepstack={}",
                     visionArgs.depth(), visionArgs.hiddenSize(), visionArgs.outHiddenSize(),
@@ -782,6 +836,10 @@ public class Qwen implements LanguageModel, AutoCloseable, smile.llm.engine.Mode
         logger.info("Shared safetensors load finished in {} ms",
                 System.currentTimeMillis() - tLoad);
 
+        // Before the KV pool, which is sized from the memory that is left.
+        VisionFrontEnd vision = frontEnd == null ? null
+                : frontEnd.load(tokenizer, policyDevice, computeDtype, modelArgs.dim());
+
         // Phase C: DeltaNet GPU swap + KV pool (after weights for mem-fraction).
         long tFinalize = System.currentTimeMillis();
         if (parallelConfig.tpSize() == 1) {
@@ -822,7 +880,9 @@ public class Qwen implements LanguageModel, AutoCloseable, smile.llm.engine.Mode
         if (visionArgs != null) {
             processor = QwenVlProcessor.fromCheckpoint(checkpointDir, visionArgs, tokenizer);
         }
-        return new Qwen(dir.getName(), models, tpGroup, tokenizer, modelArgs, visionArgs, processor);
+        var qwen = new Qwen(dir.getName(), models, tpGroup, tokenizer, modelArgs, visionArgs, processor);
+        qwen.frontEnd = vision;
+        return qwen;
     }
 
     /**
@@ -1230,6 +1290,10 @@ public class Qwen implements LanguageModel, AutoCloseable, smile.llm.engine.Mode
      * </ul>
      */
     static String remapHuggingFaceName(String hfName) {
+        // The vision tower and projector of a front end load themselves.
+        if (hfName.startsWith("model.vision_tower.") || hfName.startsWith("model.merger.")) {
+            return null;
+        }
         if (hfName.startsWith("vision_")) {
             return null;
         }
@@ -2315,7 +2379,7 @@ public class Qwen implements LanguageModel, AutoCloseable, smile.llm.engine.Mode
             throw new UnsupportedOperationException(
                     "multimodal prefill must start at 0 (got from=" + from + ")");
         }
-        if (visionArgs == null || model.visual() == null) {
+        if (!isMultimodal()) {
             throw new IllegalStateException("vision tower not loaded");
         }
         ropeDeltaByRequest.put(requestId, multimodal.mrope().ropeDelta());
@@ -2348,7 +2412,7 @@ public class Qwen implements LanguageModel, AutoCloseable, smile.llm.engine.Mode
                     long tVis = System.nanoTime();
                     logger.info("Vision tower forward requestId={} pixelRows={} media={}",
                             requestId, mm.pixelValues().shape()[0], grids.length);
-                    visionOut = model.visual().forward(mm.pixelValues(), grids);
+                    visionOut = frontEnd != null ? frontEnd.encode(mm) : model.visual().forward(mm.pixelValues(), grids);
                     logger.info("Vision tower forward requestId={} done in {} ms tokens={}",
                             requestId, (System.nanoTime() - tVis) / 1_000_000L,
                             visionOut.shape()[0]);
@@ -2360,7 +2424,8 @@ public class Qwen implements LanguageModel, AutoCloseable, smile.llm.engine.Mode
                     if (visionOut != null) {
                         embeds = QwenModel.spliceVisionEmbeds(
                                 textEmb, Arrays.copyOfRange(prompt, from, to), visionOut,
-                                visionArgs.imageTokenId(), visionArgs.videoTokenId());
+                                frontEnd != null ? frontEnd.imageTokenId() : visionArgs.imageTokenId(),
+                                frontEnd != null ? -1 : visionArgs.videoTokenId());
                         visionOut.close();
                     }
                     int[] posT = Arrays.copyOfRange(mm.mrope().t(), from, to);
@@ -2369,7 +2434,7 @@ public class Qwen implements LanguageModel, AutoCloseable, smile.llm.engine.Mode
                     try (PartialRotaryEncoding.CosSin mrope =
                                  InterleavedMRope.computeCosSin(
                                          params.rotaryDim(), params.ropeTheta(),
-                                         visionArgs.mropeSection(), posT, posH, posW)) {
+                                         frontEnd != null ? null : visionArgs.mropeSection(), posT, posH, posW)) {
                         Tensor cos = mrope.cos().to(device);
                         Tensor sin = mrope.sin().to(device);
                         Tensor[] embedShards = new Tensor[models.length];

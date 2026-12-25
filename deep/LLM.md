@@ -815,6 +815,32 @@ Checked against `transformers` with `deep/tools/embeddinggemma_reference.py` (30
 token ids for 3,889 texts, per-layer states within a relative error of 2e-5 in float32, and vector cosines of 1.000000
 in float32 and at least 0.9998 in bfloat16.
 
+## MiniCPM-OCR (`smile.ocr.model.minicpmocr`)
+
+`openbmb/MiniCPM-OCR-1.0` is a Qwen3.5 decoder (24 layers, 18 of them gated DeltaNet, tied head) behind a 27-layer
+SigLIP-style vision transformer and a merger. `Qwen` runs the decoder and takes the image features through
+`smile.llm.model.qwen.VisionFrontEnd`; positions are one-dimensional, not M-RoPE. `ImageProcessor` reproduces the
+slicing and the antialiased bicubic resize of the reference processor on 8-bit pixels, and `VisionTower` computes in
+bfloat16 with float32 norms. The model runs on one device.
+
+```java
+try (var model = MiniCPMOcr.build(directory, 8, 8192, 0, 0.8, "bfloat16", 16, 4)) {
+    // model is a smile.llm.model.qwen.Qwen: use it through InferenceEngine like any other
+}
+```
+
+Checked against `transformers` with `deep/tools/minicpmocr_reference.py` (14 images): the same prompt token ids and
+pixels, image features with a cosine above 0.99999 in float32 and 0.995 in bfloat16, and the same greedy text except
+for one near tie between two tokens. `ImageProcessorTest` needs no model; `MiniCPMOcrReferenceTest` is an integration
+test that needs the checkpoint and the reference files in `model/ocr`.
+
+Decode CUDA graphs (on by default with a FlashInfer build) give the same text as eager decode on 50 pages and about twice
+its speed for one request: about 210 tokens/s on an A100. Requests of different lengths decode eagerly, so eight at once
+are slower in total than one at a time (about 90 tokens/s).
+
+A model without media prefix reuse (this one and Qwen3.x vision) binds each multimodal prompt to private KV pages:
+two prompts of equal token ids can hold different images, and must not share cached state.
+
 ## Inference Engine (`smile.llm.engine`)
 
 `InferenceEngine` is the continuous-batching runtime used by serve. It admits

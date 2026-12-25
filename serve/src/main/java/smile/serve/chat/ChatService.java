@@ -507,7 +507,7 @@ public class ChatService implements OpenAiModelContributor {
         if (checkpointDir == null || !Files.isDirectory(checkpointDir)) {
             return false;
         }
-        if (isQwenCheckpoint(checkpointDir) || isMiniMaxCheckpoint(checkpointDir) || isDeepSeekCheckpoint(checkpointDir)
+        if (isQwenCheckpoint(checkpointDir) || isOcrCheckpoint(checkpointDir) || isMiniMaxCheckpoint(checkpointDir) || isDeepSeekCheckpoint(checkpointDir)
                 || isGlmCheckpoint(checkpointDir) || isInklingCheckpoint(checkpointDir) || isQwen4Checkpoint(checkpointDir)) {
             return true;
         }
@@ -522,6 +522,11 @@ public class ChatService implements OpenAiModelContributor {
         return Files.isRegularFile(checkpointDir.resolve("tokenizer.model"))
                 || Files.isRegularFile(checkpointDir.resolve("original").resolve("tokenizer.model"))
                 || Files.isRegularFile(checkpointDir.resolve("tokenizer.json"));
+    }
+
+    /** Returns {@code true} when {@code config.json} identifies a MiniCPM-OCR checkpoint. */
+    static boolean isOcrCheckpoint(Path checkpointDir) throws IOException {
+        return "minicpm_ocr".equals(modelType(checkpointDir));
     }
 
     /** Returns {@code true} when {@code config.json} identifies a Whisper checkpoint. */
@@ -992,6 +997,10 @@ public class ChatService implements OpenAiModelContributor {
                 publisher != null ? GenerationListeners.toPublisher(publisher) : null);
         try {
             if (hasMedia) {
+                if (!(model instanceof GenAiChatModel)) {
+                    // the processors of the built-in models open whatever URL they are given
+                    GenAiMediaMaterializer.checkUrls(messages);
+                }
                 if (model instanceof GenAiChatModel) {
                     // Serial GenAI multimodal path materializes files below.
                 } else if (model instanceof smile.llm.model.minimax.MiniMax minimax && minimax.isMultimodal()) {
@@ -1095,7 +1104,12 @@ public class ChatService implements OpenAiModelContributor {
                                     + "vision weights) or a GenAI multimodal model; model '" + modelId
                                     + "' is text-only");
                 } else {
-                    var mm = qwen.processMultimodal(messages, chatOptions);
+                    smile.llm.engine.MultimodalPrompt mm;
+                    try {
+                        mm = qwen.processMultimodal(messages, chatOptions);
+                    } catch (IllegalArgumentException e) {
+                        throw new jakarta.ws.rs.BadRequestException(e.getMessage(), e);
+                    }
                     int maxGenLen = request.resolveMaxTokens(model.maxSeqLen(), mm.inputIds().length);
                     promptLen = mm.inputIds().length;
                     genReq = smile.llm.engine.GenerationRequest.ofMultimodal(
@@ -1106,7 +1120,13 @@ public class ChatService implements OpenAiModelContributor {
             }
             if (!hasMedia || !(model instanceof GenAiChatModel)) {
                 if (!hasMedia) {
-                    int[] prompt = model.encodeChat(messages, chatOptions);
+                    int[] prompt;
+                    try {
+                        prompt = model.encodeChat(messages, chatOptions);
+                    } catch (IllegalArgumentException e) {
+                        // a dialog the model cannot render, such as one with media placeholders in its text
+                        throw new jakarta.ws.rs.BadRequestException(e.getMessage(), e);
+                    }
                     int maxGenLen = request.resolveMaxTokens(model.maxSeqLen(), prompt.length);
                     promptLen = prompt.length;
                     genReq = smile.llm.engine.GenerationRequest.ofTokens(
@@ -1124,7 +1144,8 @@ public class ChatService implements OpenAiModelContributor {
                         speculative, speculativeTokens);
             }
         } catch (java.io.IOException e) {
-            throw new IllegalArgumentException("Failed to process multimodal request", e);
+            // an unreadable, undecodable or refused image/video is the client's problem
+            throw new jakarta.ws.rs.BadRequestException("cannot read media: " + e.getMessage(), e);
         }
         // a prompt that fills the whole context leaves no room for a single token: a client error, as in the OpenAI API
         if (promptLen > 0 && model.maxSeqLen() > 0 && promptLen >= model.maxSeqLen()) {
@@ -1274,6 +1295,15 @@ public class ChatService implements OpenAiModelContributor {
             } finally {
                 smile.llm.quant.QuantBackendOverride.clear();
             }
+        }
+        if (isOcrCheckpoint(localPath)) {
+            var devices = parallelConfig(config).devices();
+            if (devices.length > 1) {
+                throw new IllegalArgumentException("MiniCPM-OCR runs on one device");
+            }
+            return smile.ocr.model.minicpmocr.MiniCPMOcr.build(localPath.toString(),
+                    config.maxBatchSize(), config.maxSeqLen(), devices[0],
+                    memFraction, kvDtype, pageSize, config.modelLoaderThreads());
         }
         if (isMiniMaxCheckpoint(localPath)) {
             return buildMiniMax(localPath.toString(), config, memFraction, pageSize);
@@ -1716,6 +1746,10 @@ public class ChatService implements OpenAiModelContributor {
             return List.of("tokenizer_config.json", "chat_template.jinja",
                     "preprocessor_config.json", "video_preprocessor_config.json");
         }
+        if (isOcrCheckpoint(checkpoint)) {
+            return List.of("tokenizer_config.json", "chat_template.jinja", "preprocessor_config.json",
+                    "processor_config.json", "generation_config.json");
+        }
         if (isDeepSeekCheckpoint(checkpoint)) {
             return List.of("engram_small.safetensors");
         }
@@ -1743,7 +1777,8 @@ public class ChatService implements OpenAiModelContributor {
             resolveHuggingFaceQwenTokenizer(repoId, revision, modelLoaderThreads);
         } else if (isQwen4Checkpoint(checkpoint)) {
             logger.infof("Qwen4 tokenizer files come with the auxiliary files of %s", repoId);
-        } else if (isMiniMaxCheckpoint(checkpoint)
+        } else if (isOcrCheckpoint(checkpoint)
+                || isMiniMaxCheckpoint(checkpoint)
                 || isDeepSeekCheckpoint(checkpoint)
                 || isGlmCheckpoint(checkpoint)
                 || isInklingCheckpoint(checkpoint)) {

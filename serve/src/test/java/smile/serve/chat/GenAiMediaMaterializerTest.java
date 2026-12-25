@@ -18,6 +18,7 @@ import smile.llm.ImageUrlPart;
 import smile.llm.Message;
 import smile.llm.Role;
 import smile.llm.TextPart;
+import smile.llm.VideoUrlPart;
 
 /**
  * Phase 2 media materialization unit tests (no GenAI natives).
@@ -82,5 +83,21 @@ public class GenAiMediaMaterializerTest {
                 new Message(Role.user, new ImageUrlPart("http://169.254.169.254/latest/meta-data/"))
         };
         assertThrows(java.io.IOException.class, () -> GenAiMediaMaterializer.materialize(in));
+    }
+
+    @Test
+    public void checkAcceptsDataUrlsOnlyByDefault() {
+        assertDoesNotThrow(() -> GenAiMediaMaterializer.checkUrls(new Message[] {
+                new Message(Role.user, new ImageUrlPart("data:image/png;base64,AAAA"))
+        }));
+        for (String url : new String[] {"http://169.254.169.254/latest/meta-data/", "file:///etc/passwd", "/etc/passwd",
+                "DATA:image/png;base64,AAAA"}) {
+            assertThrows(java.io.IOException.class, () -> GenAiMediaMaterializer.checkUrls(new Message[] {
+                    new Message(Role.user, new ImageUrlPart(url))
+            }), url);
+            assertThrows(java.io.IOException.class, () -> GenAiMediaMaterializer.checkUrls(new Message[] {
+                    new Message(Role.user, new VideoUrlPart(url))
+            }), url);
+        }
     }
 }

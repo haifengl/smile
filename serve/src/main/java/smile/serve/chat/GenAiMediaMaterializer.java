@@ -71,6 +71,42 @@ public final class GenAiMediaMaterializer {
         };
     }
 
+    /**
+     * Checks the media URLs of a dialog against the media policy: inline
+     * {@code data:} URLs always, remote and local ones only if enabled.
+     *
+     * @param messages the dialog.
+     * @throws IOException if a URL is not allowed.
+     */
+    static void checkUrls(Message[] messages) throws IOException {
+        for (Message message : messages) {
+            if (message == null) {
+                continue;
+            }
+            for (var part : message.parts()) {
+                switch (part) {
+                    case ImageUrlPart image -> checkUrl(image.url());
+                    case VideoUrlPart video -> checkUrl(video.url());
+                    case AudioUrlPart audio -> checkUrl(audio.url());
+                    default -> { }
+                }
+            }
+        }
+    }
+
+    private static void checkUrl(String url) throws IOException {
+        if (url.startsWith("data:")) {
+            return;
+        }
+        boolean remote = url.startsWith("http://") || url.startsWith("https://");
+        String name = remote ? "smile.serve.allow-remote-media" : "smile.serve.allow-local-media";
+        String env = remote ? "SMILE_SERVE_ALLOW_REMOTE_MEDIA" : "SMILE_SERVE_ALLOW_LOCAL_MEDIA";
+        if (!Boolean.getBoolean(name) && !"true".equalsIgnoreCase(System.getenv(env))) {
+            throw new IOException((remote ? "Remote media URLs" : "Local media paths")
+                    + " are disabled by default; send inline data:<mime>;base64,... URIs instead");
+        }
+    }
+
     private static String toLocalFile(String url, Path dir, String prefix) throws IOException {
         if (url == null || url.isBlank()) {
             throw new IOException("Empty media URL");
