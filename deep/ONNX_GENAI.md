@@ -219,7 +219,7 @@ ORT GenAI:
 3. Else chat stays unavailable (HTTP 503)
 
 **Serve does not run Olive at startup.** `olive optimize` (int4/GPTQ) can take
-hours; convert offline with `smile.chat.Olive.resolveOrConvert` / the
+hours; convert offline with `smile.serve.chat.Olive.resolveOrConvert` / the
 `olive_cli.py` bootstrap, then restart serve (same HF id finds the cache, or
 point `smile.chat.model` at the GenAI output directory).
 

@@ -30,7 +30,7 @@ import jakarta.ws.rs.WebApplicationException;
 import jakarta.ws.rs.core.MediaType;
 import jakarta.ws.rs.core.Response;
 import io.smallrye.common.annotation.RunOnVirtualThread;
-import smile.chat.ChatService;
+import smile.serve.chat.ChatService;
 import smile.serve.InferenceModel;
 import smile.serve.InferenceService;
 import smile.serve.LocalhostOnly;

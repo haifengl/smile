@@ -917,7 +917,7 @@ jextract bindings or serializable model classes change. Add `--check` to verify,
 
 ### Plugins
 
-Optional plugins (such as commercial/enterprise storage backends and Prometheus telemetry) can be placed in `serve/plugins/*.jar` before running `./gradlew :serve:build`. Plugins implement the in-tree SPI interfaces (`smile.chat.blob.BlobStoreProvider`, `smile.serve.ModelMetricsBinder`, and `smile.chat.LlmMetrics`) as `@ApplicationScoped` CDI beans and ship an empty `META-INF/beans.xml` so ArC indexes them at build time. The active blob backend is selected at runtime by `smile.blob.storage` (default: `local`), while metrics binders and sinks are discovered automatically via CDI (`@All`). Pass `-Pserve.plugins=false` to build without any staged plugin JARs.
+Optional plugins (such as commercial/enterprise storage backends and Prometheus telemetry) can be placed in `serve/plugins/*.jar` before running `./gradlew :serve:build`. Plugins implement the in-tree SPI interfaces (`smile.chat.blob.BlobStoreProvider`, `smile.serve.ModelMetricsBinder`, and `smile.serve.chat.LlmMetrics`) as `@ApplicationScoped` CDI beans and ship an empty `META-INF/beans.xml` so ArC indexes them at build time. The active blob backend is selected at runtime by `smile.blob.storage` (default: `local`), while metrics binders and sinks are discovered automatically via CDI (`@All`). Pass `-Pserve.plugins=false` to build without any staged plugin JARs.
 
 ---
 
@@ -1833,7 +1833,7 @@ the Torch path + continuous batching. Otherwise it falls back to ONNX Runtime
 GenAI (`GenAiChatModel`) when the model is already GenAI-ready
 (`genai_config.json` at the repo root or under provider folders such as
 `cuda/cuda-int4-…/`, or a prior Olive cache under `{SMILE_CACHE}/olive`). Serve
-does **not** run Olive at startup — convert offline with `smile.chat.Olive`
+does **not** run Olive at startup — convert offline with `smile.serve.chat.Olive`
 (see `smile.chat.oga.*`). Tools input / structured `tool_calls` output work on
 the serial GenAI path; multimodal GenAI materializes media to temp files. See
 [deep/ONNX_GENAI.md](../deep/ONNX_GENAI.md).
@@ -1859,7 +1859,7 @@ The native path covers **Llama-3.1**, **Qwen3.8/3.5**, **MiniMax-M3.1-Flash / M3
 [deep/LLM.md](../deep/LLM.md) for the implementation). Every other family is
 served through ONNX Runtime GenAI and requires only a GenAI-ready package —
 either published on the Hugging Face Hub, converted offline with Olive
-(`smile.chat.Olive`; see [deep/ONNX_GENAI.md](../deep/ONNX_GENAI.md)), or built
+(`smile.serve.chat.Olive`; see [deep/ONNX_GENAI.md](../deep/ONNX_GENAI.md)), or built
 with the ONNX Runtime GenAI
 [model builder](https://github.com/microsoft/onnxruntime-genai/tree/main/src/python/py/models).
 
