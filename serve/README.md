@@ -101,6 +101,35 @@ chunks, the oldest first and then any that fit in the room left; a streaming req
 text has already been sent. Silence may produce invented text. In `verbose_json`, `language` is the ISO 639 code.
 `/v1/audio/translations` and word timestamps are not supported.
 
+## Embeddings
+
+Set `smile.embedding.model` to an [EmbeddingGemma 2](https://huggingface.co/google/embeddinggemma-2) checkpoint
+directory or Hugging Face repository id to serve `POST /v1/embeddings`, compatible with the OpenAI API. Only text is
+supported. It runs on one GPU (`smile.embedding.device`) in bfloat16; float16 overflows with this model. Read the
+model's licence before using it.
+
+```sh
+curl http://localhost:8080/v1/embeddings -H 'Content-Type: application/json' \
+  -d '{"model": "google/embeddinggemma-2", "input": "how do heat pumps work?", "prompt_name": "query"}'
+```
+
+| Field | Values |
+|---|---|
+| `input` | required: a string, an array of strings, an array of token ids or an array of such arrays; up to 2048 items |
+| `model` | required; the served model |
+| `dimensions` | `128`, `256`, `512` or `768` (default); a shorter vector is cut and normalized again |
+| `encoding_format` | `float` (default) or `base64` (little-endian float32) |
+| `prompt_name` | extension: put a prompt of the model before each text, such as `query` or `document` |
+
+The model was trained with prompts, and the OpenAI API cannot say whether a text is a query or a document. The server
+adds none by default: pass `prompt_name`, or write the prompt into the text. An input over 8192 tokens
+(`smile.embedding.max-input-tokens`) gets 400 and is never cut; all inputs of a request may have up to 300,000 tokens.
+
+One thread runs the model. It takes inputs of waiting requests up to `smile.embedding.max-batch-tokens` (16384) a
+round, so that a short request does not wait for a long one to finish. Up to `smile.embedding.max-pending` (64)
+requests are admitted and more get 429. GPU memory is kept after use and grows with the longest input seen: about
+17 GB after inputs of 8192 tokens. Lower `max-input-tokens` and `max-batch-tokens` to share a GPU with a chat model.
+
 ## 1. Quick Start
 
 ### 1.1 Run with Docker

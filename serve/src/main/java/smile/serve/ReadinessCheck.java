@@ -69,7 +69,8 @@ public class ReadinessCheck implements HealthCheck {
         long activeOnnx = onnxService.allModels().stream()
                 .filter(m -> m.state() == OnnxModel.State.ACTIVE).count();
         long llm = catalog.list().stream()
-                .filter(m -> m.kind() == ModelKind.LLM || m.kind() == ModelKind.ASR).count();
+                .filter(m -> m.kind() == ModelKind.LLM || m.kind() == ModelKind.ASR
+                        || m.kind() == ModelKind.EMBEDDING).count();
         long quarantined = catalog.listQuarantined().size();
 
         HealthCheckResponseBuilder builder = HealthCheckResponse.named(NAME);

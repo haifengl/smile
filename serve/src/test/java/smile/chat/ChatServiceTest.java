@@ -318,5 +318,13 @@ public class ChatServiceTest {
         java.nio.file.Files.writeString(dir.resolve("config.json"), "{\"model_type\": \"whisper\"}");
         assertTrue(ChatService.isSpeechCheckpoint(dir));
     }
+
+    @Test
+    public void testAnEmbeddingCheckpointIsNotAChatModel(@org.junit.jupiter.api.io.TempDir java.nio.file.Path dir)
+            throws java.io.IOException {
+        java.nio.file.Files.writeString(dir.resolve("config.json"), "{\"model_type\": \"embedding_gemma2\"}");
+        assertTrue(ChatService.isEmbeddingCheckpoint(dir));
+        assertFalse(ChatService.isSpeechCheckpoint(dir));
+    }
 }
 

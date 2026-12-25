@@ -797,6 +797,24 @@ llama.generate(prompt, 200, 0.8, 0.95, false, 0L, listener);
 
 ---
 
+## EmbeddingGemma 2 (`smile.embedding.model.gemma`)
+
+The text path of `google/embeddinggemma-2` behind `smile.embedding.EmbeddingModel`: a 24-layer bidirectional encoder without
+KV cache or `InferenceEngine`. Layers 5, 11, 17 and 23 attend to the whole input, the others within 512 positions on
+each side. Each layer adds a gated projection of the input embedding (per-layer embeddings). The vector is the mean of
+the projected token states, computed and normalized in float32. `smile.llm.tokenizer.GemmaTokenizer` reads
+`tokenizer.json` (BPE over characters with byte fallback).
+
+```java
+try (var model = EmbeddingGemma2.load(directory, Device.preferredDevice(), ScalarType.BFloat16)) {
+    float[][] vectors = model.embed(new int[][] {model.tokenize("title: none | text: Heat pumps move heat.")});
+}
+```
+
+Checked against `transformers` with `deep/tools/embeddinggemma_reference.py` (30 inputs of 3 to 7,633 tokens): the same
+token ids for 3,889 texts, per-layer states within a relative error of 2e-5 in float32, and vector cosines of 1.000000
+in float32 and at least 0.9998 in bfloat16.
+
 ## Inference Engine (`smile.llm.engine`)
 
 `InferenceEngine` is the continuous-batching runtime used by serve. It admits

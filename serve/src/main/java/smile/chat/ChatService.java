@@ -190,6 +190,9 @@ public class ChatService implements OpenAiModelContributor {
         if (localDir && isSpeechCheckpoint(localPath)) {
             throw new BadRequestException("'" + modelSpec + "' is a speech-to-text model; set smile.asr.model instead");
         }
+        if (localDir && isEmbeddingCheckpoint(localPath)) {
+            throw new BadRequestException("'" + modelSpec + "' is an embedding model; set smile.embedding.model instead");
+        }
 
         if (preferTorch) {
             logger.infof("CUDA devices detected: %d; loading builtin Torch chat model '%s'",
@@ -523,9 +526,20 @@ public class ChatService implements OpenAiModelContributor {
 
     /** Returns {@code true} when {@code config.json} identifies a Whisper checkpoint. */
     static boolean isSpeechCheckpoint(Path checkpointDir) throws IOException {
+        return "whisper".equals(modelType(checkpointDir));
+    }
+
+    /** Returns {@code true} when {@code config.json} identifies an EmbeddingGemma 2 checkpoint. */
+    static boolean isEmbeddingCheckpoint(Path checkpointDir) throws IOException {
+        return "embedding_gemma2".equals(modelType(checkpointDir));
+    }
+
+    /** The {@code model_type} of {@code config.json}, empty if there is none. */
+    private static String modelType(Path checkpointDir) throws IOException {
         Path config = checkpointDir.resolve("config.json");
-        return Files.isRegularFile(config) && "whisper".equals(
-                new tools.jackson.databind.ObjectMapper().readTree(config.toFile()).path("model_type").asString(""));
+        return Files.isRegularFile(config)
+                ? new tools.jackson.databind.ObjectMapper().readTree(config.toFile()).path("model_type").asString("")
+                : "";
     }
 
     /**
