@@ -2223,6 +2223,9 @@ Each `Message` has a `role` (`system`, `user`, `assistant`, or `tool`) and `cont
 Assistant turns may include `tool_calls`; tool-result turns use `role: "tool"` and `tool_call_id`.
 Legacy `"ipython"` is accepted as an alias for `"tool"`.
 
+At `temperature` 0 a request sent alone gives the same answer every time. Sent together with others it may differ where
+two tokens nearly tie, because GPU arithmetic depends slightly on the batch size.
+
 Images and videos of a message must be inline `data:` URLs. A request may name `http(s)` URLs only with
 `smile.serve.allow-remote-media=true`, and local files or `file:` URLs only with `smile.serve.allow-local-media=true`.
 Enable these only if every client is trusted: the server fetches or reads whatever the request names.

@@ -835,8 +835,9 @@ for one near tie between two tokens. `ImageProcessorTest` needs no model; `MiniC
 test that needs the checkpoint and the reference files in `model/ocr`.
 
 Decode CUDA graphs (on by default with a FlashInfer build) give the same text as eager decode on 50 pages and about twice
-its speed for one request: about 210 tokens/s on an A100. Requests of different lengths decode eagerly, so eight at once
-are slower in total than one at a time (about 90 tokens/s).
+its speed for one request: about 210 tokens/s on an A100. Requests of equal length share a graph; others decode in one
+eager batch. Eight at once reach about 510 tokens/s on those pages (the model has no draft head, so it is never flagged
+speculative).
 
 A model without media prefix reuse (this one and Qwen3.x vision) binds each multimodal prompt to private KV pages:
 two prompts of equal token ids can hold different images, and must not share cached state.
@@ -883,6 +884,16 @@ Runtime introspection: `queueSize()`, `inFlight()`, `kvFreeSlots()`,
 > `smile.chat.max-batch-size` as the in-flight cap. Streaming disconnect calls
 > `GenerationHandle.abort()`, which cooperatively stops decode between steps
 > and frees KV.
+
+---
+
+### Answers are not bit-identical across batch sizes
+
+A request alone is repeatable, but its logits change slightly when it shares a batch: one bfloat16 matrix product differs
+by up to 0.25 in a row, depending on whether the row is computed alone or with others (2e-5 in float32). Teacher-forced
+over 120 steps, the logits differed by up to 0.25 (Qwen3.8-27B-FP8) and 0.8 (MiniCPM-OCR) with no change of the top
+token. Greedy text can still differ where two tokens nearly tie. Decode CUDA graphs add no difference: batched graph and
+eager logits are equal bit for bit on both models.
 
 ---
 
