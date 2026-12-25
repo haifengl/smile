@@ -347,6 +347,36 @@ public class InferenceEngineTest {
     }
 
     @Test
+    public void testGivenEqualMediaPromptsWithoutMediaReuseWhenAdmittedThenTheirKvKeysDiffer() throws Exception {
+        var keys = new java.util.concurrent.CopyOnWriteArrayList<int[]>();
+        var stub = new StepStub() {
+            @Override public int bind(int[] prompt, int totalCapacity) {
+                keys.add(prompt.clone());
+                return super.bind(prompt, totalCapacity);
+            }
+            @Override public smile.deep.tensor.Tensor prefillMultimodal(int requestId, MultimodalPrompt prompt,
+                                                                        int from, int to) {
+                return prefillChunk(requestId, prompt.inputIds(), from, to);
+            }
+        };
+        // Different images of one size give the same ids.
+        MultimodalPrompt media = new MultimodalPrompt() {
+            @Override public int[] inputIds() { return new int[]{1, 7, 7, 3}; }
+            @Override public boolean hasVision() { return true; }
+        };
+        try (var engine = new InferenceEngine(stub, 4, 4, 64, 5_000, 0L)) {
+            for (int i = 0; i < 2; i++) {
+                engine.submit(GenerationRequest.ofMultimodal(media, 3, 0.0, 0.9, false, 0, null, null, false, 0))
+                        .future().get(10, TimeUnit.SECONDS);
+            }
+        }
+        assertEquals(2, keys.size());
+        assertEquals(4, keys.get(0).length);
+        assertNotEquals(keys.get(0)[0], keys.get(1)[0]);
+        assertArrayEquals(new int[]{1, 7, 7, 3}, media.inputIds());
+    }
+
+    @Test
     public void testGivenSeveralWaitingPromptsWhenModelBatchesPrefillThenTheyArePrefilledTogether() throws Exception {
         var stub = new BatchedPrefillStub();
         try (var engine = new InferenceEngine(stub, 4, 4, 64, 5_000, 300L)) {

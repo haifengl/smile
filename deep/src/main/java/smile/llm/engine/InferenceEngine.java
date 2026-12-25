@@ -91,6 +91,8 @@ public final class InferenceEngine implements AutoCloseable {
     private final Object queueLock = new Object();
     private final List<Active> active = new ArrayList<>();
     private final AtomicInteger inFlight = new AtomicInteger();
+    /** Numbers the prompts whose KV pages nothing else may match; used by the engine thread. */
+    private int privateKeys;
     private final AtomicLong nextId = new AtomicLong(1);
     private final AtomicInteger queuedCount = new AtomicInteger();
     private final AtomicLong queueWaitMsTotal = new AtomicLong();
@@ -623,7 +625,10 @@ public final class InferenceEngine implements AutoCloseable {
             int desired = Math.min(lm.maxSeqLen(), promptLen + maxGen);
             // a multimodal prompt of a model that reuses media prefixes is keyed by its media content
             final boolean mmReuse = next.request.hasMultimodal() && executor.supportsMultimodalPrefixReuse();
-            final int[] keyPrompt = mmReuse ? next.request.multimodal().cacheKey() : prompt;
+            // otherwise it must not share pages at all: its ids say nothing about the media, and a
+            // prompt with other media would overwrite the pages of one that still decodes from them
+            final int[] keyPrompt = mmReuse ? next.request.multimodal().cacheKey()
+                    : next.request.hasMultimodal() ? privateKey(prompt) : prompt;
             int kvId;
             try {
                 kvId = executor.bind(keyPrompt, desired);
@@ -1431,6 +1436,19 @@ public final class InferenceEngine implements AutoCloseable {
 
     private void recordQueueWait(long enqueuedAtNanos) {
         queueWaitMsTotal.addAndGet(Math.max(0L, (System.nanoTime() - enqueuedAtNanos) / 1_000_000L));
+    }
+
+    /**
+     * The prompt with its first id replaced by one that no other prompt has. Pages
+     * match from the start, so no page of the prompt is then found in the cache.
+     */
+    private int[] privateKey(int[] prompt) {
+        int[] key = prompt.clone();
+        if (key.length > 0) {
+            // negative: neither a token id nor a key of media content
+            key[0] = Integer.MIN_VALUE + (privateKeys++ & 0x3fffffff);
+        }
+        return key;
     }
 
     private static int clampMaxGen(int promptLen, int maxGenLen, int maxSeqLen) {
