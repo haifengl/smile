@@ -29,6 +29,7 @@ import java.util.Base64;
 import java.util.List;
 import java.util.concurrent.TimeUnit;
 import javax.imageio.ImageIO;
+import smile.llm.model.qwen.QwenVlProcessor;
 
 /**
  * Reads the media of a chat request: images from data URLs, http(s) URLs or files, and videos as sampled frames
@@ -139,8 +140,11 @@ public final class MiniMaxMedia {
             }
             Path out = tmpDir.resolve("frames");
             Files.createDirectory(out);
-            run(List.of("ffmpeg", "-v", "error", "-y", "-i", file.toString(), "-vf", "fps=" + effective,
-                    "-frames:v", Integer.toString(MAX_FRAMES), out.resolve("frame_%06d.png").toString()), url);
+            List<String> command = new ArrayList<>(List.of("ffmpeg", "-v", "error", "-y"));
+            command.addAll(QwenVlProcessor.FFMPEG_INPUT_GUARD);
+            command.addAll(List.of("-i", file.toString(), "-vf", "fps=" + effective,
+                    "-frames:v", Integer.toString(MAX_FRAMES), out.resolve("frame_%06d.png").toString()));
+            run(command, url);
             return fromFrameDirectory(out, effective);
         } finally {
             deleteTree(tmpDir);
@@ -178,8 +182,10 @@ public final class MiniMaxMedia {
     /** Duration in seconds via ffprobe, or {@code -1} when it is unavailable. */
     private static double duration(Path file) {
         try {
-            Process p = new ProcessBuilder("ffprobe", "-v", "error", "-show_entries", "format=duration",
-                    "-of", "csv=p=0", file.toString()).redirectErrorStream(true).start();
+            List<String> command = new ArrayList<>(List.of("ffprobe", "-v", "error"));
+            command.addAll(QwenVlProcessor.FFMPEG_INPUT_GUARD);
+            command.addAll(List.of("-show_entries", "format=duration", "-of", "csv=p=0", file.toString()));
+            Process p = new ProcessBuilder(command).redirectErrorStream(true).start();
             String text = new String(p.getInputStream().readAllBytes(), StandardCharsets.UTF_8).trim();
             if (!p.waitFor(30, TimeUnit.SECONDS) || p.exitValue() != 0) {
                 return -1;

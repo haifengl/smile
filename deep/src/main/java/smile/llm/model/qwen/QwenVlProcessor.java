@@ -510,6 +510,14 @@ public class QwenVlProcessor {
     }
 
     /**
+     * The {@code ffmpeg}/{@code ffprobe} options that go before an input file: only containers that hold their own
+     * streams, read from local files. Without them an uploaded "video" that is a manifest or a playlist (DASH, HLS,
+     * concat) makes ffmpeg read the other files it names.
+     */
+    public static final List<String> FFMPEG_INPUT_GUARD = List.of("-protocol_whitelist", "file",
+            "-format_whitelist", "mov,matroska,avi,gif,mpeg,mpegts,flv,asf,ogg");
+
+    /**
      * Samples video frames via ffmpeg when available; otherwise reads frames from a GIF,
      * data URL, or directory of frame images (for tests).
      *
@@ -551,10 +559,11 @@ public class QwenVlProcessor {
         }
         Path tmp = Files.createTempDirectory("smile-qwen-video-");
         try {
-            ProcessBuilder pb = new ProcessBuilder(
-                    "ffmpeg", "-y", "-i", path.toAbsolutePath().toString(),
-                    "-vf", "fps=" + fps,
-                    tmp.resolve("frame_%06d.png").toString());
+            List<String> command = new ArrayList<>(List.of("ffmpeg", "-y"));
+            command.addAll(FFMPEG_INPUT_GUARD);
+            command.addAll(List.of("-i", path.toAbsolutePath().toString(), "-vf", "fps=" + fps,
+                    tmp.resolve("frame_%06d.png").toString()));
+            ProcessBuilder pb = new ProcessBuilder(command);
             pb.redirectErrorStream(true);
             Process p = pb.start();
             int code = p.waitFor();
