@@ -156,6 +156,20 @@ public class KvCachePoolTest {
     }
 
     @Test
+    public void testGivenDecodeGraphWhenPageCountChangesThenPlanIsDropped() {
+        try (var pool = new KvCachePool(1, 64, 2, 16, 16, Device.CPU(), ScalarType.Float)) {
+            pool.bindRequests(1, 64);
+            pool.prepareDecodeGraphStep(15, 14);
+            long epoch = pool.flashInferPlanEpoch();
+
+            pool.prepareDecodeGraphStep(16, 15);
+            assertEquals(epoch, pool.flashInferPlanEpoch(), "same page: the plan stays");
+            pool.prepareDecodeGraphStep(17, 16);
+            assertEquals(epoch + 1, pool.flashInferPlanEpoch(), "new page: the plan must be made again");
+        }
+    }
+
+    @Test
     public void testGivenBoundRequestsWhenUnboundThenPagesReturnToFreeList() {
         // Given
         try (var pool = new KvCachePool(1, 64, 2, 16, 16, Device.CPU(), ScalarType.Float)) {

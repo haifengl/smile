@@ -28,6 +28,12 @@ struct ST_CudaGraph_ {
     std::optional<at::cuda::CUDAStreamGuard> stream_guard;
     int device_index = -1;
     bool instantiated = false;
+    // Every capture of this object uses one memory pool: with a new pool per capture, the
+    // memory of the earlier ones stays unusable and grows until capture runs out of memory.
+    // PyTorch cannot capture into a pool whose last graph was destroyed, so the previous
+    // graph lives until the next one is captured.
+    std::optional<decltype(at::cuda::graph_pool_handle())> pool;
+    std::unique_ptr<at::cuda::CUDAGraph> previous;
 #endif
 };
 
@@ -67,6 +73,9 @@ int smile_cuda_graph_capture_begin(ST_CudaGraph graph, int device_index) {
         return -1;
     }
     try {
+        if (graph->graph && graph->instantiated) {
+            graph->previous = std::move(graph->graph);
+        }
         reset_capture_state(graph);
         graph->device_index = device_index;
         c10::cuda::CUDAGuard guard(device_index);
@@ -77,8 +86,10 @@ int smile_cuda_graph_capture_begin(ST_CudaGraph graph, int device_index) {
         graph->stream_guard.emplace(*graph->capture_stream);
         graph->graph = std::make_unique<at::cuda::CUDAGraph>();
         // Relaxed: NCCL all-reduce (TP) uses auxiliary streams.
-        graph->graph->capture_begin(
-                at::cuda::graph_pool_handle(), cudaStreamCaptureModeRelaxed);
+        if (!graph->pool) {
+            graph->pool = at::cuda::graph_pool_handle();
+        }
+        graph->graph->capture_begin(*graph->pool, cudaStreamCaptureModeRelaxed);
         graph->instantiated = false;
         return 0;
     } catch (const std::exception &ex) {
@@ -106,6 +117,7 @@ int smile_cuda_graph_capture_end(ST_CudaGraph graph) {
         graph->graph->capture_end();
         graph->instantiated = true;
         graph->stream_guard.reset();
+        graph->previous.reset();
         // NCCL (Relaxed capture) may complete on auxiliary streams — wait for the whole device
         // before Java reads logits.
         c10::cuda::device_synchronize();

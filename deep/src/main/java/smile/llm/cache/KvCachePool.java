@@ -203,6 +203,9 @@ public class KvCachePool implements AutoCloseable {
      * released by every {@link #activateStep}); only their contents are refreshed before each replay.
      */
     private final Map<Integer, FlashInferKvMetadata> decodeGraphMeta = new java.util.HashMap<>();
+    /** Batch size and page count of the last decode graph step, which the cached decode plan depends on. */
+    private int decodeGraphBatch = -1;
+    private int decodeGraphPages = -1;
     private FlashInferKvMetadata verifyGraphMeta;
     private int verifyGraphMetaBatch = -1;
     private int verifyGraphMetaCapacityPages = -1;
@@ -983,6 +986,17 @@ public class KvCachePool implements AutoCloseable {
         copyIntsInto(meta.pagedKvIndptr(), indptr);
         copyIntsInto(meta.pagedKvLastPageLen(), last);
         copyIntsInto(meta.pagedKvIndices(), flat);
+        // The FlashInfer decode plan splits the pages of each request among its work items. It is cached by the
+        // address of the page table, which does not move here, so it must be dropped when the page count changes:
+        // otherwise attention skips the pages added since it was made.
+        if (batch != decodeGraphBatch || pages != decodeGraphPages) {
+            decodeGraphBatch = batch;
+            decodeGraphPages = pages;
+            flashInferPlanEpoch++;
+            if (flashInferWorkspace != null) {
+                flashInferWorkspace.invalidateRuntimeCache();
+            }
+        }
     }
 
     private void ensureDecodeKvIndexBuf(int batch) {
