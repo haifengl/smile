@@ -484,6 +484,19 @@ public class TensorTest {
         t.close(); m.close();
     }
 
+    @Test
+    public void testGivenMatrixWhenMinAndMaxThenReduceAllElements() {
+        // The extremes are outside the first row and the first column.
+        Tensor t = Tensor.of(new float[]{3f, 1f, 4f, 1f, -9f, 2f, 6f, 5f, 8f}, 3, 3);
+        Tensor min = t.min();
+        Tensor max = t.max();
+        assertEquals(0, min.shape().length);
+        assertEquals(0, max.shape().length);
+        assertEquals(-9.0f, min.floatValue(), 1e-7f);
+        assertEquals(8.0f, max.floatValue(), 1e-7f);
+        t.close(); min.close(); max.close();
+    }
+
     // -----------------------------------------------------------------------
     // Comparison operations
     // -----------------------------------------------------------------------

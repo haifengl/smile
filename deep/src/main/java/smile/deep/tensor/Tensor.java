@@ -1131,99 +1131,104 @@ public class Tensor implements AutoCloseable {
     }
 
     /**
-     * Returns the byte array of tensor elements
+     * Returns the byte array of tensor elements in row-major order, whatever
+     * the memory layout of the tensor. The tensor must be on the CPU.
      * @return the byte array of tensor elements.
      */
     public byte[] byteArray() {
-        checkContiguous();
-        // Bool tensors use the same storage layout as Byte but have a different dtype.
-        MemorySegment data = smile_tensor_dtype(handle) == ScalarType.Bool.code() ?
-            check(smile_tensor_data_ptr_bool(handle)) :
-            check(smile_tensor_data_ptr_byte(handle));
-        int n = lengthAsInt();
-        try {
-            return data.reinterpret(n).toArray(JAVA_BYTE);
-        } finally {
-            java.lang.ref.Reference.reachabilityFence(this);
+        try (Tensor source = contiguous()) {
+            // Bool tensors use the same storage layout as Byte but have a different dtype.
+            MemorySegment data = smile_tensor_dtype(source.handle) == ScalarType.Bool.code() ?
+                check(smile_tensor_data_ptr_bool(source.handle)) :
+                check(smile_tensor_data_ptr_byte(source.handle));
+            try {
+                return data.reinterpret(source.lengthAsInt()).toArray(JAVA_BYTE);
+            } finally {
+                java.lang.ref.Reference.reachabilityFence(source);
+            }
         }
     }
 
     /**
-     * Returns the short integer array of tensor elements
+     * Returns the short integer array of tensor elements in row-major order, whatever
+     * the memory layout of the tensor. The tensor must be on the CPU.
      * @return the short integer array of tensor elements.
      */
     public short[] shortArray() {
-        checkContiguous();
-        int n = lengthAsInt();
-        MemorySegment data = check(smile_tensor_data_ptr_short(handle));
-        try {
-            return data.reinterpret(n * 2L).toArray(JAVA_SHORT);
-        } finally {
-            java.lang.ref.Reference.reachabilityFence(this);       // the cleaner must not free the storage during the copy
+        try (Tensor source = contiguous()) {
+            MemorySegment data = check(smile_tensor_data_ptr_short(source.handle));
+            try {
+                return data.reinterpret(source.lengthAsInt() * 2L).toArray(JAVA_SHORT);
+            } finally {
+                java.lang.ref.Reference.reachabilityFence(source);     // the cleaner must not free the storage during the copy
+            }
         }
     }
 
     /**
-     * Returns the integer array of tensor elements
+     * Returns the integer array of tensor elements in row-major order, whatever
+     * the memory layout of the tensor. The tensor must be on the CPU.
      * @return the integer array of tensor elements.
      */
     public int[] intArray() {
-        checkContiguous();
-        int n = lengthAsInt();
-        MemorySegment data = check(smile_tensor_data_ptr_int(handle));
-        try {
-            return data.reinterpret(n * 4L).toArray(JAVA_INT);
-        } finally {
-            java.lang.ref.Reference.reachabilityFence(this);       // the cleaner must not free the storage during the copy
+        try (Tensor source = contiguous()) {
+            MemorySegment data = check(smile_tensor_data_ptr_int(source.handle));
+            try {
+                return data.reinterpret(source.lengthAsInt() * 4L).toArray(JAVA_INT);
+            } finally {
+                java.lang.ref.Reference.reachabilityFence(source);     // the cleaner must not free the storage during the copy
+            }
         }
     }
 
     /**
-     * Returns the long integer array of tensor elements
+     * Returns the long integer array of tensor elements in row-major order, whatever
+     * the memory layout of the tensor. The tensor must be on the CPU.
      * @return the long integer array of tensor elements.
      */
     public long[] longArray() {
-        checkContiguous();
-        int n = lengthAsInt();
-        MemorySegment data = check(smile_tensor_data_ptr_long(handle));
-        try {
-            return data.reinterpret(n * 8L).toArray(JAVA_LONG);
-        } finally {
-            java.lang.ref.Reference.reachabilityFence(this);       // the cleaner must not free the storage during the copy
+        try (Tensor source = contiguous()) {
+            MemorySegment data = check(smile_tensor_data_ptr_long(source.handle));
+            try {
+                return data.reinterpret(source.lengthAsInt() * 8L).toArray(JAVA_LONG);
+            } finally {
+                java.lang.ref.Reference.reachabilityFence(source);     // the cleaner must not free the storage during the copy
+            }
         }
     }
 
     /**
-     * Returns the float array of tensor elements
+     * Returns the float array of tensor elements in row-major order, whatever
+     * the memory layout of the tensor. The tensor must be on the CPU.
      * @return the float array of tensor elements.
      */
     public float[] floatArray() {
-        checkContiguous();
-        int n = lengthAsInt();
-        MemorySegment data = check(smile_tensor_data_ptr_float(handle));
-        try {
-            return data.reinterpret(n * 4L).toArray(JAVA_FLOAT);
-        } finally {
-            java.lang.ref.Reference.reachabilityFence(this);       // the cleaner must not free the storage during the copy
+        try (Tensor source = contiguous()) {
+            MemorySegment data = check(smile_tensor_data_ptr_float(source.handle));
+            try {
+                return data.reinterpret(source.lengthAsInt() * 4L).toArray(JAVA_FLOAT);
+            } finally {
+                java.lang.ref.Reference.reachabilityFence(source);     // the cleaner must not free the storage during the copy
+            }
         }
     }
 
     /**
-     * Returns the double array of tensor elements
+     * Returns the double array of tensor elements in row-major order, whatever
+     * the memory layout of the tensor. The tensor must be on the CPU.
      * @return the double array of tensor elements.
      */
     public double[] doubleArray() {
-        checkContiguous();
-        int n = lengthAsInt();
-        MemorySegment data = check(smile_tensor_data_ptr_double(handle));
-        try {
-            return data.reinterpret(n * 8L).toArray(JAVA_DOUBLE);
-        } finally {
-            java.lang.ref.Reference.reachabilityFence(this);       // the cleaner must not free the storage during the copy
+        try (Tensor source = contiguous()) {
+            MemorySegment data = check(smile_tensor_data_ptr_double(source.handle));
+            try {
+                return data.reinterpret(source.lengthAsInt() * 8L).toArray(JAVA_DOUBLE);
+            } finally {
+                java.lang.ref.Reference.reachabilityFence(source);     // the cleaner must not free the storage during the copy
+            }
         }
     }
 
-    /** Throws if the tensor is a non-contiguous view that cannot be copied directly. */
     private static boolean checked(boolean value) {
         checkError();
         return value;
@@ -1263,12 +1268,6 @@ public class Tensor implements AutoCloseable {
     private static void checkError() {
         String error = Native.lastError();
         if (!error.isEmpty()) throw new RuntimeException(error);
-    }
-
-    private void checkContiguous() {
-        if (smile_tensor_is_view(handle) != 0) {
-            throw new UnsupportedOperationException("Cannot copy a non-contiguous tensor view to array; call contiguous() first.");
-        }
     }
 
     /**

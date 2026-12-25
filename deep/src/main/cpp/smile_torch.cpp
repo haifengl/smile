@@ -903,8 +903,8 @@ ST_Tensor smile_tensor_grad    (ST_Tensor t) {
 
 ST_Tensor smile_tensor_sum (ST_Tensor t) { MAKE_TENSOR(t->t.sum()); }
 ST_Tensor smile_tensor_mean(ST_Tensor t) { MAKE_TENSOR(t->t.mean()); }
-ST_Tensor smile_tensor_min (ST_Tensor t) { MAKE_TENSOR(std::get<0>(t->t.min(0))); }
-ST_Tensor smile_tensor_max (ST_Tensor t) { MAKE_TENSOR(std::get<0>(t->t.max(0))); }
+ST_Tensor smile_tensor_min (ST_Tensor t) { MAKE_TENSOR(t->t.min()); }
+ST_Tensor smile_tensor_max (ST_Tensor t) { MAKE_TENSOR(t->t.max()); }
 ST_Tensor smile_tensor_all (ST_Tensor t) { MAKE_TENSOR(t->t.all()); }
 
 ST_Tensor smile_tensor_sum_dims(ST_Tensor t, const int64_t *dims, int ndim,
