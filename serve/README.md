@@ -130,6 +130,61 @@ round, so that a short request does not wait for a long one to finish. Up to `sm
 requests are admitted and more get 429. GPU memory is kept after use and grows with the longest input seen: about
 17 GB after inputs of 8192 tokens. Lower `max-input-tokens` and `max-batch-tokens` to share a GPU with a chat model.
 
+## Decisions
+
+Set `smile.decision.model` to an
+[NVIDIA Nemotron 3.5 Decision 8B](https://huggingface.co/nvidia/NVIDIA-Nemotron-3.5-Decision-8B-BF16) checkpoint
+directory or Hugging Face repository id to serve `POST /v1/systemone`, the System One API of TypeSafe. A request
+gives a `state` and named `questions`; the answer is a probability for every allowed answer. No text is generated. It
+runs on one GPU (`smile.decision.device`) in bfloat16. Read the model's licences before using it.
+
+```sh
+curl http://localhost:8080/v1/systemone -H 'Content-Type: application/json' -d '{
+  "state": "Cabinet 4 has been down since 09:00 and no traffic flows.",
+  "questions": {
+    "team": {"type": "choice", "instructions": "Who should handle this?",
+             "criteria": {"billing": "invoices and refunds", "operations": "outages and hardware"}},
+    "urgent": {"type": "noul", "instructions": "Is the customer blocked?"},
+    "severity": {"type": "score", "instructions": "How severe?", "criteria": ["cosmetic", "degraded", "outage"]}
+  }
+}'
+```
+
+| Field | Values |
+|---|---|
+| `state` | required: a string, an object or an array |
+| `questions` | required: 1 to 512 questions by name. `type` is `choice` (`criteria`: names and descriptions, up to 256), `noul` (optional `criteria.true` and `criteria.false`) or `score` (`criteria`: 2 to 256 levels) |
+| `model` | optional; if given it must be the served model |
+| `read_kwargs` | `{"decision_attention_layout": ...}`, see below |
+| `priority`, `cache_salt`, `request_id` | accepted and ignored |
+
+`images`, `audio`, `videos`, a top-level `instructions` and any other field get 400. `box` questions are not
+supported. Probabilities are not calibrated.
+
+| Layout (`smile.decision.attention-layout`) | Reads | Effect |
+|---|---|---|
+| `state_sees_own_question` (default) | one per question | the state is read again for every question |
+| `state_sees_no_questions` | one per request | the state is read once: much faster with several questions on a long state, and answers can differ |
+
+A read (the state and one question) over 32,768 tokens (`smile.decision.max-input-tokens`, at most 131,072) gets 400,
+as does a request whose reads have more than 1,048,576 tokens in total (`max-request-tokens`). Nothing is cut.
+Requests run one at a time in the order of arrival, so requests are not batched with each other; up to
+`smile.decision.max-pending` (64) are admitted and more get 429.
+
+Measured on one A100 40GB (state plus question tokens; time of one request):
+
+| Request | `state_sees_own_question` | `state_sees_no_questions` |
+|---|---|---|
+| 1 question, 150 tokens | 48 ms | 40 ms |
+| 8 questions, state of about 150 tokens | 138 ms | 100 ms |
+| 8 questions, state of about 1,100 tokens | 0.81 s | 0.22 s |
+| 8 questions, state of about 4,500 tokens | 3.4 s | 0.64 s |
+| 8 questions, state of about 18,000 tokens | 19.5 s | 3.0 s |
+| 1 question, state of about 37,000 tokens | 7.7 s | 7.7 s |
+
+The attention of a read grows with the square of its length. The GPU holds 16.8 GB once loaded and 21 GB after a read
+of 32,000 tokens (31 GB after reads of 59,000). Short requests run at about 26 a second.
+
 ## OCR
 
 [MiniCPM-OCR 1.0](https://huggingface.co/openbmb/MiniCPM-OCR-1.0) reads the text of an image through the chat API. Set
@@ -2694,6 +2749,12 @@ The test class `InferenceResourceTest` covers:
 | Method | Path | Description |
 |---|---|---|
 | `POST` | `/v1/chat/completions` | Chat completion — SSE when `stream: true`, JSON when `stream: false` (OpenAI-compatible) |
+
+### Decisions — `/v1/systemone`
+
+| Method | Path | Description |
+|---|---|---|
+| `POST` | `/v1/systemone` | Probabilities of the answers to named questions about a state (System One API) |
 
 ### Web UI, Auth & Conversation History — `/api/v1`
 

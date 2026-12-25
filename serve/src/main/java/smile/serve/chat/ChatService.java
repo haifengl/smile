@@ -45,6 +45,7 @@ import jakarta.ws.rs.core.Response;
 import org.jboss.logging.Logger;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
+import smile.decision.model.nemotron.NemotronDecision;
 import smile.deep.CUDA;
 import smile.llm.*;
 import smile.llm.attention.AttentionBackend;
@@ -192,6 +193,11 @@ public class ChatService implements OpenAiModelContributor {
         }
         if (localDir && isEmbeddingCheckpoint(localPath)) {
             throw new BadRequestException("'" + modelSpec + "' is an embedding model; set smile.embedding.model instead");
+        }
+
+        if (localDir && NemotronDecision.isCheckpoint(localPath)) {
+            // Its config.json and tokenizer.json would pass for a Llama checkpoint.
+            throw new BadRequestException("'" + modelSpec + "' is a decision model; set smile.decision.model instead");
         }
 
         if (preferTorch) {

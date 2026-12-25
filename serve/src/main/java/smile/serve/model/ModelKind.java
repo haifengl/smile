@@ -24,6 +24,8 @@ public enum ModelKind {
     EMBEDDING,
     /** Cross-encoder / passage reranking model. */
     RERANK,
+    /** Decision model: probabilities of the answers to named questions about a state. */
+    DECISION,
     /** Automatic speech recognition (speech-to-text) model. */
     ASR,
     /** Text-to-speech synthesis model. */

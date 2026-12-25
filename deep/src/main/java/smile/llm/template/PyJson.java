@@ -27,7 +27,7 @@ import java.util.Map;
  *
  * @author Haifeng Li
  */
-final class PyJson {
+public final class PyJson {
     private PyJson() { }
 
     /** Python's {@code str.isspace()} for one char: Unicode space separators, ASCII/line separators, U+0085. */
@@ -116,7 +116,7 @@ final class PyJson {
      *              {@link Map} (string keys) or {@link Collection}.
      * @return the JSON text.
      */
-    static String dumps(Object value) {
+    public static String dumps(Object value) {
         StringBuilder sb = new StringBuilder();
         write(sb, value, ", ", ": ", false);
         return sb.toString();

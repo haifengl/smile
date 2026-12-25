@@ -815,6 +815,24 @@ Checked against `transformers` with `deep/tools/embeddinggemma_reference.py` (30
 token ids for 3,889 texts, per-layer states within a relative error of 2e-5 in float32, and vector cosines of 1.000000
 in float32 and at least 0.9998 in bfloat16.
 
+## Nemotron Decision (`smile.decision.model.nemotron`)
+
+`smile.decision.DecisionModel` answers named questions (`choice`, `noul`, `score`) about a state with a probability for
+every allowed answer. `NemotronDecision` runs `nvidia/NVIDIA-Nemotron-3.5-Decision-8B-BF16`: a bidirectional
+Ministral 3 encoder (34 layers, YaRN, a query scale that grows every 16,384 positions) without a KV cache. The score of
+an option is the logit of its label token at the readout token after the question.
+
+* The prompt is a port of `decision_template.jinja`; a checkpoint with another template is refused. Control tokens in a
+  request are encoded as ordinary text, as `transformers` does, so a request cannot forge the separator, the readout
+  token or a chat turn.
+* Reads of a request share forward passes without padding: one tensor for the norms, projections and feed-forward
+  network, and one attention per read. In the `state_sees_no_questions` layout the state is read once, and each
+  question attends to the state and itself.
+* It matches `transformers` on the checked-in reference (`deep/tools/nemotron_decision_reference.py`): token ids exactly,
+  label logits within 0.18 (two attention backends of `transformers` differ by 0.06), probabilities over HTTP within
+  0.03. Put the checkpoint in `model/decision/nemotron` to run `NemotronDecisionReferenceTest`.
+* The checkpoint is OpenMDW-1.1 and derives from `Nemotron-Labs-Diffusion-8B` (NVIDIA Nemotron Open Model License).
+
 ## MiniCPM-OCR (`smile.ocr.model.minicpmocr`)
 
 `openbmb/MiniCPM-OCR-1.0` is a Qwen3.5 decoder (24 layers, 18 of them gated DeltaNet, tied head) behind a 27-layer
