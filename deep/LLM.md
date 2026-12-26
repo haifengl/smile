@@ -833,6 +833,21 @@ an option is the logit of its label token at the readout token after the questio
   0.03. Put the checkpoint in `model/decision/nemotron` to run `NemotronDecisionReferenceTest`.
 * The checkpoint is OpenMDW-1.1 and derives from `Nemotron-Labs-Diffusion-8B` (NVIDIA Nemotron Open Model License).
 
+## Qwen3 Reranker (`smile.rerank.model.qwen`)
+
+`Qwen3Reranker` runs `Qwen3-Reranker` 0.6B, 4B and 8B behind `smile.rerank.RerankModel`. The checkpoints are
+`Qwen3ForCausalLM`; a read is a fixed judge prompt around the instruction, the query and one document, and its score is
+`sigmoid(h · (W_yes − W_no))` of the last token's hidden state, with the two token ids from
+`1_LogitScore/config.json`. 0.6B and 4B tie the output head to the embeddings, 8B has its own.
+
+`Qwen3Encoder` is a plain forward pass without KV cache, outside the generation engine. Reads are sorted by length and
+padded on the right, which causal attention never sees. Control tokens written in the query or a document are encoded
+as ordinary text.
+
+`deep/tools/qwen3_rerank_reference.py` records reads and scores in `transformers`;
+`Qwen3RerankerReferenceTest` (tag `integration`, checkpoints in `model/rerank/`) holds the token ids to equality and
+the logit margins to 0.5.
+
 ## MiniCPM-OCR (`smile.ocr.model.minicpmocr`)
 
 `openbmb/MiniCPM-OCR-1.0` is a Qwen3.5 decoder (24 layers, 18 of them gated DeltaNet, tied head) behind a 27-layer

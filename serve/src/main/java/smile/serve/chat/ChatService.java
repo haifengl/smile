@@ -62,6 +62,7 @@ import smile.serve.model.ModelKind;
 import smile.serve.model.ModelObject;
 import smile.serve.model.OpenAiModelContributor;
 import smile.util.HuggingFaceHub;
+import smile.rerank.model.qwen.Qwen3Reranker;
 
 /**
  * Application-scoped service that loads a Llama LLM and handles chat
@@ -198,6 +199,11 @@ public class ChatService implements OpenAiModelContributor {
         if (localDir && NemotronDecision.isCheckpoint(localPath)) {
             // Its config.json and tokenizer.json would pass for a Llama checkpoint.
             throw new BadRequestException("'" + modelSpec + "' is a decision model; set smile.decision.model instead");
+        }
+
+        if (localDir && Qwen3Reranker.isCheckpoint(localPath)) {
+            // Its config.json is that of a Qwen3 chat model.
+            throw new BadRequestException("'" + modelSpec + "' is a reranker; set smile.rerank.model instead");
         }
 
         if (preferTorch) {

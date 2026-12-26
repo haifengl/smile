@@ -130,6 +130,50 @@ round, so that a short request does not wait for a long one to finish. Up to `sm
 requests are admitted and more get 429. GPU memory is kept after use and grows with the longest input seen: about
 17 GB after inputs of 8192 tokens. Lower `max-input-tokens` and `max-batch-tokens` to share a GPU with a chat model.
 
+## Reranking
+
+Set `smile.rerank.model` to a [Qwen3-Reranker](https://huggingface.co/Qwen/Qwen3-Reranker-0.6B) checkpoint (`0.6B`,
+`4B` or `8B`) directory or Hugging Face repository id to serve Jina's `POST /v1/rerank` and Cohere's
+`POST /v2/rerank`. Each document is scored against the query by itself; the score is the probability, 0 to 1, that the
+model answers "yes" to whether it meets the query. It runs on one GPU (`smile.rerank.device`) in bfloat16. The
+checkpoint needs `1_LogitScore/config.json`, which also tells it apart from a `Qwen3` chat model.
+
+```sh
+curl http://localhost:8080/v1/rerank -H 'Content-Type: application/json' -d '{
+  "query": "What is the capital of China?",
+  "documents": ["Paris is the capital of France.", "The capital of China is Beijing."],
+  "top_n": 1
+}'
+```
+
+| Field | `/v1/rerank` (Jina) | `/v2/rerank` (Cohere) |
+|---|---|---|
+| `query`, `documents` | required; a document is a string or `{"text": ...}`, at most 1,000 | the same, strings only |
+| `top_n` | default: all | the same |
+| `model` | optional; if given it must be the served model | the same |
+| `instruction` | what relevance means; default: web search | the same |
+| Tokens of one document | `max_doc_length`, 1 to 8,192 (default 8,192) | `max_tokens_per_doc` (default 4,096) |
+| `return_documents` | default `true` | not accepted |
+| Response | `model`, `results`, `usage.total_tokens` | `id`, `results`, `meta.tokens` |
+
+Results are sorted from the highest score; `index` is the position in the request. `priority`, `cache_salt`,
+`request_id` and `user` are accepted and ignored, any other field gets 400. A document that does not fit in a read of
+`smile.rerank.max-input-tokens` (8,192, at most 40,960) with the query is cut at its end. A request whose reads have
+more than 1,048,576 tokens in total (`max-request-tokens`) gets 400. The documents of a request share forward passes
+(`max-batch-tokens`, 16,384); requests run one at a time, up to `max-pending` (64) are admitted and more get 429.
+
+Measured on one A100 40GB (time of one request; tokens are those of all its reads):
+
+| Request | `0.6B` | `4B` | `8B` |
+|---|---|---|---|
+| 10 documents, 1,800 tokens | 29 ms | 103 ms | 159 ms |
+| 100 documents, 18,000 tokens | 0.24 s | 0.91 s | 1.5 s |
+| 100 documents, 58,000 tokens | 0.76 s | 2.9 s | 4.6 s |
+| 1,000 documents, 186,000 tokens | 2.3 s | 9.1 s | 15 s |
+| 100 documents, 208,000 tokens | 3.0 s | 11 s | 17 s |
+| Requests/s of 10 documents (1,800 tokens) | 35 | 10 | 6.3 |
+| GPU memory: loaded / after these | 1.6 / 2.8 GB | 8.2 / 11 GB | 16 / 18 GB |
+
 ## Decisions
 
 Set `smile.decision.model` to an
@@ -2749,6 +2793,13 @@ The test class `InferenceResourceTest` covers:
 | Method | Path | Description |
 |---|---|---|
 | `POST` | `/v1/chat/completions` | Chat completion — SSE when `stream: true`, JSON when `stream: false` (OpenAI-compatible) |
+
+### Reranking — `/v1/rerank`, `/v2/rerank`
+
+| Method | Path | Description |
+|---|---|---|
+| `POST` | `/v1/rerank` | Relevance of documents to a query (Jina's API) |
+| `POST` | `/v2/rerank` | The same in Cohere's API |
 
 ### Decisions — `/v1/systemone`
 
