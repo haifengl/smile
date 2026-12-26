@@ -14,15 +14,16 @@ import org.eclipse.microprofile.health.HealthCheck;
 import org.eclipse.microprofile.health.HealthCheckResponse;
 import org.eclipse.microprofile.health.HealthCheckResponseBuilder;
 import org.eclipse.microprofile.health.Readiness;
+import java.util.List;
 import smile.serve.model.ModelCatalog;
-import smile.serve.model.ModelKind;
+import smile.serve.model.ModelObject;
 
 /**
  * Readiness probe for the serve API server, exposed at {@code /q/health/ready}.
  *
  * <p>Reports UP only when the server can actually answer inference requests,
  * i.e. at least one SMILE or ONNX model is in the {@code ACTIVE} state, or a
- * chat or speech-to-text model is loaded. A server whose every model has been unloaded (or is
+ * model of any other kind (chat, embedding, reranking, decision, speech) is loaded. A server whose every model has been unloaded (or is
  * draining) reports DOWN, so load balancers and benchmark harnesses stop
  * routing to it.
  *
@@ -68,21 +69,30 @@ public class ReadinessCheck implements HealthCheck {
                 .filter(m -> m.state() == InferenceModel.State.ACTIVE).count();
         long activeOnnx = onnxService.allModels().stream()
                 .filter(m -> m.state() == OnnxModel.State.ACTIVE).count();
-        long llm = catalog.list().stream()
-                .filter(m -> m.kind() == ModelKind.LLM || m.kind() == ModelKind.ASR
-                        || m.kind() == ModelKind.EMBEDDING).count();
+        long generative = countGenerative(catalog.list());
         long quarantined = catalog.listQuarantined().size();
 
         HealthCheckResponseBuilder builder = HealthCheckResponse.named(NAME);
         builder.withData("smile_models", inferenceService.models().size());
         builder.withData("onnx_models", onnxService.models().size());
-        builder.withData("active_models", activeSmile + activeOnnx + llm);
+        builder.withData("active_models", activeSmile + activeOnnx + generative);
         builder.withData("quarantined_models", quarantined);
         return builder.status(isReady(
-                activeSmile + activeOnnx + llm,
+                activeSmile + activeOnnx + generative,
                 quarantined,
                 config.allowEmpty(),
                 config.allowQuarantined())).build();
+    }
+
+    /**
+     * Counts the loaded models that are not predictive. SMILE and ONNX models
+     * are counted by state instead, because they can be loaded but not active.
+     *
+     * @param models the catalog entries.
+     * @return the number of loaded chat, embedding, reranking, decision, and speech models.
+     */
+    static long countGenerative(List<ModelObject> models) {
+        return models.stream().filter(m -> !m.kind().isPredictive()).count();
     }
 
     /**

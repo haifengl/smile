@@ -11,10 +11,14 @@ package smile.serve;
 import io.quarkus.test.junit.QuarkusTest;
 import io.restassured.http.ContentType;
 import org.junit.jupiter.api.Test;
+import smile.serve.model.ModelKind;
+import smile.serve.model.ModelObject;
+import java.util.List;
 
 import static io.restassured.RestAssured.given;
 import static org.hamcrest.CoreMatchers.is;
 import static org.hamcrest.Matchers.greaterThan;
+import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -75,6 +79,16 @@ public class HealthCheckTest {
     public void testReadyWithActiveModel() {
         assertTrue(ReadinessCheck.isReady(1, false));
         assertTrue(ReadinessCheck.isReady(3, true));
+    }
+
+    @Test
+    public void testEveryModelKindCountsTowardReadiness() {
+        // Given: one catalog entry of each kind. SMILE and ONNX are counted by state instead.
+        for (ModelKind kind : ModelKind.values()) {
+            var models = List.of(ModelObject.of("m", 0, "owner", kind));
+            // Then: a server with only, say, a reranker loaded is ready.
+            assertEquals(kind.isPredictive() ? 0 : 1, ReadinessCheck.countGenerative(models), kind.name());
+        }
     }
 
     @Test
