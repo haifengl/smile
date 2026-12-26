@@ -582,6 +582,16 @@ public class AuthResource {
                 b.getBytes(StandardCharsets.UTF_8));
     }
 
+    /**
+     * Reconstructs the request origin (scheme + host) from forwarded headers
+     * and the request URI. Trust assumption: forwarded headers are attacker
+     * controllable only on the attacker's own request, and the resulting value
+     * is used solely to build OAuth {@code redirect_uri}s and IdP-registered
+     * callback URLs, where a spoofed value causes a fail-safe provider-side
+     * mismatch. Do NOT use this to build browser-facing redirect targets;
+     * post-login {@code Location} values must stay path-only (see
+     * {@link #postLoginUri(String)}).
+     */
     private String origin(ContainerRequestContext requestContext) {
         URI uri = requestContext.getUriInfo().getRequestUri();
         String scheme = uri.getScheme();
@@ -610,12 +620,24 @@ public class AuthResource {
     }
 
     /**
-     * Absolute URI for the Quinoa-hosted SPA route chosen at login.
+     * Path-only URI for the Quinoa-hosted SPA route chosen at login. Kept
+     * relative (no scheme/host) so the browser resolves it against the origin
+     * it actually requested, and so no request-controlled header value can
+     * flow into the {@code Location} redirect target.
      */
     private URI postLoginUri(ContainerRequestContext requestContext) {
         var cookies = requestContext.getCookies();
         var returnCookie = cookies != null ? cookies.get(AuthFilter.OAUTH_RETURN_COOKIE) : null;
         String path = returnCookie != null ? returnCookie.getValue() : null;
-        return URI.create(origin(requestContext) + OAuthReturnPath.normalize(path));
+        return postLoginUri(path);
+    }
+
+    /**
+     * Normalizes a raw post-login return value to a same-origin SPA route.
+     * Package-private so tests can assert the redirect target is always one of
+     * the four allowed path constants and never an absolute URI.
+     */
+    static URI postLoginUri(String rawPath) {
+        return URI.create(OAuthReturnPath.normalize(rawPath));
     }
 }
