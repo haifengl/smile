@@ -78,6 +78,10 @@ final class DeepSeekBlock {
         attention.restore(s, snap, len);
     }
 
+    void share(DeepSeekAttention.Shared shared) {
+        attention.share(shared);
+    }
+
     void use(DeepSeekAttention.State s) {
         attention.use(s);
     }

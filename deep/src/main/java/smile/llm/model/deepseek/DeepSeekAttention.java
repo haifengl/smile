@@ -368,6 +368,11 @@ final class DeepSeekAttention {
         }
     }
 
+    /** Sets the object through which this layer and the other layers of one sequence pass results. */
+    void share(Shared s) {
+        shared = s;
+    }
+
     /** Makes {@code s} the sequence this layer reads and writes. */
     void use(State s) {
         shared = s.shared();
@@ -569,9 +574,10 @@ final class DeepSeekAttention {
         Dsv.probe("rope_out", out);
         out = DeepSeekOps.fakeQuantFp8(out.reshape(1, seqLen, groups, -1), 32);
         Tensor wo = woA.reshape(groups, oRank, -1);
-        // fp8 fake-quantized activations and the bf16 weight multiply exactly in bf16 (float32 accumulation), and the
-        // result is rounded to bf16 anyway: no float32 copy of the large weight per step
-        Tensor mid = out.dtype() == ScalarType.BFloat16
+        // On CUDA, fp8 fake-quantized activations and the bf16 weight multiply exactly in bf16 (float32 accumulation), and
+        // the result is rounded to bf16 anyway: no float32 copy of the large weight per step. The CPU bf16 product is not
+        // exact (about 1e-2 relative error for prompts longer than the window), so it goes through float32.
+        Tensor mid = out.dtype() == ScalarType.BFloat16 && out.device().isCUDA()
                 ? o("aten::einsum", "bsgd,grd->bsgr", new Tensor[]{out, wo})
                 : o("aten::einsum", "bsgd,grd->bsgr", new Tensor[]{DeepSeekOps.f32(out), DeepSeekOps.f32(wo)})
                 .to(ScalarType.BFloat16);

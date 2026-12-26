@@ -102,6 +102,9 @@ public final class DeepSeekModel implements AutoCloseable {
         for (int i = 0; i < args.numLayers(); i++) {
             blocks.add(new DeepSeekBlock(args, ck, i, args.engramSlot(i) >= 0 ? engramRows.apply(i) : null));
         }
+        // the state used until the first use(session): later layers read what source layers publish, as in a session
+        DeepSeekAttention.Shared shared = new DeepSeekAttention.Shared();
+        blocks.forEach(block -> block.share(shared));
         if (loadDraft && !"0".equals(System.getenv("SMILE_DS_DRAFT")) && DeepSeekDraft.available(args, ck)) {
             if (localDraft) {
                 // The draft runs on this rank alone (DeepSeek.onDraftWorker), so its experts must all be local and must not

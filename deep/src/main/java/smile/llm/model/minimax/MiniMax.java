@@ -2271,7 +2271,7 @@ public class MiniMax implements LanguageModel, ModelExecutor, AutoCloseable {
             Device device = network.device();
             KvCachePool pool = memFractionStatic > 0
                     ? KvCachePool.allocateSlots(layouts[r], uniformSlots, device, computeDtype, pageSize)
-                    : KvCachePool.forTesting(layouts[r], device);
+                    : KvCachePool.forTesting(layouts[r], device, computeDtype);
             network.setKvCachePool(pool, false);
             network.eval();
         }

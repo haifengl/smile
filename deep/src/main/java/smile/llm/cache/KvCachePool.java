@@ -630,17 +630,31 @@ public class KvCachePool implements AutoCloseable {
     }
 
     /**
-     * Creates a small pool sized to {@code maxBatchSize × maxSeqLen} for unit tests.
+     * Creates a small float32 pool sized to {@code maxBatchSize × maxSeqLen} for unit tests.
      *
      * @param layout cache layout.
      * @param device compute device.
      * @return the test pool.
      */
     public static KvCachePool forTesting(KvCacheLayout layout, Device device) {
+        return forTesting(layout, device, ScalarType.Float);
+    }
+
+    /**
+     * Creates a small pool sized to {@code maxBatchSize × maxSeqLen}, for a model
+     * built without a static memory budget. On a GPU the element type has to be
+     * the model's compute type, or attention rejects the mix of query and key.
+     *
+     * @param layout cache layout.
+     * @param device compute device.
+     * @param dtype  element type.
+     * @return the pool.
+     */
+    public static KvCachePool forTesting(KvCacheLayout layout, Device device, ScalarType dtype) {
         int pageSize = 1;
         int numSlots = layout.maxBatchSize() * layout.maxSeqLen();
         return new KvCachePool(layout.numLayers(), numSlots, layout.numKvHeads(), layout.headDim(),
-                pageSize, device, ScalarType.Float);
+                pageSize, device, dtype);
     }
 
     /**
