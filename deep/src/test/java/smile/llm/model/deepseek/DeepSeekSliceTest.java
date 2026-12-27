@@ -88,6 +88,54 @@ public class DeepSeekSliceTest {
         check("slice4", 4, 256, true);
     }
 
+    /**
+     * The compressor state across calls, which the decode checks above hardly see: a sequence fed in pieces (chunks, then
+     * single tokens) must give the latents of one pass, group by group.
+     */
+    @Test
+    public void testGivenSequenceFedInPiecesThenCompressorMatchesOnePass() throws Exception {
+        Path dir = Path.of(System.getenv().getOrDefault("DEEPSEEK_DIR", "/raid/haili/dsv4/flash_raw"));
+        Assumptions.assumeTrue(Files.exists(dir.resolve("model-00003-of-00048.safetensors")), "slice shards missing");
+        DeepSeekModelArgs args = DeepSeekModelArgs.load(dir.resolve("config.json").toFile()).slice(4);
+        int compressors = 0;
+        try (DeepSeekCheckpoint ck = new DeepSeekCheckpoint(dir)) {
+            for (int layer = 0; layer < 4; layer++) {
+                int ratio = args.compressRatio(layer);
+                if (!args.isKvSource(layer) || ratio < 2) {
+                    continue;
+                }
+                compressors++;
+                var compressor = new DeepSeekAttention.Compressor(args, ck, layer);
+                int length = 6 * ratio + 1;
+                Tensor x = Tensor.randn(1, length, args.dim()).to(ScalarType.BFloat16);
+                Tensor[] state = compressor.newState();
+                compressor.use(state[0], state[1]);
+                Tensor onePass = compressor.forward(x, 0);
+                // the lengths of the pieces; after the last one the tokens come one at a time
+                int[][] splits = {{1}, {ratio + 1}, {2 * ratio}, {1, 2}, {ratio - 1, ratio + 2}};
+                for (int[] split : splits) {
+                    state = compressor.newState();
+                    compressor.use(state[0], state[1]);
+                    int position = 0;
+                    int group = 0;
+                    for (int i = 0; position < length; i++) {
+                        int n = i < split.length ? Math.min(split[i], length - position) : 1;
+                        Tensor latent = compressor.forward(Aten.one("aten::narrow", x, 1L, (long) position, (long) n), position);
+                        position += n;
+                        for (int g = 0; latent != null && g < latent.size(1); g++, group++) {
+                            double r = rel(Aten.one("aten::narrow", latent, 1L, (long) g, 1L),
+                                    Aten.one("aten::narrow", onePass, 1L, (long) group, 1L));
+                            assertTrue(r < 1e-2, "layer " + layer + ", pieces " + java.util.Arrays.toString(split)
+                                    + ", group " + group + " rel err " + r);
+                        }
+                    }
+                    assertEquals(onePass.size(1), group, "layer " + layer + ": number of latents");
+                }
+            }
+        }
+        assertTrue(compressors > 0, "the slice has no compressor to check");
+    }
+
     private void check(String name, int layers, int maxSeq) throws Exception {
         check(name, layers, maxSeq, false);
     }
