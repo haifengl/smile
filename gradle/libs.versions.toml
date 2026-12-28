@@ -27,7 +27,7 @@ jackson-databind = { module = "tools.jackson.core:jackson-databind", version.ref
 jackson-yaml = { module = "tools.jackson.dataformat:jackson-dataformat-yaml", version.ref = "jackson" }
 lsp4j = { module = "org.eclipse.lsp4j:org.eclipse.lsp4j", version = "1.0.0" }
 parso = { module = "com.epam:parso", version = "2.0.14" }
-snappy = { module = "org.xerial.snappy:snappy-java", version = "1.1.10.12" }
+snappy = { module = "org.xerial.snappy:snappy-java", version = "1.1.10.13" }
 jsonschema-generator = { module = "com.github.victools:jsonschema-generator", version.ref = "jsonschema" }
 jsonschema-jackson = { module = "com.github.victools:jsonschema-module-jackson", version.ref = "jsonschema" }
 jsonschema-swagger = { module = "com.github.victools:jsonschema-module-swagger-2", version.ref = "jsonschema" }
