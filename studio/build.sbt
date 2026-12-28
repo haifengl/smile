@@ -1,6 +1,6 @@
 name := "smile-studio"
 
-val ioaVersion = "1.0.0"
+val ioaVersion = "1.1.0"
 
 resolvers += Resolver.mavenLocal
 resolvers += "halo-maven" at "https://maven.aihalo.dev/releases"

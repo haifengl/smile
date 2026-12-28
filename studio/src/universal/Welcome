@@ -33,7 +33,7 @@ SMILE Studio uses a three-column horizontal split layout (resizable and persiste
 │  │Project│Kernel│Bots│ │  │Bot Activities│ Welcome │ … │ │  📣 Julien | 🤝 Mike           │
 │  └───────┴──────┴────┘ │  └──────────────┴─────────┴───┘ │  📊 Clair  | 📐 Ada            │
 │                        │                                 │  ☕ James  | 🐍 Guido          │
-│  • Project:            │  • Bot Activities & Routines:   │  🖥️ Chuck                      │
+│  • Project:            │  • Bot Activities & Routines:   │  🎨 Aura  | 🖥️ Chuck           │
 │    File & folder       │    24/7 bot runs, transcripts,  │  ────────────────────────────  │
 │    tree of cwd         │    & human-in-the-loop approvals│  Conversation stream,          │
 │                        │                                 │  tool execution, and           │
@@ -53,7 +53,7 @@ SMILE Studio uses a three-column horizontal split layout (resizable and persiste
   - **Kernel Explorer**: Inspect live in-memory variables from your active notebook and manage persisted `.sml` and `.onnx` models.
   - **Bots Explorer**: Browse autonomous Bot routines grouped by agent persona, create or delete routines, and open the live-reloading **Bot Portal** (`bot-activity.html`, `executive-brief.html`, `sales-pipeline.html`, `community-radar.html`).
 - **Center Pane — Workspace Tabs**: Houses **Bot Activities** and **Bot Routines**, interactive polyglot notebooks, interactive `DataFrame` table viewers, and syntax-highlighted Notepad editors (with an inline **Edit / Preview** toggle for GitHub-Flavored Markdown). Opens `Welcome`, `Release Notes`, and `Bot Activities` by default.
-- **Right Pane — AI Agent Team**: Dedicated tabs for each domain specialist agent, ordered along your end-to-end product and engineering workflow. Agents can collaborate and delegate tasks to one another (`@frank`, `@steve`, `@julien`, `@mike`, `@clair`, `@ada`, `@james`, `@guido`, `@chuck`), and tabs automatically badge or come to the front when an agent needs your input. Each turn's output is split into separate **LLM**, **tool**, and **status** blocks, with a per-block **Raw / Preview** Markdown toggle.
+- **Right Pane — AI Agent Team**: Dedicated tabs for each domain specialist agent, ordered along your end-to-end product and engineering workflow. Agents can collaborate and delegate tasks to one another (`@frank`, `@steve`, `@julien`, `@mike`, `@clair`, `@ada`, `@james`, `@guido`, `@aura`, `@chuck`), and tabs automatically badge or come to the front when an agent needs your input. Each turn's output is split into separate **LLM**, **tool**, and **status** blocks, with a per-block **Raw / Preview** Markdown toggle.
 - **Menu Bar**: Quick access to **File** (including **Auto Save**, **Dark Theme**, **Settings…** for AI services, Agent Hub, Serve Engine, Email, and Calendar accounts, and **Plugins…** for the plugin marketplace), **Cell**, **Find**, **Serve** (start/stop/restart Serve Engine, load models, check health & metrics, open the Web UI), **Agent Hub** (start/attach/stop Hub, open **Bot Routines**, **Bot Activities**, and **Bot Pages**), and **Help** (including **License…**).
 - **Status Bar**: Displays background language server (JDT LS, Ty), MCP server, Serve Engine, and Agent Hub status, active kernel activity, and real-time JVM heap and CPU utilization.
 
@@ -117,7 +117,7 @@ for (var imp : model.importance()) {
 
 ## 5. Your AI Agent Team
 
-SMILE Studio embeds a team of nine specialized AI agents in the right panel, ordered along the natural lifecycle of building, shipping, and growing a product or data science solution:
+SMILE Studio embeds a team of ten specialized AI agents in the right panel, ordered along the natural lifecycle of building, shipping, and growing a product or data science solution:
 
 ### 1. 👔 Frank the Chief of Staff (`@frank`)
 - Strategic partner and senior aide who prioritizes what deserves your attention, coordinates work across the agent team, synthesizes progress and risks, and holds execution to your stated goals.
@@ -151,7 +151,11 @@ SMILE Studio embeds a team of nine specialized AI agents in the right panel, ord
 - Python engineer for the scientific stack (NumPy, Pandas, Matplotlib, Seaborn, scikit-learn): writing strictly typed Python, packaging (`pyproject.toml`, `uv`, `ruff`, `mypy`, `pytest`), building CLIs (`Click`, `Typer`), property-based testing (`Hypothesis`), and profiling (`cProfile`, `PyInstrument`, `memray`).
 - Also powers inline AI code completion and snippet generation in Python notebooks.
 
-### 9. 🖥️ Chuck the Desktop Operator (`@chuck`)
+### 9. 🎨 Aura the UX Engineer (`@aura`)
+- UI/UX engineer for frontend work: writing and refactoring code, fixing bugs, and building accessible, responsive, stateful SPA interfaces with a focus on the presentation layer, layout architecture, and visual styling of complex web applications.
+- Fluent in React 19, TypeScript, Vite, Next.js, and Tailwind CSS; treats accessibility, responsiveness, and visual polish as requirements, and verifies every change against the rendered UI.
+
+### 10. 🖥️ Chuck the Desktop Operator (`@chuck`)
 - Careful desktop automation operator that drives native GUI applications via screenshots, mouse, and keyboard when no CLI surface exists—navigating installers and dialogs, filling forms, opening system files/URLs, or automating browsers with Playwright.
 - Verifies every step with a screenshot, confirms before any hard-to-undo action, and never types secrets without your explicit consent.
 

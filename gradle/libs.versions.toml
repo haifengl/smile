@@ -1,7 +1,7 @@
 [versions]
 arrow = "20.0.0"
 fastxml = "2.22.3"
-ioa = "1.0.0"
+ioa = "1.1.0"
 jackson = "3.3.1"
 jsonschema = "4.38.0"
 # Keep in sync with `kotlinVersion` in kotlin/build.sbt and the Kotlin

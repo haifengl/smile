@@ -297,7 +297,7 @@ CHAT_DB_PROFILE=prod SMILE_DB_PASSWORD=change-me docker compose --profile postgr
 #### Image flavors
 
 The release workflow publishes five container repositories to the GitHub Container Registry under
-`ghcr.io/haifengl/`, each tagged with `latest` and semantic versions (e.g. `7.4.0`):
+`ghcr.io/haifengl/`, each tagged with `latest` and semantic versions (e.g. `7.5.0`):
 
 | Repository | Image | Role | Web UI | Size |
 |---|---|---|---|---|

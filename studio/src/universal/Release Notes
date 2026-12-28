@@ -1,81 +1,73 @@
-# SMILE 7.4.0 Release Notes
+# SMILE 7.5.0 Release Notes
 
-Welcome to **SMILE 7.4.0**! This release expands native GPU serving to three new frontier model families—**Qwen4** (multimodal images & video, batched CUDA graphs, MTP speculative decoding), **GLM-5.3-Flash** (KDA + MLA with 32-way concurrent MTP speculation), and **Inkling-2-Mini / Inkling-2-Small** (looped AttnRes MoE with 8-GPU sharded DSpark speculation)—adds multimodal vision and tensor-core indexer speedups to **DeepSeek-V4.1**, completes the **`/v1` inference API** cutover with server-side **Kirin** agent support and OAuth/OIDC SSO, introduces **SARIMA / ETS / VAR** forecasting, streaming drift sketches, and hardened **`SMLM`** model serialization in the Core Engine, and ships the consolidated **Bot Portal** with live SSE updates and persistent `~/.smile/bots.json` configuration in SMILE Agent Studio.
+Welcome to **SMILE 7.5.0**! This release delivers a ground-up, PyTorch-style overhaul of **`smile-deep`**—native Java optimizers (SGD through LBFGS and Lion), learning-rate schedulers, mixed-precision training, custom autograd functions, activation checkpointing, a full DataLoader pipeline with CUDA streams, and new sequence layers (LSTM, GRU, MHA, MinGRU, GatedDeltaNet, Mamba2)—adds **Whisper speech-to-text** (`/v1/audio/transcriptions`), **EmbeddingGemma 2 text embeddings** (`/v1/embeddings`), **Qwen3 rerankers** (`/v1/rerank`), a **Nemotron decision model** (`/v1/systemone`), and **MiniCPM-OCR** to smile-serve, introduces the new **`yolo` module** with YOLO26 inference and evaluation, splits **smile-serve** into stateless serve and stateful chat microservices behind a Tailwind v4 web UI, and ships **Studio Enterprise SSO** with BYOA OAuth, a new **UX Engineer** agent, and Agent Hub OIDC identity in SMILE Agent Studio.
 
 ---
 
 ## ✨ New Features
 
-### 🧠 Frontier LLM Serving (`smile-deep` & `smile-serve`)
+### 🧠 PyTorch-Style Deep Learning Overhaul (`smile-deep`)
 
-- **Qwen4 Multimodal & Speculative Serving**:
-  - Full single-GPU implementation: hyper-connections, n-gram PLE with host table, Gated DeltaNet, sparse attention with pooled-key indexer, FP8 Marlin MoE, and faithful chat encoder/tokenizer.
-  - Native **image and video** inputs (Qwen3-VL vision tower, frame directories, GIFs, and ffmpeg sampling with 3D smart resize and interleaved multi-axis RoPE) participating in whole-request prefix reuse.
-  - Batched decode CUDA graphs with fused DeltaNet, hyper-connection, and sparse-attention kernels, **MTP speculative decoding** with per-row rollback and catch-up, OpenAI `reasoning_effort` mapping, streaming `reasoning_content` deltas (`StreamingReasoningSplitter`), deterministic MoE align, and deterministic device-memory reclamation.
-- **GLM-5.3-Flash**:
-  - Full KDA + MLA/indexer stack with vision tower, multimodal prefix reuse, fused MoE combine, tensor-core single-pass latent prefill attention, fast bitwise FP8 latent KV cache (auto-enabled above 262K context), and **MTP speculative decoding** scaling up to 32 concurrent requests.
-- **Inkling-2-Mini & Inkling-2-Small**:
-  - Looped AttnRes layers with relative-bias attention sinks, Marlin NVFP4/MXFP8 experts, vision tower and multimodal prefix reuse, 8-GPU tensor parallelism, fused prefill, **DSpark speculative decoding** (sharded across TP ranks with fused verify/draft CUDA graphs and sliding-window rings), and fast bitwise FP8 decode attention (188K decode `43 -> 15 ms/tok`).
-- **DeepSeek-V4.1 Multimodal Vision & Long-Context Speedups**:
-  - ViT vision tower with 2D rotary attention and 3×3 aligner, Pillow-exact bicubic preprocessing, chunked prefill, image-aware prefix reuse, sharded DSpark draft experts, and per-expert MXFP4 scale shifts.
-  - Shared-memory and WMMA tensor-core indexer score kernels (`13×` faster indexer at 120K keys, `3–4×` faster long-context decode).
-- **MiniMax-M3.1-Flash**:
-  - Tensor-core block scoring and sparse prefill attention, fused MoE combine, per-row DSpark sliding window, host-staged media embeddings for 8-GPU image requests, and content-keyed image prefix reuse.
+- **Native Java Optimizer Stack**: Implemented SGD, Adam, AdamW, RMSprop, Adagrad, Adadelta, Adamax, NAdam, RAdam, LBFGS, and Lion in Java, with learning-rate schedulers, gradient clipping, and exponential moving average of weights. The legacy optimizer and schedule API has been retired.
+- **Trainer & Checkpointing**: A trainer with callbacks and resumable checkpoints, mixed-precision training, custom autograd functions, autograd extensions, and activation checkpointing.
+- **Data Pipeline**: `DataLoader` with seeded shuffling and resume, loader workers, pinned memory, collate functions, and stream loading—plus CUDA streams and events with side-stream copies for overlapping H2D transfers and compute.
+- **Sequence Modeling Layers**: LSTM, GRU, Conv1d, LayerNorm, multi-head attention, MinGRU, GatedDeltaNet, and Mamba2, with `PackedSequence` support for RNN layers.
+- **Tensor & Functional API**: Typed tensor operators, `Functional`, `Linalg`, and `Fft` modules, module introspection, and forward hooks. Loss options now include `MultiLoss`, CTC, and multi-margin losses; metrics support multiple values with merge.
+- **Model Zoo & Persistence**: Weights persist as **safetensors** by default with a hardened SafeTensors reader; added a script converting torchvision EfficientNet V2 weights, and refreshed the `libsmile_torch` binary for the latest deep module.
+- **New `yolo` Module (AGPL-3.0)**: YOLO26 inference and evaluation, with scripts to convert checkpoints and record test references.
 
-### 🚀 `smile-serve` API, Web UI & Enterprise Readiness
+### 🗣️ Speech, Vision, Embeddings & Ranking (`smile-serve` & `smile.llm`)
 
-- **`/v1` Inference API Cutover & Multi-Version Models**:
-  - Completed the `/v1` inference API cutover (UI and auth endpoints remain under `/api/v1`), added multi-version model identity, aliases, and manifest discovery, `smile.chat.served-model-name`, `stream_options.include_usage`, and `generation_config.json` default sampling.
-- **Unified Web UI, Server-Side Kirin Agent & OAuth / OIDC**:
-  - Unified the **Infer** and **Chat** Web UI under the SMILE design system with light/dark theme support.
-  - Added the server-side **Kirin** assistant agent (modularized into `serve/plugins/kirin` with `smile.chat.agent.enabled`), Google & Microsoft OAuth login, an OIDC authentication SPI with per-user workspace isolation, and hardened multimedia attachment storage (encryption, quotas, guest rate limiting, content scanner SPI, image sanitization, and retention sweeper).
-- **OOM Isolation & Placement Controls**:
-  - Out-of-memory conditions across all native LLM engines now fail only the offending request (**HTTP 503**) instead of crashing the server, prompts filling the context window return **HTTP 400**, `speculative-max-concurrency=0` automatically uses each model's calibrated limit, and `AuxDevicePlacement` supports custom GPU placement for vision towers and DSpark drafts.
+- **Whisper Speech-to-Text**: Added speech-to-text with Whisper to `smile.llm` (now `smile.asr`), exposed as `POST /v1/audio/transcriptions`, with Whisper reference transcriptions and word-error-rate evaluation scripts.
+- **Text Embeddings**: EmbeddingGemma 2 embeddings served at `POST /v1/embeddings`.
+- **Qwen3 Rerankers**: New reranker models with `POST /v1/rerank` and `/v2/rerank` endpoints.
+- **Nemotron Decision Model**: `POST /v1/systemone` for decision-style inference.
+- **MiniCPM-OCR**: New OCR model with batched OCR support (batch size affects speed and answers); built-in vision models now restrict media URLs.
+- **Batched Non-Draft Serving**: Requests to Qwen and Llama models without a draft head are now batched for higher throughput.
 
-### 📈 Core ML, Time Series & Model Security (`smile-base` & `smile-core`)
+### 🚀 Serving Architecture: Serve + Chat Microservices (`smile-serve`)
 
-- **Time Series Forecasting & Anomaly Detection**:
-  - Added **SARIMA**, **ETS** (Exponential Smoothing), and **VAR** (Vector Autoregression), alongside forecast accuracy metrics, rolling/expanding backtesting, and time-series anomaly detection.
-- **Streaming Drift Sketches**:
-  - Added streaming **PSI** (Population Stability Index), categorical drift, and **KS-test** sketch primitives in `smile-base`.
-- **Hardened `.sml` Model Serialization (`SMLM`)**:
-  - Introduced the versioned **SMLM** envelope for `.sml` artifacts with extended payload framing, `ObjectInputFilter` bounds, `Model.readResolve` validation, fail-closed quarantine, and `ModelArtifactVerifier` hooks.
+- **Microservice Decomposition**: smile-serve is now decomposed into a **stateless serve** microservice, a **stateful chat** service, and a Tailwind v4 **web UI**; both services are built and packaged alongside Studio.
+- **Hardened Proxy & Deployment**: Hardened the serve/chat proxy, refreshed Docker images and CLI, and published serve flavors to dedicated GHCR repositories with renamed `micro`/`postgres` tags.
+- **DriftBaseline Container**: New SMLD container and the `smile drift` CLI for drift monitoring workflows.
+- **Kirin Plugin Re-Targeted**: The server-side Kirin agent plugin now ships with the chat microservice (`chat/plugins/kirin`), propagating `x-session-id`, runtime controls, and status events.
 
-### 🖥️ SMILE Agent Studio & Autonomous Bot Hub (`smile-studio`)
+### 🖥️ SMILE Agent Studio & Agent Hub (`smile-studio` & Agent Hub)
 
-- **Consolidated Bot Portal**:
-  - Replaced per-routine browser pop-ups with a single live-reloading **Bot Portal** (SSE updates) and coordinated once-a-morning auto-open across Studio windows.
-- **Persistent User Bot Config (`~/.smile/bots.json`)**:
-  - User-level `~/.smile/bots.json` now takes precedence over `$SMILE_HOME/conf/bots.json` so customized Bot routines survive rebuilds and upgrades.
-- **Curated Frontier CUDA Models & Shared Serve Attach**:
-  - Added **Inkling-2-Mini**, **Inkling-2-Small**, **GLM-5.3-Flash**, and **DeepSeek-V4.1-Flash** to Studio's curated CUDA model picker, and updated Inference Server integration to attach to an already-running engine instead of spawning duplicate processes.
-- **Multi-Account OAuth & Workspace Polish**:
-  - Support for adding multiple OAuth email and calendar accounts (preserving rotated and secondary tokens), two-phase graceful Studio exit and Hub shutdown, session log rotation under `.smile/logs/`, auto-compaction ahead of queued intents, dotfile visibility in Project Explorer, and managed Maven resolution for Studio's closed-source runtime dependencies (`maven.aihalo.dev/releases`).
+- **Studio Enterprise SSO**: Added Enterprise SSO to SMILE Studio with license-gated BYOA OAuth UI and the new `smile sso` CLI.
+- **Agent Hub Identity Stack (Phase 1)**: Zero-SDK OIDC, a cross-process token manager, downstream LLM/MCP wiring, BYOA OAuth completion, and the Hub auth guard.
+- **UX Engineer Agent**: A new **UX Engineer** agent joins the Studio agent roster and tab order.
+- **Chat UX & Streaming**: The chat model picker moved into the prompt box; `AgentTurnContext`, stream cancellation, and status events in smile-chat; `x-session-id` sticky routing across all LLM clients for session affinity; `reasoning_effort` is clamped to each model's supported ladder.
 
 ---
 
 ## 🔒 Security
 
-- Upgraded `commons-codec` to **1.23.0** in `smile-base` to mitigate **CVE-2026-119078**.
-- Restricted built-in OAuth vault credentials in `smile-serve` to loopback origins and hardened multimedia attachment storage with namespace isolation, encryption, and read-integrity checks.
-- Hardened `.sml` model loading with the versioned `SMLM` envelope, `ObjectInputFilter` bounds, and fail-closed verification.
+- **ffmpeg Media Isolation**: ffmpeg no longer reads files named by uploaded media.
+- **OAuth Hardening**: Post-login redirects are path-only; added `GET /auth/logout` (no session required) and `GET /api/v1/auth/logout` for browser sign-out links; OIDC session users load from the database on cache miss.
+- Initialized `smile.audit` at build time for native images.
 
 ---
 
 ## 🔧 Improvements
 
-- **FlashInfer v0.7.5.post1 & Leaner GPU Images**: Re-vendored FlashInfer headers directly and removed the unused jit-cache AOT bundle and runtime download plumbing, trimming GPU container image size.
-- **Native & Dependency Updates**: CUDA **13.4.3** base image, ONNX Runtime installed from PyPI wheels in GPU Dockerfiles, CMake links LibTorch's bundled NCCL when present, and DuckDB JDBC aligned to **2.0.1.0** across Gradle and sbt.
-- **Qwen3.8 MTP Speedup**: Quantized MTP draft head to MXFP8 (`8.3 -> 5.7 ms/round`, `75.6 -> 80.7 tok/s`).
+- **Config Persistence**: Studio JSON configs persist in `~/.smile` via copy-on-write, with first-load email/calendar migration for user configs; legacy camelCase LLM service names in `~/.smile/llm.json` are normalized automatically.
+- **Web UI Shell**: Nested portal shell metadata and configurable `inferenceBase` in the web UI; human-readable LLM service display names.
+- **Dependency & Toolchain Updates**: OpenBLAS **0.3.34**, Arrow **20.0.0**, Quarkus **4.0.2**, sqlite-jdbc **3.55.0.0**, sbt **2.1.2**, Gradle **9.9.4**, and PyTorch pinned at **2.16.0** in workflows and serve Dockerfiles.
+- **Documentation**: Documented the new deep learning features with a migration guide, and noted that new model families must override the speculative flag in the serve guide.
 
 ---
 
 ## 🐛 Bug Fixes & Reliability
 
-- Fixed a use-after-free crash in sharded Inkling prefix-cache snapshots and fixed a KV admission deadlock when a request exceeds pool capacity.
-- Fixed 8-GPU image request hangs in MiniMax by staging media embeddings through the host.
-- Fixed `HubManager.stop()` process cleanup, OAuth avatar referrer loading, H2 `User.authProvider` VARCHAR migration, inference form whitespace/double scrollbars in the SHAP pane, and missing-file modal dialogs on Studio startup restore.
-- Escaped the reserved `object` keyword in Scala `Read`/`Write.object` calls and preserved AI service display names during `llm.json` migration.
+- Fixed Tensor max/min, array accessors on views, and a JVM crash in tensor data accessors.
+- Fixed decode CUDA graph capture failures and wrong output plus memory growth of decode CUDA graphs.
+- Fixed `CUDA.allocatorStats` failing before CUDA is initialized.
+- Fixed DeepSeek default state and CPU output projection; MiniMax test pool dtype; DeepSeek slice decode checks now hold to what rounding allows.
+- Fixed chat reasoning split when thinking streams arrive in multiple chunks.
+- Fixed the launcher swallowing subcommand options such as `-d` and `-v`.
+- Fixed the Anthropic client for custom gateways and MCP tool schemas.
+- Made LeakAssert's host memory checks reliable on Windows and macOS.
 
 ---
 
