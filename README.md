@@ -302,7 +302,19 @@ The `deep/VISION.md` covers:
   <artifactId>smile-plot</artifactId>
   <version>7.5.0</version>
 </dependency>
+
+<!-- YOLO26 vision (AGPL-3.0, no commercial license) -->
+<dependency>
+  <groupId>com.github.haifengl</groupId>
+  <artifactId>smile-yolo</artifactId>
+  <version>7.5.0</version>
+</dependency>
 ```
+
+> **Note:** The `com.github.haifengl:smile:7.5.0` artifact on Maven Central is a
+> mislabeled copy of `smile-yolo` (an artifactId bug in the 7.5.0 publish, fixed
+> immediately after). It is deprecated and will not be continued; use the module
+> artifacts above instead.
 
 ### SBT (Scala)
 

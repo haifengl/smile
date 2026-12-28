@@ -2,6 +2,19 @@
 
 YOLO26 computer vision on top of [SMILE Deep](../deep/README.md).
 
+## Installation
+
+```kotlin
+dependencies {
+    implementation("com.github.haifengl:smile-yolo:7.5.0")
+}
+```
+
+> **Note:** The `com.github.haifengl:smile:7.5.0` artifact on Maven Central is a
+> mislabeled copy of this module (an artifactId bug in the 7.5.0 publish, fixed
+> immediately after). It is deprecated and will not be continued; use
+> `smile-yolo` instead.
+
 ## License
 
 This module is licensed under the **GNU Affero General Public License version 3 or later**
