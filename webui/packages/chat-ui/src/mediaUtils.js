@@ -26,8 +26,19 @@ export const SIZE_LIMITS = {
 }
 
 const MEDIA_API = /^\/api\/v1\/media\/[0-9a-f-]{36}/i
-const MARKDOWN_IMAGE = /!\[[^\]]*]\(([^)]+)\)/g
-const MEDIA_LINK = /\(([^)]+\.(?:png|jpe?g|gif|webp|mp4|webm|mov|mp3|wav|ogg|m4a)(?:\?[^)]*)?)\)/gi
+// Bounded quantifiers keep worst-case backtracking linear per scan start
+// (message text is model/user produced, so it is treated as untrusted).
+const MAX_URL_LENGTH = 2048
+const MAX_ALT_LENGTH = 500
+const MAX_TEXT_LENGTH = 200_000
+const MARKDOWN_IMAGE = new RegExp(
+  `!\\[[^\\]]{0,${MAX_ALT_LENGTH}}]\\(([^)]{1,${MAX_URL_LENGTH}})\\)`,
+  'g',
+)
+const MEDIA_LINK = new RegExp(
+  `\\(([^)]{1,${MAX_URL_LENGTH}}\\.(?:png|jpe?g|gif|webp|mp4|webm|mov|mp3|wav|ogg|m4a)(?:\\?[^)]{0,${MAX_URL_LENGTH}})?)\\)`,
+  'gi',
+)
 
 /**
  * @param {File} file
@@ -51,11 +62,16 @@ export function sizeLimitFor(kind) {
 }
 
 /**
+ * Extracts image/video/audio URLs from markdown message text.
+ * Scanning is skipped for oversized text as a ReDoS guard: chat content is
+ * untrusted (model- or user-produced), and legitimate media URLs live in
+ * normal-size messages.
+ *
  * @param {string} text
  * @returns {Array<{url: string, kind: 'image'|'video'|'audio'}>}
  */
 export function extractMarkdownMedia(text) {
-  if (!text) return []
+  if (!text || text.length > MAX_TEXT_LENGTH) return []
   const found = []
   const seen = new Set()
 
