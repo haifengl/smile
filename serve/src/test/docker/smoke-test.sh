@@ -3,27 +3,20 @@
 # Smoke test for a built smile-serve container image (any of the published flavors).
 #
 #   serve/src/test/docker/smoke-test.sh IMAGE [--flavor full|micro] [--port N] [--timeout SECONDS]
-#                                             [--chat-model SPEC] [--hf-home DIR]
 #                                             [--gpus SPEC] [--env KEY=VALUE]... [--keep]
 #
 # Starts IMAGE with a few tiny models (a random forest, LDA, and a logistic-regression ONNX model), waits for it to
 # become healthy and checks the API:
 #   all flavors  health, Prometheus metrics, web UI, model list, SMILE prediction with SHAP, LDA prediction (native
 #                BLAS/LAPACK), ONNX inference
-#   full         (default) also the auth/user and conversation endpoints (database), and, with --chat-model, chat
-#                completions, streaming and not (--hf-home is mounted as the Hugging Face cache)
-#   micro        chat and auth endpoints must NOT exist (404)
+#   all flavors  the stateful auth/user and conversation endpoints (database) and the chat completion endpoints live
+#                in the separate smile-chat container, so a standalone serve image must return 404 for all of them
 #
-# --gpus SPEC passes `--gpus SPEC` to docker run (e.g. `device=1`); --env sets container environment variables, e.g.
-# SMILE_CHAT_DEVICES=0 to choose the GPU for chat (indexes are those the container sees).
+# --gpus SPEC passes `--gpus SPEC` to docker run (e.g. `device=1`); --env sets container environment variables.
 #
 # Examples:
 #   serve/src/test/docker/smoke-test.sh quarkus/smile-serve-native
 #   serve/src/test/docker/smoke-test.sh quarkus/smile-serve-micro --flavor micro
-#   serve/src/test/docker/smoke-test.sh quarkus/smile-serve-native --chat-model microsoft/Phi-4-mini-instruct-onnx \
-#       --hf-home /path/to/huggingface
-#   serve/src/test/docker/smoke-test.sh quarkus/smile-serve-gpu --gpus device=1 --env SMILE_CHAT_DEVICES=0 \
-#       --chat-model meta-llama/Llama-3.1-8B-Instruct --hf-home /path/to/huggingface --timeout 600
 #
 # Needs docker, curl and python3 on the host. Exit status is 0 only if every check passes.
 set -u
@@ -31,14 +24,13 @@ set -u
 FLAVOR=full
 PORT=18080
 TIMEOUT=120
-CHAT_MODEL=
 HF_HOME_DIR=
 KEEP=0
 GPUS=
 ENVS=()
 IMAGE=${1:-}
 if [ -z "$IMAGE" ] || [ "${IMAGE#-}" != "$IMAGE" ]; then
-    sed -n '3,32p' "$0" | sed 's/^# \{0,1\}//'
+    sed -n '3,27p' "$0" | sed 's/^# \{0,1\}//'
     exit 2
 fi
 shift
@@ -47,7 +39,6 @@ while [ $# -gt 0 ]; do
         --flavor) FLAVOR=$2; shift 2 ;;
         --port) PORT=$2; shift 2 ;;
         --timeout) TIMEOUT=$2; shift 2 ;;
-        --chat-model) CHAT_MODEL=$2; shift 2 ;;
         --hf-home) HF_HOME_DIR=$2; shift 2 ;;
         --gpus) GPUS=$2; shift 2 ;;
         --env) ENVS+=("$2"); shift 2 ;;
@@ -110,7 +101,6 @@ chmod -R a+rwX "$WORK"
 echo "== $IMAGE ($FLAVOR flavor) on port $PORT"
 RUN_ARGS=(-d --name "$NAME" -u root -p "$PORT:8080" -v "$WORK":/model)
 [ -n "$HF_HOME_DIR" ] && RUN_ARGS+=(-v "$HF_HOME_DIR":/model/huggingface:ro)
-[ -n "$CHAT_MODEL" ] && RUN_ARGS+=(-e "SMILE_CHAT_MODEL=$CHAT_MODEL")
 [ -n "$GPUS" ] && RUN_ARGS+=(--gpus "$GPUS")
 for e in "${ENVS[@]+"${ENVS[@]}"}"; do RUN_ARGS+=(-e "$e"); done
 if ! docker run "${RUN_ARGS[@]}" "$IMAGE" >/dev/null; then echo "could not start the container" >&2; exit 1; fi
@@ -126,7 +116,6 @@ if [ "$STARTED" != 1 ]; then
     docker logs "$NAME" 2>&1 | tail -40 >&2
     exit 1
 fi
-[ -n "$CHAT_MODEL" ] && sleep 5   # chat models load asynchronously after the HTTP port opens
 printf '  startup: %s\n' "$(docker logs "$NAME" 2>&1 | grep -o 'started in [0-9.]*s' | head -1)"
 
 # --- checks common to every flavor
@@ -156,31 +145,13 @@ json_check  "ONNX inference (ONNX Runtime)" "len(d['label'])==3" \
     -X POST -H "$JSON" -d '{"float_input":[1,2,3,4,5,6]}' "$V1/onnx/logreg_iris"
 
 # --- flavor specific
-if [ "$FLAVOR" = full ]; then
-    http_status "user endpoint (auth + database)" 200 "$API/users/me"
-    http_status "conversation endpoint (database)" 200 "$API/conversations"
-    if [ -n "$CHAT_MODEL" ]; then
-        MODEL_ID=$(curl -s "$V1/models" | python3 -c "import sys,json; print(next((m['id'] for m in json.load(sys.stdin)['data'] if m['kind']=='LLM'), ''))")
-        if [ -z "$MODEL_ID" ]; then
-            bad "chat model loaded" "no LLM in /models; chat model spec: $CHAT_MODEL"
-        else
-            REQ="{\"model\":\"$MODEL_ID\",\"messages\":[{\"role\":\"user\",\"content\":\"What is the capital of France? Answer in one short sentence.\"}],\"max_tokens\":40,\"temperature\":0"
-            json_check "chat completion" "'Paris' in d['choices'][0]['message']['content']" \
-                -X POST -H "$JSON" -d "$REQ}" "$V1/chat/completions"
-            CHUNKS=$(curl -sN --max-time 120 -X POST -H "$JSON" -d "$REQ,\"stream\":true}" "$V1/chat/completions")
-            if printf '%s' "$CHUNKS" | grep -q '"content":"' && printf '%s' "$CHUNKS" | grep -q '^data:\[DONE\]'; then
-                ok "chat completion streaming"
-            else
-                bad "chat completion streaming" "$(printf '%s' "$CHUNKS" | head -c 160)"
-            fi
-        fi
-    fi
-else
-    http_status "no user endpoint (404)" 404 "$API/users/me"
-    http_status "no conversation endpoint (404)" 404 "$API/conversations"
-    http_status "no chat endpoint (404)" 404 -X POST -H "$JSON" -d '{"model":"x","messages":[]}' "$V1/chat/completions"
-    json_check  "model list has no LLM" "all(m['kind']!='LLM' for m in d['data'])" "$V1/models"
-fi
+# The stateful auth + conversation stack lives in the separate smile-chat container since the
+# serve/chat decompose; a standalone serve image must NOT expose these endpoints (404) in any
+# flavor, and the chat endpoints are exercised by the smile-chat container smoke test.
+http_status "no user endpoint (404)" 404 "$API/users/me"
+http_status "no conversation endpoint (404)" 404 "$API/conversations"
+http_status "no chat endpoint (404)" 404 -X POST -H "$JSON" -d '{"model":"x","messages":[]}' "$V1/chat/completions"
+json_check  "model list has no LLM" "all(m['kind']!='LLM' for m in d['data'])" "$V1/models"
 
 # --- the log must be free of errors
 ERRORS=$(docker logs "$NAME" 2>&1 | grep -E ' ERROR ' | head -3)
