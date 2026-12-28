@@ -4,8 +4,9 @@
 #   docker compose up -d
 #   Open http://localhost:8080/chat/ (LLMs + Kirin) or http://localhost:8080/infer/ (.sml / .onnx)
 #
-# Departmental PostgreSQL mode:
-#   CHAT_DB_PROFILE=prod SMILE_DB_PASSWORD=change-me docker compose --profile postgres up -d
+# Departmental PostgreSQL mode (pulls the -postgres image variant, whose db-kind
+# binding is built with the prod Quarkus profile — db-kind is build-time fixed):
+#   CHAT_DB_PROFILE=prod SMILE_CHAT_TAG=latest-postgres SMILE_DB_PASSWORD=change-me docker compose --profile postgres up -d
 #
 # CPU / ONNX-GenAI mode (no NVIDIA GPU):
 #   SMILE_SERVE_IMAGE=ghcr.io/haifengl/smile-serve:latest SMILE_CHAT_MODEL=microsoft/Phi-4-mini-instruct-onnx docker compose up -d
@@ -36,10 +37,17 @@ services:
       retries: 30
 
   chat:
-    image: ${SMILE_CHAT_IMAGE:-ghcr.io/haifengl/smile-chat:latest}
+    # The chat image's database binding (db-kind) is baked at build time: the bare
+    # tag embeds the local/H2 profile, the -postgres tag embeds the prod/PostgreSQL
+    # profile. Pick the variant that matches CHAT_DB_PROFILE: bare tag only with
+    # CHAT_DB_PROFILE=local, -postgres tag only with CHAT_DB_PROFILE=prod.
+    image: ${SMILE_CHAT_IMAGE:-ghcr.io/haifengl/smile-chat:${SMILE_CHAT_TAG:-latest}}
     ports:
       - "${PORT:-8080}:8080"
     environment:
+      # Must match the baked binding of the image variant above; QUARKUS_PROFILE
+      # only selects runtime-config stanzas (JDBC URL/credentials) and cannot
+      # switch db-kind.
       QUARKUS_PROFILE: ${CHAT_DB_PROFILE:-local}
       SMILE_CHAT_UPSTREAM_URL: http://serve:8080
       SMILE_CHAT_DATA_DIR: /data

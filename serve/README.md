@@ -290,8 +290,8 @@ To launch the full Local AI stack (stateless `smile-serve-gpu` + stateful `smile
 # Default embedded H2 database in ./data
 docker compose up -d
 
-# Departmental PostgreSQL mode
-CHAT_DB_PROFILE=prod SMILE_DB_PASSWORD=change-me docker compose --profile postgres up -d
+# Departmental PostgreSQL mode (SMILE_CHAT_TAG selects the prod-baked chat image)
+CHAT_DB_PROFILE=prod SMILE_CHAT_TAG=latest-postgres SMILE_DB_PASSWORD=change-me docker compose --profile postgres up -d
 ```
 
 #### Image flavors
@@ -305,7 +305,7 @@ The release workflow publishes five container repositories to the GitHub Contain
 | `smile-serve-native` | GraalVM native executable, CPU | Stateless `.sml`, `.onnx`, & ONNX GenAI | `/` (`serve-infer`: `.sml`/`.onnx` only) | ~0.35 GB |
 | `smile-serve` | JVM (OpenJDK 25), CPU | Stateless `.sml`, `.onnx`, & ONNX GenAI | `/` (`serve-jvm`: `.sml`/`.onnx` + stateless chat box) | ~0.55 GB |
 | `smile-serve-gpu` | JVM, NVIDIA CUDA 13.4 + LibTorch + FlashInfer | Unified stateless GPU inference (Local AI & Cluster) | None (pure API `/v1/*`) | ~8.8 GB |
-| `smile-chat` | JVM (OpenJDK 25), CPU | Stateful Web/Mobile AI app (H2 `local` or PostgreSQL `prod`, auth, blobs, Kirin) | `/chat/` (LLMs + Kirin) & `/infer/` (`.sml`/`.onnx`) | ~0.25 GB |
+| `smile-chat` | JVM (OpenJDK 25), CPU | Stateful Web/Mobile AI app (auth, blobs, Kirin); `-postgres` tags carry the PostgreSQL binding (db-kind is build-time fixed) | `/chat/` (LLMs + Kirin) & `/infer/` (`.sml`/`.onnx`) | ~0.25 GB |
 
 All four `smile-serve*` flavors are 100% stateless (zero Hibernate/JDBC/auth/blob dependencies) and expose `/v1/*` and `/q/health` (plus `/q/metrics` when built with `metrics-prometheus`). Put `smile-serve` behind `smile-chat`, an API gateway, or a reverse proxy when exposing inference endpoints over a network.
 models (a random forest, LDA and a small ONNX model), after startup had settled; your numbers depend on your models.
@@ -338,8 +338,9 @@ CPU, for example embeddings, when the CPU does not support the native executable
 graphs, FlashInfer attention and tensor parallelism, plus everything the JVM image does. It needs an NVIDIA GPU, a driver
 that supports CUDA 13.4 and the NVIDIA Container Toolkit (`docker run --gpus all`). GPU memory is set by the model: for
 example Qwen 27B in BF16 needs two 40 GB GPUs. The image is large (about 8.8 GB) and startup is dominated by loading the
-model. Use `ghcr.io/haifengl/smile-serve-gpu:latest-postgres` when backing conversation history with an external PostgreSQL
-database (`QUARKUS_PROFILE=prod`). See [§1.2](#12-gpu-build--run).
+model. The engine itself is stateless; when your deployment stores conversation history in PostgreSQL, run
+`ghcr.io/haifengl/smile-chat:latest-postgres` (the chat image with the prod database binding) in front of it — see
+[§1.1](#11-run-with-docker). See [§1.2](#12-gpu-build--run).
 
 Notes for the CPU images: `smile-serve`, `smile-serve-native` and `smile-serve-micro` are published for both
 `linux/amd64` and `linux/arm64`; `smile-serve-gpu` is `linux/amd64` only. On amd64 the native executables
