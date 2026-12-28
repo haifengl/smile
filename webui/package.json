@@ -35,6 +35,9 @@
     "remark-gfm": "^4.0.1",
     "remark-math": "^6.0.0"
   },
+  "overrides": {
+    "katex": "^0.18.2"
+  },
   "devDependencies": {
     "@tailwindcss/vite": "^4.3.5",
     "@types/react": "^19.3.3",

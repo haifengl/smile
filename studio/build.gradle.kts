@@ -33,6 +33,11 @@ dependencies {
 
     implementation("org.scala-lang:scala3-library_3:3.9.0")
     implementation("org.scala-lang:scala3-repl_3:3.9.0")
+    // scala3-repl pins jline-reader 4.0.14 (CVE-flagged) and anthropic-java
+    // (via ioa-agent) pins opentelemetry-api 1.62.0 (CVE-flagged). Elevating
+    // both here wins Gradle conflict resolution for the whole studio tree.
+    implementation("org.jline:jline-reader:4.3.1")
+    implementation("io.opentelemetry:opentelemetry-api:1.67.0")
     implementation("info.picocli:picocli:4.7.7")
     implementation("ch.qos.logback:logback-classic:1.6.8")
     implementation("org.commonmark:commonmark:0.33.0")
