@@ -42,3 +42,39 @@ Please include as much of the information listed below as you can to help us bet
 - Impact of the issue, including how an attacker might exploit the issue
 
 This information will help us triage your report more quickly.
+
+## Dependency Alert Triage Policy
+
+GitHub Dependabot scans every configuration of the Gradle build, including
+`compileOnly`, `testImplementation`, and build-tooling classpaths, so its alert
+count is larger than the set of dependencies that actually ship in SMILE
+artifacts. Alerts are triaged against the following rules, which define when an
+alert is fixed versus dismissed (Security > Dependabot > "Dismiss alert"):
+
+1. **Published-artifact dependencies get prompt fixes.** Anything that lands in
+   a published POM as `api` or `implementation` — e.g. Jackson, commons-codec,
+   slf4j, Arrow, sqlite-jdbc — is bumped through `gradle/libs.versions.toml`
+   (and the matching sbt declaration) as soon as a fixed version is available.
+
+2. **`compileOnly` and test-only dependencies are not exposure.** The `spark`
+   module, for example, declares Apache Spark as `compileOnly` +
+   `testImplementation`: Spark never appears in any published POM, and its jars
+   run only in maintainer test environments. Alerts against such trees are
+   dismissed as "Risk is tolerable" unless a fix drops in cleanly via a Gradle
+   constraint without breaking the host library's own version coupling.
+
+3. **Build tooling is not product.** Alerts against Gradle itself, Gradle
+   plugins, or `buildSrc` convention plugins are dismissed as "Used in tests /
+   no fix intended". They affect CI and maintainer machines only and are
+   version-pinned deliberately. The `ignore:` rules in `.github/dependabot.yml`
+   prevent new update PRs for these; existing alerts still require explicit
+   dismissal.
+
+4. **Dismissals carry justification.** Every dismissal comment states the
+   bucket above and the reason, so the Security tab remains an audit trail
+   rather than a silenced one.
+
+When in doubt whether a dependency ships in artifacts, check with
+`./gradlew :<module>:dependencies --configuration runtimeClasspath`: only
+`runtimeClasspath` contents (transitively, through `api`/`implementation`
+scopes) are published exposure.
