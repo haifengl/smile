@@ -33,7 +33,11 @@ public interface DecisionModel extends AutoCloseable {
         /** One read per request: the state sees only itself, and each question the state and itself. */
         STATE_SEES_NO_QUESTIONS;
 
-        /** The name in a request or a setting. */
+        /**
+         * Returns the name in a request or a setting.
+         *
+         * @return the name.
+         */
         public String value() {
             return name().toLowerCase(java.util.Locale.ROOT);
         }
@@ -65,10 +69,18 @@ public interface DecisionModel extends AutoCloseable {
     record Decision(Map<String, Answer> answers, int inputTokens, int reads) {
     }
 
-    /** Returns the name of the model. */
+    /**
+     * Returns the name of the model.
+     *
+     * @return the name of the model.
+     */
     String name();
 
-    /** Returns the largest number of tokens of one read. */
+    /**
+     * Returns the largest number of tokens of one read.
+     *
+     * @return the largest number of tokens of one read.
+     */
     int maxInputTokens();
 
     /**

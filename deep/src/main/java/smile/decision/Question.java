@@ -46,7 +46,11 @@ public record Question(String name, Type type, Object instructions, List<String>
         /** A level on an ordered scale. */
         SCORE;
 
-        /** The name in a request: {@code choice}, {@code noul} or {@code score}. */
+        /**
+         * Returns the name in a request: {@code choice}, {@code noul} or {@code score}.
+         *
+         * @return the name.
+         */
         public String value() {
             return name().toLowerCase(java.util.Locale.ROOT);
         }
