@@ -1,3 +1,4 @@
+name: Publish a Library
 
 # One-off catch-up publisher for a single sbt module.
 #
