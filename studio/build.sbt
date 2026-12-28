@@ -195,7 +195,8 @@ libraryDependencies ++= {
 }
 
 libraryDependencies ++= {
-  val jacksonV = "3.3.1"
+  // Keep in sync with `jackson` in gradle/libs.versions.toml.
+  val jacksonV = "3.1.10"
   Seq(
     "tools.jackson.core"       % "jackson-databind"        % jacksonV,
     "tools.jackson.dataformat" % "jackson-dataformat-yaml" % jacksonV

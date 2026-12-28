@@ -5,7 +5,9 @@ packageOptions += Package.ManifestAttributes("Automatic-Module-Name" -> "smile.b
 libraryDependencies ++= {
   val arrowV = "20.0.0"
   Seq(
-    "tools.jackson.core" % "jackson-databind" % "3.3.1",
+    // Jackson 3.1 is the LTS line and what the Quarkus 4.0.x BOM manages;
+    // keep in sync with `jackson` in gradle/libs.versions.toml.
+    "tools.jackson.core" % "jackson-databind" % "3.1.10",
    ("org.apache.commons" % "commons-csv" % "1.14.1").exclude("commons-codec" % "commons-codec"),
     "commons-codec"      % "commons-codec" % "1.23.0", // mitigate CVE-2026-119078
     "org.duckdb"         % "duckdb_jdbc" % "2.0.1.0" % Provided, // smile.data.SQL
