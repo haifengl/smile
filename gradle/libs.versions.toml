@@ -12,7 +12,7 @@ jsonschema = "4.38.0"
 kotlin = "2.4.21"
 quarkus = "4.0.2"
 quinoa = "4.0.1"
-rest-assured = "7.0.0"
+rest-assured = "7.0.1"
 spark = "4.3.0"
 
 [libraries]
