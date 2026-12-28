@@ -90,7 +90,7 @@ jobs:
       # 1. Checkout
       # ----------------------------------------------------------------
       - name: Checkout repository
-        uses: actions/checkout@v6
+        uses: actions/checkout@v7
 
       # ----------------------------------------------------------------
       # 2. Cache libtorch archive (keyed on URL so version bumps bust it)
