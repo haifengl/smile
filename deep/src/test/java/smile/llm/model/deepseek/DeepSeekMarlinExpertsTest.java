@@ -39,7 +39,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 public class DeepSeekMarlinExpertsTest {
     @Test
     public void testGivenRealLayerThenMarlinRoutedOutputMatchesDequantizedPath() throws Exception {
-        Path dir = Path.of(System.getenv().getOrDefault("DEEPSEEK_DIR", "/raid/haili/dsv4/flash_raw"));
+        Path dir = Path.of(System.getenv().getOrDefault("DEEPSEEK_DIR", "model/dsv4/flash_raw"));
         Assumptions.assumeTrue(Files.exists(dir.resolve("model-00004-of-00048.safetensors")), "no shards");
         Assumptions.assumeTrue(CUDA.isAvailable() && CUDA.deviceCount() > 0 && Aten.isAvailable(), "no CUDA");
         Device cuda = Device.CUDA();

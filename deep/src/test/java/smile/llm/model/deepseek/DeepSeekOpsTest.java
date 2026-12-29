@@ -32,15 +32,15 @@ import static org.junit.jupiter.api.Assertions.*;
 
 /**
  * Checks {@link DeepSeekOps} against op-level fixtures produced by the pure-PyTorch port of the reference model
- * ({@code /raid/haili/dsv4/ref/dump_ops_fixture.py}). Opt-in: needs {@code ops.safetensors} in
- * {@code DEEPSEEK_FIXTURES} (default {@code /raid/haili/dsv4/fixtures}) and the native library.
+ * ({@code dump_ops_fixture.py}). Opt-in: needs {@code ops.safetensors} in
+ * {@code DEEPSEEK_FIXTURES} (default {@code model/dsv4/fixtures}) and the native library.
  */
 public class DeepSeekOpsTest {
     private static Map<String, Tensor> f;
 
     @BeforeAll
     static void load() throws Exception {
-        Path p = Path.of(System.getenv().getOrDefault("DEEPSEEK_FIXTURES", "/raid/haili/dsv4/fixtures"), "ops.safetensors");
+        Path p = Path.of(System.getenv().getOrDefault("DEEPSEEK_FIXTURES", "model/dsv4/fixtures"), "ops.safetensors");
         Assumptions.assumeTrue(Files.exists(p), "no fixtures at " + p);
         f = SafeTensors.read(p.toString(), Device.CPU()).tensors();
     }

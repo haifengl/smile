@@ -55,7 +55,7 @@ public class GlmMlaPrefillTest {
     @Test
     public void testGivenRandomCachesThenKernelPrefillEqualsTorchOps() throws Exception {
         Assumptions.assumeTrue("true".equals(System.getenv("GLM_CUDA")), "set GLM_CUDA=true");
-        Path dir = Path.of(System.getenv().getOrDefault("GLM_DIR", "/raid/haili/glm/raw"));
+        Path dir = Path.of(System.getenv().getOrDefault("GLM_DIR", "model/glm/raw"));
         GlmModelArgs args = GlmModelArgs.load(new File(dir.toFile(), "config.json")).slice(4);
         Gx.setDevice(DEV);
         Gx.setWeightType(ScalarType.BFloat16);

@@ -52,7 +52,7 @@ public class DeepSeekMarlinLinearTest {
     @Test
     public void testGivenRealFp8WeightsThenMarlinEqualsDequantizedGemm() throws Exception {
         Assumptions.assumeTrue(Boolean.parseBoolean(System.getenv().getOrDefault("DEEPSEEK_CUDA", "false")), "DEEPSEEK_CUDA not set");
-        Path dir = Path.of(System.getenv().getOrDefault("DEEPSEEK_DIR", "/raid/haili/dsv4/flash_raw"));
+        Path dir = Path.of(System.getenv().getOrDefault("DEEPSEEK_DIR", "model/dsv4/flash_raw"));
         Assumptions.assumeTrue(Files.exists(dir.resolve("model-00003-of-00048.safetensors")), "no slice shards");
         Dsv.setDevice(Device.CUDA((byte) 0));
         try (DeepSeekCheckpoint ck = new DeepSeekCheckpoint(dir)) {

@@ -26,7 +26,7 @@ public class GlmDecodeBenchTest {
     @Test
     public void testBenchmark() throws Exception {
         Assumptions.assumeTrue("true".equals(System.getenv("GLM_CUDA")) && System.getenv("GLM_BENCH") != null, "set GLM_BENCH=1");
-        Path dir = Path.of(System.getenv().getOrDefault("GLM_DIR", "/raid/haili/glm/raw"));
+        Path dir = Path.of(System.getenv().getOrDefault("GLM_DIR", "model/glm/raw"));
         int[] prompt = new int[256];
         for (int i = 0; i < prompt.length; i++) {
             prompt[i] = 1000 + (i * 37) % 5000;

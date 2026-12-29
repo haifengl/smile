@@ -38,8 +38,8 @@ import static org.junit.jupiter.api.Assertions.*;
  * The first layers of GLM-5.3-Flash (three KDA layers with dense MLPs, then an MLA + indexer layer with the MoE)
  * against the traces of transformers' {@code Glm5NextTextModel} run in float32 ({@code glm_ref.py --dtype float32}).
  *
- * <p>Opt-in: needs the slice shards in {@code GLM_DIR} (default {@code /raid/haili/glm/raw}), the fixtures in
- * {@code GLM_FIXTURES} (default {@code /raid/haili/glm/fixtures}) and the native library. Both sides compute in
+ * <p>Opt-in: needs the slice shards in {@code GLM_DIR} (default {@code model/glm/raw}), the fixtures in
+ * {@code GLM_FIXTURES} (default {@code model/glm/fixtures}) and the native library. Both sides compute in
  * float32 (the weights are bf16 or fp8 values, exact in float32), so the comparison is tight; the residual
  * differences are summation orders.
  */
@@ -47,11 +47,11 @@ public class GlmSliceTest {
     private static final double TOL = Double.parseDouble(System.getenv().getOrDefault("GLM_TOL", "2e-4"));
 
     private static Path dir() {
-        return Path.of(System.getenv().getOrDefault("GLM_DIR", "/raid/haili/glm/raw"));
+        return Path.of(System.getenv().getOrDefault("GLM_DIR", "model/glm/raw"));
     }
 
     private static Path fixtures() {
-        return Path.of(System.getenv().getOrDefault("GLM_FIXTURES", "/raid/haili/glm/fixtures"));
+        return Path.of(System.getenv().getOrDefault("GLM_FIXTURES", "model/glm/fixtures"));
     }
 
     private static Tensor f32(Tensor t) {

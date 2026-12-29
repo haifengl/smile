@@ -106,7 +106,7 @@ public class InklingResponseParserTest {
 
     @Test
     public void testGivenOracleRepliesWhenSplitThenReasoningAndToolCallRecovered() throws IOException {
-        File out = new File("/raid/haili/inkling/oracle/out_full.json");
+        File out = new File("model/inkling/oracle/out_full.json");
         Assumptions.assumeTrue(out.exists(), "no oracle output");
         JsonNode results = new ObjectMapper().readTree(out).get("results");
         for (JsonNode r : results) {
