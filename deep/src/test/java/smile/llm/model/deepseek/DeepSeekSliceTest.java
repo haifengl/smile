@@ -34,7 +34,7 @@ import static org.junit.jupiter.api.Assertions.*;
  * The 4-layer slice of DeepSeek-V4.1-Flash-1017 (layers 0-3: window attention, an engram layer, a compressor and
  * indexer layer) against the traces of the pure-PyTorch port of the reference model.
  *
- * <p>Opt-in: needs the slice shards in {@code DEEPSEEK_DIR} (default {@code /raid/haili/dsv4/flash_raw}), the fixtures
+ * <p>Opt-in: needs the slice shards in {@code DEEPSEEK_DIR} (default {@code model/dsv4/flash_raw}), the fixtures
  * in {@code DEEPSEEK_FIXTURES} and the native library. Both paths use bf16 activations with fp8/fp4 fake
  * quantization, which turns last-bit differences of a matrix product into occasional one-step quantization flips, so
  * the comparison is a relative error per tensor, not bit equality.
@@ -72,7 +72,7 @@ public class DeepSeekSliceTest {
     public void testGiven25LayersAnd560TokensThenRatio1LayersAndCandidatesMatchOracle() throws Exception {
         // layers 0-24: ratio-2 and ratio-1 compressors, the candidate source (20) and its first user (24), both
         // engram layers; 560 tokens exceed index_topk (512) so the ratio-1 indexers really select
-        Assumptions.assumeTrue(Files.exists(Path.of(System.getenv().getOrDefault("DEEPSEEK_FIXTURES", "/raid/haili/dsv4/fixtures"),
+        Assumptions.assumeTrue(Files.exists(Path.of(System.getenv().getOrDefault("DEEPSEEK_FIXTURES", "model/dsv4/fixtures"),
                 "slice25_prefill.safetensors")), "no 25-layer fixture");
         check("slice25", 25, 576);
     }
@@ -94,7 +94,7 @@ public class DeepSeekSliceTest {
      */
     @Test
     public void testGivenSequenceFedInPiecesThenCompressorMatchesOnePass() throws Exception {
-        Path dir = Path.of(System.getenv().getOrDefault("DEEPSEEK_DIR", "/raid/haili/dsv4/flash_raw"));
+        Path dir = Path.of(System.getenv().getOrDefault("DEEPSEEK_DIR", "model/dsv4/flash_raw"));
         Assumptions.assumeTrue(Files.exists(dir.resolve("model-00003-of-00048.safetensors")), "slice shards missing");
         DeepSeekModelArgs args = DeepSeekModelArgs.load(dir.resolve("config.json").toFile()).slice(4);
         int compressors = 0;
@@ -152,8 +152,8 @@ public class DeepSeekSliceTest {
     }
 
     private void run(String name, int layers, int maxSeq, double tol, boolean gpu) throws Exception {
-        Path dir = Path.of(System.getenv().getOrDefault("DEEPSEEK_DIR", "/raid/haili/dsv4/flash_raw"));
-        Path fx = Path.of(System.getenv().getOrDefault("DEEPSEEK_FIXTURES", "/raid/haili/dsv4/fixtures"));
+        Path dir = Path.of(System.getenv().getOrDefault("DEEPSEEK_DIR", "model/dsv4/flash_raw"));
+        Path fx = Path.of(System.getenv().getOrDefault("DEEPSEEK_FIXTURES", "model/dsv4/fixtures"));
         Assumptions.assumeTrue(Files.exists(dir.resolve("model-00003-of-00048.safetensors"))
                 && Files.exists(fx.resolve(name + "_prefill.safetensors")), "slice shards or fixtures missing");
         Map<String, Tensor> pre = SafeTensors.read(fx.resolve(name + "_prefill.safetensors").toString(), Device.CPU()).tensors();

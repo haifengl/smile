@@ -39,7 +39,7 @@ import static org.junit.jupiter.api.Assertions.*;
 
 /**
  * The image path against the Hugging Face model: tiles, vision features, prompt ids and the generated description of three
- * test images ({@code /raid/haili/inkling/vision}: {@code ref.json}, {@code ref.safetensors} from {@code oracle_vision.py}).
+ * test images ({@code model/inkling/vision}: {@code ref.json}, {@code ref.safetensors} from {@code oracle_vision.py}).
  *
  * <p>Opt-in, GPU: {@code INKLING_CKPT}, {@code INKLING_VISION} (the directory with the images and the reference).
  *

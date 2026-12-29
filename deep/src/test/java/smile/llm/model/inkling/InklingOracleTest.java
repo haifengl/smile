@@ -31,7 +31,7 @@ import tools.jackson.databind.ObjectMapper;
 import static org.junit.jupiter.api.Assertions.*;
 
 /**
- * Compares {@link InklingModel} with the Hugging Face model's dumps (see {@code /raid/haili/inkling/oracle}): the output
+ * Compares {@link InklingModel} with the Hugging Face model's dumps (see {@code model/inkling/oracle}): the output
  * of every layer application on the first dialog, and teacher-forced and greedy logprobs on all dialogs.
  *
  * <p>Opt-in, GPU: {@code INKLING_CKPT}, {@code INKLING_ORACLE} (out json), {@code INKLING_HIDDEN} (layer outputs

@@ -31,7 +31,7 @@ import static org.junit.jupiter.api.Assertions.*;
 
 /**
  * Checks {@link InklingTokenizer} against token ids from the Hugging Face tokenizer. Needs the checkpoint's
- * {@code tokenizer.json}: set {@code INKLING_CKPT} (default {@code /raid/haili/inkling/raw}); the test is skipped
+ * {@code tokenizer.json}: set {@code INKLING_CKPT} (default {@code model/inkling/raw}); the test is skipped
  * without it.
  *
  * @author Haifeng Li
@@ -40,7 +40,7 @@ public class InklingTokenizerTest {
     private static final ObjectMapper MAPPER = new ObjectMapper();
 
     static String checkpoint() {
-        String dir = System.getenv().getOrDefault("INKLING_CKPT", "/raid/haili/inkling/raw");
+        String dir = System.getenv().getOrDefault("INKLING_CKPT", "model/inkling/raw");
         Assumptions.assumeTrue(new File(dir, "tokenizer.json").exists(), "no Inkling checkpoint at " + dir);
         return dir;
     }
@@ -122,8 +122,8 @@ public class InklingTokenizerTest {
     @SuppressWarnings("unchecked")
     public void testGivenOracleDialogsWhenEncodedThenPromptIdsMatchTheOracleRun() throws IOException {
         InklingTokenizer tokenizer = InklingTokenizer.of(checkpoint());
-        File out = new File("/raid/haili/inkling/oracle/out_full.json");
-        File dialogs = new File("/raid/haili/inkling/oracle/dialogs.json");
+        File out = new File("model/inkling/oracle/out_full.json");
+        File dialogs = new File("model/inkling/oracle/dialogs.json");
         Assumptions.assumeTrue(out.exists() && dialogs.exists(), "no oracle output");
         JsonNode results = MAPPER.readTree(out).get("results");
         JsonNode input = MAPPER.readTree(dialogs);

@@ -25,12 +25,12 @@ import static org.junit.jupiter.api.Assertions.*;
 
 /**
  * Tests of {@link DeepSeekEngramTokenMap}. Skipped unless a checkpoint directory with {@code tokenizer.json} is given by
- * {@code DEEPSEEK_DIR} (default {@code /raid/haili/dsv4/flash_raw}).
+ * {@code DEEPSEEK_DIR} (default {@code model/dsv4/flash_raw}).
  */
 public class DeepSeekEngramTokenMapTest {
     @Test
     public void testGivenReleasedTokenizerThenCompressedVocabIs99092() throws Exception {
-        Path json = Path.of(System.getenv().getOrDefault("DEEPSEEK_DIR", "/raid/haili/dsv4/flash_raw"), "tokenizer.json");
+        Path json = Path.of(System.getenv().getOrDefault("DEEPSEEK_DIR", "model/dsv4/flash_raw"), "tokenizer.json");
         Assumptions.assumeTrue(Files.exists(json), "no tokenizer.json at " + json);
         var map = DeepSeekEngramTokenMap.load(json, 129280);
         // The engram hash multipliers derive from this number, and checkpoint config.json states it.

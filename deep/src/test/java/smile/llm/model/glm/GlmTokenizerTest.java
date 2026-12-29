@@ -29,7 +29,7 @@ import static org.junit.jupiter.api.Assertions.*;
 /**
  * Tests of {@link GlmTokenizer} against the real {@code tokenizer.json}, compared with transformers' ids
  * ({@code gen_glm_goldens.py}). Skipped unless the checkpoint directory ({@code GLM_DIR}, default
- * {@code /raid/haili/glm/raw}) and the golden file ({@code GLM_FIXTURES}, default {@code /raid/haili/glm/fixtures})
+ * {@code model/glm/raw}) and the golden file ({@code GLM_FIXTURES}, default {@code model/glm/fixtures})
  * exist.
  */
 public class GlmTokenizerTest {
@@ -38,8 +38,8 @@ public class GlmTokenizerTest {
 
     @BeforeAll
     static void load() throws Exception {
-        String dir = System.getenv().getOrDefault("GLM_DIR", "/raid/haili/glm/raw");
-        Path golden = Path.of(System.getenv().getOrDefault("GLM_FIXTURES", "/raid/haili/glm/fixtures"),
+        String dir = System.getenv().getOrDefault("GLM_DIR", "model/glm/raw");
+        Path golden = Path.of(System.getenv().getOrDefault("GLM_FIXTURES", "model/glm/fixtures"),
                 "tokenizer_goldens.json");
         Assumptions.assumeTrue(Files.exists(Path.of(dir, "tokenizer.json")), "no GLM tokenizer.json in " + dir);
         Assumptions.assumeTrue(Files.exists(golden), "no " + golden);

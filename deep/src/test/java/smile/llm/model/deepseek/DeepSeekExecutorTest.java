@@ -92,8 +92,8 @@ public class DeepSeekExecutorTest {
     public void testGivenTwoRequestsAtDifferentStepsThenInterleavedLogitsEqualSolo() throws Exception {
         String mode = System.getenv().getOrDefault("DEEPSEEK_EXECUTOR", "");
         Assumptions.assumeTrue(mode.equals("cpu") || mode.startsWith("cuda"), "DEEPSEEK_EXECUTOR not set");
-        Path dir = Path.of(System.getenv().getOrDefault("DEEPSEEK_DIR", "/raid/haili/dsv4/flash_raw"));
-        Path fx = Path.of(System.getenv().getOrDefault("DEEPSEEK_FIXTURES", "/raid/haili/dsv4/fixtures"));
+        Path dir = Path.of(System.getenv().getOrDefault("DEEPSEEK_DIR", "model/dsv4/flash_raw"));
+        Path fx = Path.of(System.getenv().getOrDefault("DEEPSEEK_FIXTURES", "model/dsv4/fixtures"));
         Assumptions.assumeTrue(Files.exists(fx.resolve("slice4_prefill.safetensors")), "no fixture");
         long[] idv = SafeTensors.read(fx.resolve("slice4_prefill.safetensors").toString(), Device.CPU()).tensors()
                 .get("ids").longArray();
@@ -151,8 +151,8 @@ public class DeepSeekExecutorTest {
     @Test
     public void testGivenEngineThenGreedyTokensEqualOracle() throws Exception {
         Assumptions.assumeTrue("cpu".equals(System.getenv("DEEPSEEK_EXECUTOR")), "DEEPSEEK_EXECUTOR=cpu not set");
-        Path dir = Path.of(System.getenv().getOrDefault("DEEPSEEK_DIR", "/raid/haili/dsv4/flash_raw"));
-        Path fx = Path.of(System.getenv().getOrDefault("DEEPSEEK_FIXTURES", "/raid/haili/dsv4/fixtures"));
+        Path dir = Path.of(System.getenv().getOrDefault("DEEPSEEK_DIR", "model/dsv4/flash_raw"));
+        Path fx = Path.of(System.getenv().getOrDefault("DEEPSEEK_FIXTURES", "model/dsv4/fixtures"));
         Assumptions.assumeTrue(Files.exists(fx.resolve("slice4_meta.json")), "no fixture");
         var meta = new tools.jackson.databind.ObjectMapper().readTree(fx.resolve("slice4_meta.json").toFile());
         int[] prompt = new int[meta.get("prompt_ids").size()];

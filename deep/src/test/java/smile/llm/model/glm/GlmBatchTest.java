@@ -57,8 +57,8 @@ public class GlmBatchTest {
     }
 
     private void run(Device device, double tol) throws Exception {
-        Path dir = Path.of(System.getenv().getOrDefault("GLM_DIR", "/raid/haili/glm/raw"));
-        Path fx = Path.of(System.getenv().getOrDefault("GLM_FIXTURES", "/raid/haili/glm/fixtures"));
+        Path dir = Path.of(System.getenv().getOrDefault("GLM_DIR", "model/glm/raw"));
+        Path fx = Path.of(System.getenv().getOrDefault("GLM_FIXTURES", "model/glm/fixtures"));
         Assumptions.assumeTrue(Files.exists(fx.resolve("slice4f_meta.json")) && Files.exists(dir.resolve("model.safetensors.index.json")), "no fixtures");
         JsonNode meta = new ObjectMapper().readTree(fx.resolve("slice4f_meta.json").toFile());
         int[] promptA = ints(meta.get("short").get("ids"), 1000);

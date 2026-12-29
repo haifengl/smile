@@ -32,7 +32,7 @@ import static org.junit.jupiter.api.Assertions.*;
 /**
  * Checks {@link InklingModelArgs} and {@link InklingWeightNames} against the real Inkling-2-Mini checkpoint
  * (config and the safetensors header only). Skipped when {@code INKLING_CKPT} (default
- * {@code /raid/haili/inkling/raw}) has no checkpoint.
+ * {@code model/inkling/raw}) has no checkpoint.
  *
  * @author Haifeng Li
  */

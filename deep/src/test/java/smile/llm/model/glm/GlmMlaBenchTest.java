@@ -38,7 +38,7 @@ public class GlmMlaBenchTest {
     @Test
     public void testBenchmark() throws Exception {
         Assumptions.assumeTrue("true".equals(System.getenv("GLM_CUDA")) && System.getenv("GLM_BENCH") != null, "set GLM_BENCH=1");
-        Path dir = Path.of(System.getenv().getOrDefault("GLM_DIR", "/raid/haili/glm/raw"));
+        Path dir = Path.of(System.getenv().getOrDefault("GLM_DIR", "model/glm/raw"));
         GlmModelArgs args = GlmModelArgs.load(new File(dir.toFile(), "config.json")).slice(4);
         Gx.setDevice(Device.CUDA((byte) 0));
         Gx.setWeightType(ScalarType.BFloat16);

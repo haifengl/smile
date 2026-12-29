@@ -81,8 +81,8 @@ public class DeepSeekExpertParallelTest {
         Assumptions.assumeTrue(ranks > 1, "DEEPSEEK_EP not set");
         int layers = Integer.parseInt(System.getenv().getOrDefault("DEEPSEEK_EP_LAYERS", "4"));
         String name = layers == 4 ? "slice4" : "slice" + layers;
-        Path dir = Path.of(System.getenv().getOrDefault("DEEPSEEK_DIR", "/raid/haili/dsv4/flash_raw"));
-        Path fx = Path.of(System.getenv().getOrDefault("DEEPSEEK_FIXTURES", "/raid/haili/dsv4/fixtures"));
+        Path dir = Path.of(System.getenv().getOrDefault("DEEPSEEK_DIR", "model/dsv4/flash_raw"));
+        Path fx = Path.of(System.getenv().getOrDefault("DEEPSEEK_FIXTURES", "model/dsv4/fixtures"));
         Assumptions.assumeTrue(Files.exists(fx.resolve(name + "_prefill.safetensors")), "no fixture");
         Map<String, Tensor> pre = smile.deep.tensor.SafeTensors.read(fx.resolve(name + "_prefill.safetensors").toString(),
                 Device.CPU()).tensors();

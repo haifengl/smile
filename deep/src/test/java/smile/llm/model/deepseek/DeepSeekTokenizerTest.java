@@ -27,7 +27,7 @@ import static org.junit.jupiter.api.Assertions.*;
 
 /**
  * Tests of {@link DeepSeekTokenizer} against the real {@code tokenizer.json}. Skipped unless a checkpoint
- * directory is given by {@code DEEPSEEK_DIR} (default {@code /raid/haili/dsv4/flash_raw}).
+ * directory is given by {@code DEEPSEEK_DIR} (default {@code model/dsv4/flash_raw}).
  *
  * <p>The expected ids of the plain-text cases were computed from the merge list of {@code tokenizer.json} with
  * an independent byte-level BPE on pieces whose pre-tokenization is unambiguous.
@@ -37,7 +37,7 @@ public class DeepSeekTokenizerTest {
 
     @BeforeAll
     static void load() throws Exception {
-        String dir = System.getenv().getOrDefault("DEEPSEEK_DIR", "/raid/haili/dsv4/flash_raw");
+        String dir = System.getenv().getOrDefault("DEEPSEEK_DIR", "model/dsv4/flash_raw");
         Assumptions.assumeTrue(Files.exists(Path.of(dir, "tokenizer.json")), "no DeepSeek tokenizer.json in " + dir);
         tokenizer = DeepSeekTokenizer.of(dir);
     }
