@@ -9,8 +9,10 @@
 # become healthy and checks the API:
 #   all flavors  health, Prometheus metrics, web UI, model list, SMILE prediction with SHAP, LDA prediction (native
 #                BLAS/LAPACK), ONNX inference
-#   all flavors  the stateful auth/user and conversation endpoints (database) and the chat completion endpoints live
-#                in the separate smile-chat container, so a standalone serve image must return 404 for all of them
+#   all flavors  the stateful auth/user and conversation endpoints (database) live in the separate smile-chat
+#                container, so a standalone serve image must return 404 for them
+#   micro        the chat completion route is compiled out (404); in the full flavors the stateless route exists but
+#                with no chat model loaded a valid request is rejected with 503
 #
 # --gpus SPEC passes `--gpus SPEC` to docker run (e.g. `device=1`); --env sets container environment variables.
 #
@@ -147,10 +149,19 @@ json_check  "ONNX inference (ONNX Runtime)" "len(d['label'])==3" \
 # --- flavor specific
 # The stateful auth + conversation stack lives in the separate smile-chat container since the
 # serve/chat decompose; a standalone serve image must NOT expose these endpoints (404) in any
-# flavor, and the chat endpoints are exercised by the smile-chat container smoke test.
+# flavor. The chat completion route, in contrast, stays in serve: it is compiled out of the
+# micro flavor (404) and present in the full flavors, where - with no chat model loaded - a
+# valid request is rejected with 503 and an invalid one with 400 (request validation runs
+# before availability).
 http_status "no user endpoint (404)" 404 "$API/users/me"
 http_status "no conversation endpoint (404)" 404 "$API/conversations"
-http_status "no chat endpoint (404)" 404 -X POST -H "$JSON" -d '{"model":"x","messages":[]}' "$V1/chat/completions"
+if [ "$FLAVOR" = "micro" ]; then
+    http_status "no chat endpoint (404)" 404 -X POST -H "$JSON" -d '{"model":"x","messages":[{"role":"user","content":"hi"}]}' "$V1/chat/completions"
+else
+    # Valid request, no model loaded -> 503 (the chat engine lives in smile-chat / GPU serve).
+    http_status "chat unavailable without a model (503)" 503 -X POST -H "$JSON" \
+        -d '{"model":"x","messages":[{"role":"user","content":"hi"}]}' "$V1/chat/completions"
+fi
 json_check  "model list has no LLM" "all(m['kind']!='LLM' for m in d['data'])" "$V1/models"
 
 # --- the log must be free of errors
