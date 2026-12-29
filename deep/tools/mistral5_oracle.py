@@ -7,6 +7,7 @@ dequantised per use), and decoding is incremental. See halo/docs/design/llm/MIST
 
   mistral5_oracle.py CKPT chat "What is the capital of France?"       greedy reply
   mistral5_oracle.py CKPT dump OUT.safetensors --tokens ids.json     per-block streams and logits of one prompt
+  mistral5_oracle.py CKPT mtp SEQUENCES.json                        accept rate of the MTP drafter
 """
 import argparse
 import json
@@ -143,7 +144,8 @@ class Gdp:
 
 
 class Dsa:
-    def __init__(self, ck, p, dev):
+    def __init__(self, ck, p, dev, fp8_cache=True):
+        self.cache = (lambda x: fp8_round_trip(x, 128)) if fp8_cache else (lambda x: x.float())
         t = lambda n: ck.get(f"{p}.attention.{n}", dev)
         self.wq, self.wk, self.wv, self.wo = (t(f"{n}.weight") for n in ("wq", "wk", "wv", "wo"))
         self.q_norm_w, self.q_norm_b = t("indexer.q_input_norm.weight"), t("indexer.q_input_norm.bias")
@@ -157,8 +159,8 @@ class Dsa:
             state = {"k": x.new_zeros(0, 256, dtype=F32), "v": x.new_zeros(0, 256, dtype=F32),
                      "ik": x.new_zeros(0, 128, dtype=F32)}
         q = lin(x, self.wq).view(T, 32, 256).float()
-        state["k"] = torch.cat([state["k"], fp8_round_trip(lin(x, self.wk), 128)])
-        state["v"] = torch.cat([state["v"], fp8_round_trip(lin(x, self.wv), 128)])
+        state["k"] = torch.cat([state["k"], self.cache(lin(x, self.wk))])
+        state["v"] = torch.cat([state["v"], self.cache(lin(x, self.wv))])
 
         qn = F.layer_norm(x.float(), (HIDDEN,), self.q_norm_w.float(), self.q_norm_b.float(), 1e-6).to(BF16)
         iq, iq_scale = fp8(lin(qn, self.wq_b).view(T, 8, 128), 128)
@@ -260,6 +262,75 @@ class Block:
         return streams, state
 
 
+class Drafter:
+    """The bundled MTP drafter: one sparse-attention and MoE layer, applied once per draft.
+
+    Its input at position p is the token at p + 1 and the target's hidden state at p; its output predicts the token at
+    p + 2. The caches hold every position, written with the target's true states; a draft step appends one entry that a
+    later absorb overwrites.
+    """
+
+    def __init__(self, ck, dev, fp8_cache):
+        p = "mtp_layers.0"
+        t = lambda n: ck.get(n, dev)
+        self.dev = dev
+        self.linear, self.norm = t("mtp_linear.weight"), t("mtp_norm.weight")
+        self.norm_e, self.norm_h = t("mtp_norm_e.weight"), t("mtp_norm_h.weight")
+        self.attn_norm, self.ffn_norm = t(f"{p}.attention_norm.weight"), t(f"{p}.ffn_norm.weight")
+        self.dsa = Dsa(ck, p, dev, fp8_cache)
+        self.moe = Moe(ck, p, dev, 0)
+
+    def __call__(self, embeddings, hidden, state):
+        x = lin(torch.cat([rms(embeddings, self.norm_e), rms(hidden, self.norm_h)], -1), self.linear)
+        y, state = self.dsa(rms(x, self.attn_norm), state)
+        r = x + y
+        z = rms(r, self.ffn_norm)
+        r = r + (self.moe.shared(z).float() + self.moe.routed(z).float()).to(BF16)
+        return rms(r, self.norm), state
+
+
+@torch.inference_mode()
+def measure_drafts(model, drafter, tokens, prompt_len, depth=3):
+    """Walks a sequence the target produced, drafting as speculative decoding would, and counts the drafts that match.
+
+    Returns (accepted drafts of each round, hits of the first draft at every generated position, positions, how often
+    the reference's top token is the sequence's next token)."""
+    states, part = [None] * len(model.blocks), {}
+    logits = model.forward(tokens, states, part, last_only=False)
+    dev = drafter.dev
+    hidden = part["hidden"].to(dev)
+    ids = torch.tensor(tokens, device=model.embed.device)
+    embeddings = model.embed[ids].to(dev)
+    top = logits.argmax(-1).cpu()
+    agree = sum(int(top[i]) == tokens[i + 1] for i in range(prompt_len - 1, len(tokens) - 1))
+
+    def draft(h):
+        return int((h[-1:].float() @ model.head.to(dev).T).argmax()) if h.shape[0] else None
+
+    # the true entries: (token p + 1, hidden p) for every p with a next token
+    out, state = drafter(embeddings[1:], hidden[:-1], None)
+    first = (out.float() @ model.head.to(dev).T).argmax(-1).cpu()
+    first_hits = sum(int(first[n - 1]) == tokens[n + 1] for n in range(prompt_len, len(tokens) - 1))
+    positions = len(tokens) - 1 - prompt_len
+
+    accepted = []
+    n = prompt_len  # tokens[:n] are processed by the target, tokens[n] is known
+    while n + 1 < len(tokens):
+        h = out[n - 1:n]
+        token = int(first[n - 1])
+        cache = {k: v[:n] for k, v in state.items()}
+        hits = 0
+        while hits < depth and n + 1 + hits < len(tokens) and token == tokens[n + 1 + hits]:
+            hits += 1
+            if hits < depth:
+                e = model.embed[token:token + 1].to(dev)
+                h, cache = drafter(e, h, cache)
+                token = draft(h)
+        accepted.append(hits)
+        n += hits + 1
+    return accepted, first_hits, positions, agree
+
+
 class Model:
     def __init__(self, root, flush=0, num_blocks=None):
         ck = Checkpoint(root)
@@ -305,8 +376,9 @@ class Model:
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("checkpoint")
-    ap.add_argument("command", choices=["chat", "dump"])
-    ap.add_argument("arg", nargs="+", help="chat: one or more prompts; dump: the output file")
+    ap.add_argument("command", choices=["chat", "dump", "mtp"])
+    ap.add_argument("arg", nargs="+", help="chat: one or more prompts; dump: the output file; mtp: a JSON list of sequences, each "
+                    "{name, mode, prompt, completion} with token ids")
     ap.add_argument("--tokens", help="dump: a JSON list of prompt token ids")
     ap.add_argument("--split", type=int, default=0, metavar="N", help="dump: decode the last N tokens one at a time")
     ap.add_argument("--effort", default="low", choices=["low", "high", "max"])
@@ -316,6 +388,33 @@ def main():
                     help="zero the expert scales below the N largest powers of two of their matrix (NVFP4 holds 15)")
     args = ap.parse_args()
     model = Model(args.checkpoint, args.flush, args.blocks)
+    if args.command == "mtp":
+        sequences = json.load(open(args.arg[0]))
+        ck = Checkpoint(args.checkpoint)
+        for fp8_cache in (True, False):
+            drafter = Drafter(ck, model.blocks[-1].dev, fp8_cache)
+            total = {}
+            for q in sequences:
+                if len(q["completion"]) < 8:
+                    continue
+                tokens = q["prompt"] + q["completion"]
+                accepted, first_hits, positions, agree = measure_drafts(model, drafter, tokens, len(q["prompt"]))
+                t = total.setdefault(q["mode"], [[], 0, 0, 0, 0])
+                t[0] += accepted
+                t[1] += first_hits
+                t[2] += positions
+                t[3] += agree
+                t[4] += len(q["completion"])
+                print(f"{'fp8' if fp8_cache else 'bf16'} {q['mode']} {q['name']}: {len(tokens)} tokens, "
+                      f"{sum(accepted) / max(1, len(accepted)):.2f} accepted per round over {len(accepted)} rounds, "
+                      f"top-1 {agree}/{len(q['completion'])}", flush=True)
+            for mode, (accepted, first_hits, positions, agree, generated) in total.items():
+                hist = [accepted.count(i) / len(accepted) for i in range(4)]
+                print(f"TOTAL {'fp8' if fp8_cache else 'bf16'} cache, {mode}: {sum(accepted) / len(accepted):.3f} "
+                      f"accepted per round ({len(accepted)} rounds; 0..3: {' '.join(f'{h:.0%}' for h in hist)}), "
+                      f"first draft right {first_hits / positions:.1%}, tokens per round "
+                      f"{1 + sum(accepted) / len(accepted):.2f}, reference top-1 {agree / generated:.2%}", flush=True)
+        return
     if args.command == "dump":
         tokens = json.load(open(args.tokens))
         states, start, parts, outputs = [None] * len(model.blocks), 0, [], []
