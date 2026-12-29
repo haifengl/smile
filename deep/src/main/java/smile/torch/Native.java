@@ -660,6 +660,11 @@ public final class Native {
         static final MethodHandle NCCL_COMM_FREE = LINKER.downcallHandle(
                 smile_torch_h.SYMBOL_LOOKUP.findOrThrow("smile_nccl_comm_free"),
                 FunctionDescriptor.ofVoid(ValueLayout.ADDRESS));
+        static final MethodHandle NCCL_COMM_ABORT = smile_torch_h.SYMBOL_LOOKUP
+                .find("smile_nccl_comm_abort")
+                .map(sym -> LINKER.downcallHandle(sym,
+                        FunctionDescriptor.of(ValueLayout.JAVA_INT, ValueLayout.ADDRESS)))
+                .orElse(null);
         static final MethodHandle NCCL_UNIQUE_ID = smile_torch_h.SYMBOL_LOOKUP
                 .find("smile_nccl_unique_id")
                 .map(sym -> LINKER.downcallHandle(sym,
@@ -3372,6 +3377,23 @@ public final class Native {
             Bindings.NCCL_COMM_FREE.invokeExact(comm);
         } catch (Throwable ignored) {
             // best-effort
+        }
+    }
+
+    /**
+     * Aborts an NCCL communicator: collectives waiting for a rank that will not call them are released and later
+     * ones fail. The communicator still has to be freed.
+     *
+     * @return whether it was aborted; {@code false} if the library has no abort.
+     */
+    public static boolean ncclCommAbort(MemorySegment comm) {
+        if (comm == null || comm.address() == 0 || Bindings.NCCL_COMM_ABORT == null) {
+            return false;
+        }
+        try {
+            return (int) Bindings.NCCL_COMM_ABORT.invokeExact(comm) == 0;
+        } catch (Throwable t) {
+            throw new RuntimeException("smile_nccl_comm_abort failed", t);
         }
     }
 

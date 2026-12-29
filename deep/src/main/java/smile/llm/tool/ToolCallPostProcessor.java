@@ -107,6 +107,12 @@ public final class ToolCallPostProcessor {
                 return minimax;
             }
         }
+        if (raw.contains("[TOOL_CALLS]")) {
+            ParseResult mistral = new MistralToolCallParser().parse(raw, lengthLimited);
+            if (mistral.hasToolCalls()) {
+                return mistral;
+            }
+        }
         if (raw.contains("<function=")) {
             ParseResult qwen = QWEN3_XML.parse(raw, lengthLimited);
             if (qwen.hasToolCalls()) {

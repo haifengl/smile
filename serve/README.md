@@ -75,6 +75,14 @@ SMILE Serve (`serve/`) is a **pure stateless inference engine** with zero databa
 
 ---
 
+## Mistral 5 Flash (research preview)
+
+Point `smile.chat.model` at a directory with the Mistral-format checkpoint and give it 8 GPUs of 80 GB
+(`smile.chat.devices=0,1,2,3,4,5,6,7`). Reasoning effort (`low`, `high`, `max`), streaming and tool calls work;
+there is no prefix reuse, speculation or image input yet. Decode is about 30 tok/s, shared by concurrent requests
+(they are not batched). Use is limited by the Mistral 5
+licence; see `deep/LLM.md`.
+
 ## Speech to Text
 
 Set `smile.asr.model` to a Whisper large-v3 checkpoint directory or Hugging Face repository id to serve

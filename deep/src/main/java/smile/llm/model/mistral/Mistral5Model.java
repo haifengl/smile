@@ -1,0 +1,446 @@
+/*
+ * Copyright (c) 2010-2026 Haifeng Li. All rights reserved.
+ *
+ * SMILE is free software: you can redistribute it and/or modify it
+ * under the terms of the GNU General Public License as published by
+ * the Free Software Foundation, either version 3 of the License, or
+ * (at your option) any later version.
+ *
+ * SMILE is distributed in the hope that it will be useful, but
+ * WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
+ * GNU General Public License for more details.
+ *
+ * You should have received a copy of the GNU General Public License
+ * along with SMILE. If not, see <https://www.gnu.org/licenses/>.
+ */
+package smile.llm.model.mistral;
+
+import java.io.IOException;
+import java.nio.file.Path;
+import java.util.Map;
+import smile.deep.tensor.Device;
+import smile.deep.tensor.Tensor;
+import smile.llm.model.deepseek.DeepSeekCheckpoint;
+import smile.llm.parallel.TensorParallelGroup;
+
+import static smile.llm.model.mistral.Mx.*;
+
+/**
+ * The Mistral 5 text model, reference path: one sequence at a time, the blocks spread over the given devices, or one
+ * rank of a tensor- and expert-parallel group. It follows Mistral's implementation operation by operation and is the yardstick for the fused kernels.
+ *
+ * @author Haifeng Li
+ */
+public final class Mistral5Model implements AutoCloseable {
+    /** A residual connection: per-stream read, write and retention logits. */
+    private record Connection(Tensor read, Tensor write, Tensor retention) {
+        static Connection of(DeepSeekCheckpoint ck, String prefix, Device device) {
+            return new Connection(weight(ck, prefix + ".reader.read_logit", device),
+                    weight(ck, prefix + ".writer.write_logit", device),
+                    weight(ck, prefix + ".writer.discount.retention_logit", device));
+        }
+    }
+
+    private final class Block {
+        final Mistral5ModelArgs.Block spec;
+        final Device device;
+        final Tensor attentionNorm, ffnNorm, shortcutNorm, shortcutRead, w1, w2;
+        final Connection attention, ffn;
+        final Mistral5Gdp gdp;
+        final Mistral5Dsa dsa;
+        final Mistral5Moe moe;
+
+        Block(Mistral5ModelArgs.Block spec, Device device) {
+            this.spec = spec;
+            this.device = device;
+            String p = "layers." + spec.mixerIndex();
+            String f = "layers." + spec.ffnIndex();
+            attentionNorm = weight(ck, p + ".attention_norm.weight", device);
+            attention = Connection.of(ck, p + ".attention_connection", device);
+            boolean linear = spec.mixer() == Mistral5ModelArgs.Mixer.GDP;
+            gdp = linear ? new Mistral5Gdp(ck, p, args, device, par) : null;
+            dsa = linear ? null : new Mistral5Dsa(ck, p, args, device, par);
+            boolean any = spec.ffn() != Mistral5ModelArgs.FeedForward.NONE;
+            ffnNorm = any ? weight(ck, f + ".ffn_norm.weight", device) : null;
+            ffn = any ? Connection.of(ck, f + ".ffn_connection", device) : null;
+            boolean experts = spec.ffn() == Mistral5ModelArgs.FeedForward.MOE;
+            moe = experts ? new Mistral5Moe(ck, p, args, device, par) : null;
+            shortcutNorm = experts ? weight(ck, p + ".shortcut_moe_pre_norm.weight", device) : null;
+            shortcutRead = experts ? weight(ck, p + ".shortcut_moe_reader.read_logit", device) : null;
+            boolean dense = spec.ffn() == Mistral5ModelArgs.FeedForward.DENSE;
+            w1 = dense ? par.shard(ck, f + ".ffn.ffn.w1.weight", 0, device) : null;
+            w2 = dense ? par.shard(ck, f + ".ffn.ffn.w2.weight", 1, device) : null;
+        }
+
+        /** {@code at} is {@code null}, or the position of the single token of a capturable decode step. */
+        Tensor forward(Tensor streams, AutoCloseable state, Tensor at) {
+            // the routed experts read the streams the block received, not the ones the mixer has written to
+            stage(null, streams);
+            Tensor shortcut = moe != null ? read(streams, shortcutRead, shortcutNorm) : null;
+            Tensor x = read(streams, attention.read(), attentionNorm);
+            stage("residual.read", x);
+            Tensor y = gdp != null ? gdp.forward(x, (Mistral5Gdp.State) state) : dsa.forward(x, (Mistral5Dsa.State) state, at);
+            stage(gdp != null ? "gdp" : "dsa", y);
+            streams = write(streams, y, attention);
+            stage("residual.write", streams);
+            if (ffn != null) {
+                Tensor h = read(streams, ffn.read(), ffnNorm);
+                stage("residual.read", h);
+                Tensor update;
+                if (moe != null) {
+                    Tensor shared = moe.shared(h);
+                    stage("shared", shared);
+                    Tensor routed = moe.routed(shortcut);
+                    stage("routed", routed);
+                    update = add(f32(shared), f32(routed));
+                } else {
+                    update = par.columnLinear(activation(linear(h, w1), args.activationClamp()), w2);
+                    stage("dense", update);
+                }
+                streams = write(streams, update, ffn);
+                stage("residual.write", streams);
+            }
+            return streams;
+        }
+    }
+
+    /** The state of one sequence. */
+    public final class Session implements AutoCloseable {
+        private final AutoCloseable[] states;
+        private long length;
+        private Mistral5DecodeGraph graph;
+        private long graphCapacity;
+
+        private Session(AutoCloseable[] states) {
+            this.states = states;
+        }
+
+        /**
+         * Tokens processed so far.
+         *
+         * @return the position of the next token.
+         */
+        public long length() {
+            return length;
+        }
+
+        /** Returns the session to the model, which reuses its buffers and decode graph for a later sequence. */
+        @Override
+        public void close() {
+            for (AutoCloseable s : states) {
+                if (s instanceof Mistral5Gdp.State gdp) {
+                    gdp.reset();
+                } else {
+                    ((Mistral5Dsa.State) s).reset();
+                }
+            }
+            length = 0;
+            idle.push(this);
+        }
+
+        private void free() {
+            dropGraph();
+            for (AutoCloseable s : states) {
+                try {
+                    s.close();
+                } catch (Exception e) {
+                    throw new IllegalStateException(e);
+                }
+            }
+        }
+
+        private void dropGraph() {
+            if (graph != null) {
+                graph.close();
+                graph = null;
+            }
+        }
+    }
+
+    /** Every weight this model loaded. */
+    private final java.util.List<Tensor> weights = new java.util.ArrayList<>();
+    private final java.util.ArrayDeque<Session> idle = new java.util.ArrayDeque<>();
+    private final java.util.List<Session> all = new java.util.ArrayList<>();
+    private static final boolean GRAPHS = !"0".equals(System.getenv("SMILE_DECODE_CUDA_GRAPH"));
+
+    private final Mistral5ModelArgs args;
+    private final DeepSeekCheckpoint ck;
+    private final Block[] blocks;
+    private final Mistral5Parallel par;
+    private final Tensor embed, readout, norm, head;
+
+    /**
+     * Loads the model.
+     *
+     * @param dir     the checkpoint directory ({@code params.json}, {@code consolidated-*.safetensors}).
+     * @param layers  the number of leading blocks to load (a slice, for tests); 0 for all.
+     * @param devices the devices the blocks are spread over, in order.
+     * @throws IOException if the checkpoint cannot be read.
+     */
+    public Mistral5Model(Path dir, int layers, Device... devices) throws IOException {
+        this(dir, layers, Mistral5Parallel.SINGLE, devices);
+    }
+
+    /**
+     * Loads one rank of a model split over the GPUs of a tensor-parallel group; call from one thread per rank and
+     * call {@link #forward} and {@link #logits} from all ranks together.
+     *
+     * @param dir    the checkpoint directory.
+     * @param layers the number of leading blocks to load (a slice, for tests); 0 for all.
+     * @param group  the group; its size must divide the head counts, the dense widths and the number of experts.
+     * @param rank   this thread's rank.
+     * @throws IOException if the checkpoint cannot be read.
+     */
+    public Mistral5Model(Path dir, int layers, TensorParallelGroup group, int rank) throws IOException {
+        this(dir, layers, new Mistral5Parallel(group, rank, group.tpSize()), group.device(rank));
+    }
+
+    private Mistral5Model(Path dir, int layers, Mistral5Parallel par, Device... devices) throws IOException {
+        this.par = par;
+        args = Mistral5ModelArgs.from(dir);
+        ck = new DeepSeekCheckpoint(dir, "consolidated.safetensors.index.json");
+        int n = layers > 0 ? Math.min(layers, args.blocks().length) : args.blocks().length;
+        blocks = new Block[n];
+        boolean loaded = false;
+        Mx.OWNED.set(weights);
+        try {
+            embed = weight(ck, "tok_embeddings.weight", devices[0]);
+            for (int i = 0; i < n; i++) {
+                blocks[i] = new Block(args.blocks()[i], devices[i * devices.length / n]);
+            }
+            Device last = blocks[n - 1].device;
+            readout = weight(ck, "wide_residual_readout.read_logit", last);
+            norm = weight(ck, "norm.weight", last);
+            head = scoped(() -> f32(par.chunk(ck.get("output.weight"), 0, last)));
+            loaded = true;
+        } finally {
+            Mx.OWNED.remove();
+            if (!loaded) {
+                weights.forEach(Tensor::close);
+                ck.close();
+            }
+        }
+    }
+
+    /**
+     * Creates the state of a new sequence, or hands out a closed one again.
+     *
+     * @return the session.
+     */
+    public Session newSession() {
+        Session session = idle.poll();
+        if (session == null) {
+            AutoCloseable[] states = new AutoCloseable[blocks.length];
+            for (int i = 0; i < blocks.length; i++) {
+                states[i] = blocks[i].gdp != null ? new Mistral5Gdp.State() : new Mistral5Dsa.State();
+            }
+            session = new Session(states);
+            all.add(session);
+        }
+        return session;
+    }
+
+    /** Frees the closed sessions, so that the next ones start with fresh caches. */
+    void forgetIdle() {
+        idle.forEach(Session::free);
+        all.removeAll(idle);
+        idle.clear();
+    }
+
+    /**
+     * Appends tokens to a sequence.
+     *
+     * @param tokens  the new token ids.
+     * @param session the sequence state, extended.
+     * @param trace   if not {@code null}, receives a CPU copy of the streams after each block ({@code block.i}) and
+     *                of the normalized hidden state ({@code hidden}).
+     * @return {@code [T, dim]} the normalized hidden states, bfloat16; the caller owns the tensor.
+     */
+    public Tensor forward(int[] tokens, Session session, Map<String, Tensor> trace) {
+        return scopedAll(() -> {
+            Tensor ids = Tensor.of(tokens, tokens.length).to(embed.device());
+            Tensor hidden = run(ids, session, null, trace);
+            session.length += tokens.length;
+            return new Tensor[]{hidden};
+        })[0];
+    }
+
+    /** The blocks and the readout; the scope of the caller owns the result. */
+    private Tensor run(Tensor ids, Session session, Tensor at, Map<String, Tensor> trace) {
+        Tensor e = o("aten::index_select", embed, 0L, ids);
+        Tensor streams = o("aten::repeat", e, new long[]{1, args.streams()});
+        for (int i = 0; i < blocks.length; i++) {
+            Block block = blocks[i];
+            Tensor in = streams;
+            int layer = i;
+            streams = scopedAll(() -> new Tensor[]{
+                    block.forward(in.to(block.device), session.states[layer], at)})[0];
+            in.close();
+            if (trace != null) {
+                trace.put("block." + i, keep(o("aten::clone", streams).to(Device.CPU())));
+            }
+        }
+        Tensor hidden = read(streams, readout, norm);
+        if (trace != null) {
+            trace.put("hidden", keep(o("aten::clone", hidden).to(Device.CPU())));
+        }
+        return hidden;
+    }
+
+    /**
+     * Whether single-token steps of this model can be captured: every block on one CUDA device, the routed experts on
+     * the Marlin kernel and no reference path in between. {@code SMILE_DECODE_CUDA_GRAPH=0} disables it.
+     */
+    boolean supportsGraph() {
+        boolean oneDevice = true;
+        for (Block block : blocks) {
+            oneDevice &= block.device.isCUDA() && block.device.index() == embed.device().index();
+        }
+        return GRAPHS && oneDevice && !TIMING && smile.torch.Native.cudaGraphAvailable()
+                && java.util.Arrays.stream(blocks).allMatch(b -> b.moe == null || b.moe.capturable())
+                && java.util.Arrays.stream(blocks).allMatch(b -> b.gdp == null || b.gdp.capturable())
+                && Mistral5Dsa.capturable();
+    }
+
+    /**
+     * Makes room in the caches for one more token, as a capturable step needs. A graph captured for smaller caches is
+     * dropped: the buffers it addresses are gone, whether they grew here or during a prefill.
+     *
+     * @return the capacity of the caches.
+     */
+    long reserve(Session session) {
+        long capacity = 0;
+        for (int i = 0; i < blocks.length; i++) {
+            if (blocks[i].dsa != null) {
+                Mistral5Dsa.State state = (Mistral5Dsa.State) session.states[i];
+                blocks[i].dsa.reserve(state, session.length + 1);
+                capacity = state.capacity();
+            }
+        }
+        if (session.graph != null && session.graphCapacity != capacity) {
+            session.dropGraph();
+        }
+        return capacity;
+    }
+
+    /**
+     * Makes the session ready for {@link #replay}: grows its caches if needed and captures the decode graph if it has
+     * none for them. The session must hold at least one token. With several ranks all call this together.
+     *
+     * @param barrier shared by the ranks of a group, or {@code null}.
+     */
+    void prepareGraph(Session session, java.util.concurrent.CyclicBarrier barrier) throws Exception {
+        long capacity = reserve(session);
+        if (session.graph == null) {
+            session.graphCapacity = capacity;
+            session.graph = Mistral5DecodeGraph.capture(this, session, embed.device(), barrier);
+        }
+    }
+
+    /**
+     * Appends one token by replaying the session's graph; {@link #prepareGraph} must have run for this position.
+     *
+     * @return {@code [1, vocabulary]} float32 logits; the caller owns the tensor.
+     */
+    Tensor replay(int token, Session session) {
+        Tensor logits = session.graph.replay(token, session.length);
+        advance(session);
+        return logits;
+    }
+
+    /** The normalized hidden state {@code [1, dim]} of the last replay, a view of the graph's buffer. */
+    Tensor replayedHidden(Session session) {
+        return session.graph.hidden();
+    }
+
+    /** The step a graph captures: {@code {hidden, logits}} of the token in {@code ids} at position {@code at}. */
+    Tensor[] step(Tensor ids, Tensor at, Session session) {
+        return scopedAll(() -> {
+            Tensor hidden = run(ids, session, at, null);
+            return new Tensor[]{hidden, logits(hidden)};
+        });
+    }
+
+    /** Remembers the recurrent states so that the rehearsal before a capture can be undone. */
+    void save(Session session) {
+        for (AutoCloseable s : session.states) {
+            if (s instanceof Mistral5Gdp.State gdp) {
+                gdp.save();
+            }
+        }
+    }
+
+    void restore(Session session) {
+        for (AutoCloseable s : session.states) {
+            if (s instanceof Mistral5Gdp.State gdp) {
+                gdp.restore();
+            }
+        }
+    }
+
+    /** Counts the position a capturable step has written. */
+    void advance(Session session) {
+        for (AutoCloseable s : session.states) {
+            if (s instanceof Mistral5Dsa.State dsa) {
+                dsa.advance(1);
+            }
+        }
+        session.length++;
+    }
+
+    /**
+     * The output layer.
+     *
+     * @param hidden {@code [T, dim]} from {@link #forward}.
+     * @return {@code [T, vocabulary]} float32 logits; the caller owns the tensor.
+     */
+    public Tensor logits(Tensor hidden) {
+        if (par.world() == 1) {
+            return linear(f32(hidden), head);
+        }
+        return scopedAll(() -> {
+            // every rank scores its rows of the output matrix; the sum of the padded pieces is the whole
+            Tensor full = zeros(head.device(), hidden.size(0), args.vocabSize());
+            Tensor part = linear(f32(hidden), head);
+            smile.torch.Native.copy_(narrow(full, 1, par.rank() * head.size(0), head.size(0)), part);
+            return new Tensor[]{par.sum(full)};
+        })[0];
+    }
+
+    /** The stage times since the last call ({@code MISTRAL5_STAGE_TIMING=1}), in milliseconds. */
+    static String stageReport() {
+        var sb = new StringBuilder();
+        STAGES.forEach((name, t) -> sb.append(String.format("%s %.1f ms/%d  ", name, t[0] / 1e6, t[1])));
+        STAGES.clear();
+        return sb.toString();
+    }
+
+    /** The mixture of the streams picked by a read, normalized. */
+    private Tensor read(Tensor streams, Tensor logit, Tensor weight) {
+        Tensor factor = f32(bf16(sigmoid(f32(logit))));
+        Tensor s = reshape(f32(streams), -1, args.streams(), args.dim());
+        Tensor mix = o("aten::sum.dim_IntList", mul(s, reshape(factor, 1, args.streams(), 1)), new long[]{1}, false);
+        return rms(mix, weight, args.normEps());
+    }
+
+    /** Decays every stream a little and adds the update to each with its own gain. */
+    private Tensor write(Tensor streams, Tensor update, Connection c) {
+        Tensor gain = mul(sigmoid(f32(c.write())), 2.0);
+        Tensor keepRate = add(mul(sigmoid(mul(f32(c.retention()), -1.0)), -args.maxForget()), 1.0);
+        Tensor s = reshape(f32(streams), -1, args.streams(), args.dim());
+        Tensor next = add(mul(s, reshape(keepRate, 1, args.streams(), 1)),
+                mul(unsqueeze(f32(update), 1), reshape(gain, 1, args.streams(), 1)));
+        return bf16(reshape(next, streams.shape()));
+    }
+
+    @Override
+    public void close() throws IOException {
+        all.forEach(Session::free);
+        all.clear();
+        idle.clear();
+        weights.forEach(Tensor::close);
+        weights.clear();
+        ck.close();
+    }
+}

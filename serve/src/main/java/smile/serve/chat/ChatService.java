@@ -525,6 +525,9 @@ public class ChatService implements OpenAiModelContributor {
         if (checkpointDir == null || !Files.isDirectory(checkpointDir)) {
             return false;
         }
+        if (isMistral5Checkpoint(checkpointDir)) {
+            return true;
+        }
         if (isQwenCheckpoint(checkpointDir) || isOcrCheckpoint(checkpointDir) || isMiniMaxCheckpoint(checkpointDir) || isDeepSeekCheckpoint(checkpointDir)
                 || isGlmCheckpoint(checkpointDir) || isInklingCheckpoint(checkpointDir) || isQwen4Checkpoint(checkpointDir)) {
             return true;
@@ -540,6 +543,16 @@ public class ChatService implements OpenAiModelContributor {
         return Files.isRegularFile(checkpointDir.resolve("tokenizer.model"))
                 || Files.isRegularFile(checkpointDir.resolve("original").resolve("tokenizer.model"))
                 || Files.isRegularFile(checkpointDir.resolve("tokenizer.json"));
+    }
+
+    /**
+     * Returns {@code true} for a Mistral 5 checkpoint in Mistral's own layout: {@code params.json} with a
+     * {@code hybrid_layer_pattern} (there is no {@code config.json}).
+     */
+    static boolean isMistral5Checkpoint(Path checkpointDir) throws IOException {
+        Path params = checkpointDir.resolve("params.json");
+        return Files.isRegularFile(params)
+                && new tools.jackson.databind.ObjectMapper().readTree(params.toFile()).has("hybrid_layer_pattern");
     }
 
     /** Returns {@code true} when {@code config.json} identifies a MiniCPM-OCR checkpoint. */
@@ -661,6 +674,16 @@ public class ChatService implements OpenAiModelContributor {
         } catch (IllegalArgumentException e) {
             return false;
         }
+    }
+
+    /**
+     * Whether a streamed reply may open its reasoning block itself (see {@link LanguageModel#repliesMayOpenReasoning}).
+     *
+     * @return {@code true} to separate reasoning when the reply starts with {@code <think>}.
+     */
+    boolean repliesMayOpenReasoning() {
+        LanguageModel m = model;
+        return m != null && m.repliesMayOpenReasoning();
     }
 
     /**
@@ -1322,6 +1345,12 @@ public class ChatService implements OpenAiModelContributor {
             return smile.ocr.model.minicpmocr.MiniCPMOcr.build(localPath.toString(),
                     config.maxBatchSize(), config.maxSeqLen(), devices[0],
                     memFraction, kvDtype, pageSize, config.modelLoaderThreads());
+        }
+        if (isMistral5Checkpoint(localPath)) {
+            byte[] devices = parallelConfig(config).devices();
+            logger.infof("Loading Mistral 5 from %s on %d device(s)", localPath, devices.length);
+            return smile.llm.model.mistral.Mistral5.build(localPath.toString(), 0, config.maxSeqLen(), devices,
+                    Math.max(1, config.maxBatchSize()));
         }
         if (isMiniMaxCheckpoint(localPath)) {
             return buildMiniMax(localPath.toString(), config, memFraction, pageSize);

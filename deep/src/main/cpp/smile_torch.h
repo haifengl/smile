@@ -1276,6 +1276,14 @@ SMILE_API ST_NcclComm smile_nccl_comm_create_ranks(int n_local, const int *devic
 SMILE_API void smile_nccl_comm_free(ST_NcclComm comm);
 
 /**
+ * Aborts a communicator ({@code ncclCommAbort}): collectives that wait for a rank that will never call them are
+ * released, and later collectives fail. Call from a thread that is not one of the waiting ranks. Waits at most 10
+ * seconds: the abort of a rank that never joined the collective may not return. The handle still has to be freed with
+ * {@link #smile_nccl_comm_free}. Returns 0, or -1 with the error set.
+ */
+SMILE_API int smile_nccl_comm_abort(ST_NcclComm comm);
+
+/**
  * In-place sum all-reduce of {@code local} on {@code rank} using NCCL.
  * Every rank must call concurrently with its own tensor (same shape/dtype).
  *
