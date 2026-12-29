@@ -32,8 +32,9 @@ import java.util.regex.Pattern;
  * @param inputHeight the height of the network input.
  * @param inputWidth the width of the network input.
  * @param names the class names by class id; empty if the file has none.
- * @param end2end whether the heads predict non-overlapping objects, so that no
- *                non-maximum suppression is needed.
+ * @param end2end whether the outputs are final per-object rows that need no
+ *                non-maximum suppression, from an NMS-free head or an embedded
+ *                NMS; otherwise raw anchor predictions.
  * @param numKeypoints the number of keypoints of a pose model, otherwise 0.
  * @param keypointDims 2 for (x, y) or 3 for (x, y, visibility), otherwise 0.
  * @param depthSpace the meaning of the values of a depth model.
@@ -44,6 +45,8 @@ public record YoloMetadata(YoloTask task, int inputHeight, int inputWidth, List<
     private static final Pattern NAME = Pattern.compile(
             "[\"']?(\\d+)[\"']?\\s*:\\s*(?:'((?:\\\\.|[^'\\\\])*)'|\"((?:\\\\.|[^\"\\\\])*)\")");
     private static final Pattern INTEGER = Pattern.compile("\\d+");
+    /** Matches the {@code 'nms': <value>} entry of the export-args metadata. */
+    private static final Pattern NMS_ARG = Pattern.compile("'nms'\\s*:\\s*(True|False|None)");
 
     /** Copies the names. */
     public YoloMetadata {
@@ -105,6 +108,7 @@ public record YoloMetadata(YoloTask task, int inputHeight, int inputWidth, List<
         }
 
         String end2end = get(map, "end2end");
+        String nms = nmsArg(get(map, "args"));
         boolean boxTask = task == YoloTask.DETECT || task == YoloTask.SEGMENT
                 || task == YoloTask.POSE || task == YoloTask.OBB;
         List<Integer> kpt = integers(get(map, "kpt_shape"));
@@ -112,12 +116,49 @@ public record YoloMetadata(YoloTask task, int inputHeight, int inputWidth, List<
             kpt = List.of(17, 3);
         }
         String space = get(map, "depth_space");
-        return new YoloMetadata(task, size[0], size[1], names,
-                end2end == null ? boxTask : Boolean.parseBoolean(end2end.trim().toLowerCase(java.util.Locale.ROOT)),
+        return new YoloMetadata(task, size[0], size[1], names, rowsLayout(end2end, nms, boxTask),
                 task == YoloTask.POSE ? kpt.get(0) : 0,
                 task == YoloTask.POSE ? kpt.get(1) : 0,
                 space == null ? smile.vision.yolo.result.DepthSpace.LINEAR
                         : smile.vision.yolo.result.DepthSpace.valueOf(space.trim().toUpperCase(java.util.Locale.ROOT)));
+    }
+
+    /**
+     * Decides whether the outputs are final per-object rows or raw anchor
+     * predictions. Neither metadata key decides alone: the {@code end2end} flag
+     * is false for exports with embedded NMS ({@code nms=True}) although they
+     * emit rows, and formats without top-k support or heads without a
+     * one-to-one branch ignore {@code nms=False} and stay raw. Rows need
+     * {@code args.nms=True}, or {@code args.nms=False} together with a true
+     * {@code end2end} flag; otherwise the layout follows {@code end2end} alone,
+     * defaulting to rows for the box tasks.
+     *
+     * @param end2end the {@code end2end} metadata value, or null.
+     * @param nms the {@code args.nms} metadata value, or null.
+     * @param boxTask whether the task has box outputs at all.
+     * @return true if the outputs are final per-object rows.
+     */
+    private static boolean rowsLayout(String end2end, String nms, boolean boxTask) {
+        if (!boxTask) return false;
+        if ("True".equals(nms)) return true;
+        if ("False".equals(nms)) {
+            return end2end == null || Boolean.parseBoolean(end2end.trim().toLowerCase(java.util.Locale.ROOT));
+        }
+        if (nms != null) return false;
+        if (end2end != null) return Boolean.parseBoolean(end2end.trim().toLowerCase(java.util.Locale.ROOT));
+        return true;
+    }
+
+    /**
+     * Extracts the {@code nms} value from the export-args metadata, e.g.
+     * {@code "{'batch': 1, 'nms': False}"}.
+     * @param args the {@code args} metadata value, or null.
+     * @return "True", "False" or "None", or null if absent.
+     */
+    private static String nmsArg(String args) {
+        if (args == null) return null;
+        Matcher m = NMS_ARG.matcher(args);
+        return m.find() ? m.group(1) : null;
     }
 
     private static String get(Map<String, String> map, String key) {

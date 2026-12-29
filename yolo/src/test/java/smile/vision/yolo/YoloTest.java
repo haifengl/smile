@@ -33,9 +33,16 @@ public class YoloTest {
     private static final InferenceTiming TIMING = new InferenceTiming(0, 0, 0);
 
     private static YoloMetadata metadata(YoloTask task, boolean end2end) {
-        return YoloMetadata.parse(Map.of("task", task.name().toLowerCase(), "names", "{0: 'cat', 1: \"cat's toy\"}",
-                "imgsz", "[64, 64]", "end2end", end2end ? "True" : "False", "kpt_shape", "[2, 3]"),
-                YoloConfig.defaults(), null);
+        return metadata(task, Map.of("end2end", end2end ? "True" : "False"));
+    }
+
+    private static YoloMetadata metadata(YoloTask task, Map<String, String> extra) {
+        var map = new java.util.HashMap<>(extra);
+        map.put("task", task.name().toLowerCase());
+        map.put("names", "{0: 'cat', 1: \"cat's toy\"}");
+        map.put("imgsz", "[64, 64]");
+        if (task == YoloTask.POSE) map.put("kpt_shape", "[2, 3]");
+        return YoloMetadata.parse(java.util.Collections.unmodifiableMap(map), YoloConfig.defaults(), null);
     }
 
     private static RawOutputs outputs(long[] shape, float... data) {
@@ -58,6 +65,21 @@ public class YoloTest {
     public void testThatAMissingTaskIsRejected() {
         assertThrows(IllegalArgumentException.class,
                 () -> YoloMetadata.parse(Map.of(), YoloConfig.defaults(), null));
+    }
+
+    @Test
+    public void testThatTheExportLayoutFollowsTheNmsArg() {
+        // The end2end flag alone is ambiguous: an nms=True export writes end2end=false but emits rows.
+        assertTrue(metadata(YoloTask.DETECT, Map.of("end2end", "False", "args", "{'batch': 1, 'nms': True}")).end2end());
+        assertFalse(metadata(YoloTask.DETECT, Map.of("end2end", "True", "args", "{'nms': None}")).end2end());
+        // nms=False and no flag: the common exports.
+        assertTrue(metadata(YoloTask.DETECT, Map.of("end2end", "True", "args", "{'nms': False}")).end2end());
+        assertTrue(metadata(YoloTask.DETECT, Map.of("end2end", "True")).end2end());
+        // A format that ignores nms=False and keeps the raw anchors.
+        assertFalse(metadata(YoloTask.DETECT, Map.of("end2end", "False", "args", "{'nms': False}")).end2end());
+        // Dense tasks have no box rows at all.
+        assertFalse(metadata(YoloTask.DEPTH, Map.of("args", "{'nms': False}")).end2end());
+        assertFalse(metadata(YoloTask.DEPTH, Map.of()).end2end());
     }
 
     @Test
@@ -121,6 +143,19 @@ public class YoloTest {
         assertEquals(2, result.detections().size());
         assertEquals(new BoundingBox(15, 15, 25, 25), result.detections().get(0).box());
         assertEquals(1, result.detections().get(1).classId());
+    }
+
+    @Test
+    public void testThatEmbeddedNmsRowsAreDecoded() {
+        // An nms=True export writes end2end=false, yet its output is (1, 1000, 6) rows like nms=False.
+        var out = outputs(new long[] {1, 2, 6},
+                8, 20, 40, 40, 0.9f, 1,
+                0, 0, 5, 5, 0.1f, 0);
+        var result = new DetectPostprocessor(
+                metadata(YoloTask.DETECT, Map.of("end2end", "False", "args", "{'nms': True}")), YoloConfig.defaults())
+                .decode(out, 0, LetterboxTransform.of(128, 64, 64, 64), TIMING);
+        assertEquals(1, result.detections().size());
+        assertEquals(new BoundingBox(16, 8, 80, 48), result.detections().getFirst().box());
     }
 
     @Test

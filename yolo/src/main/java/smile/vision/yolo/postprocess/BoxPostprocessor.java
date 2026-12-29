@@ -59,7 +59,11 @@ abstract class BoxPostprocessor {
         if (metadata.end2end()) {
             int count = (int) t.shape()[1], width = (int) t.shape()[2];
             if (width != 6 + extra) {
-                throw new IllegalArgumentException("Expected " + (6 + extra) + " columns, not " + width);
+                throw new IllegalArgumentException("""
+                        Expected %d columns of final detections, not %d. The metadata says the model emits rows, \
+                        but the tensor looks like raw anchor predictions. Export with nms=False \
+                        (https://docs.ultralytics.com/integrations/onnx#output-format) or check the metadata."""
+                        .formatted(6 + extra, width));
             }
             for (int i = 0; i < count && rows.size() < config.maxDetections(); i++) {
                 int row = offset + i * width;

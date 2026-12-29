@@ -64,12 +64,29 @@ var segmenter = YoloModels.segment(Path.of("yolo26n-seg.safetensors"), config);
 
 ### Model files
 
-- `.onnx`: the metadata keys `task`, `names`, `imgsz`, `end2end` and `kpt_shape` of the common
-  exports are read. Without `task`, set it in `YoloConfig`.
+- `.onnx`: the metadata keys `task`, `names`, `imgsz`, `end2end`, `args` and `kpt_shape` of the
+  common exports are read. Without `task`, set it in `YoloConfig`.
 - `.safetensors`: the tensor names of the checkpoint (`model.0.conv.weight`, ...) with the
   metadata keys `yolo.task`, `yolo.names` (JSON), `yolo.input_size` (`height,width`),
   `yolo.end2end` and, for pose, `yolo.kpt_shape`. The network is built from the weight shapes, so
   every model size loads. Only the non-maximum-suppression-free heads are run.
+
+#### ONNX export flags
+
+The `nms` flag of the Ultralytics ONNX export decides the output layout, and the flag is not
+always mirrored in the `end2end` metadata:
+
+| Export | `output0` | SMILE decoding |
+|--------|-----------|----------------|
+| `nms=False` (recommended) | `(1, 1000, 6)` final rows, NMS-free head | rows filtered by score |
+| `nms=True` | `(1, 1000, 6)` final rows, NMS inside the graph | rows filtered by score |
+| default (`nms` unset) | `(1, 84, 8400)` raw anchors | NMS runs in SMILE |
+
+Rows and raw anchors can share a shape family, so SMILE reads `args.nms` and `end2end` together
+and never guesses from the tensor shape. Prefer `nms=False` for bring-your-own exports: it keeps
+`conf` and `iou` configurable at prediction time, which `nms=True` bakes into the graph. See the
+[Ultralytics ONNX output guide](https://docs.ultralytics.com/integrations/onnx#output-format)
+for the layouts of every task.
 
 ### Evaluation
 
