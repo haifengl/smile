@@ -404,7 +404,8 @@ public class ChatService implements OpenAiModelContributor {
             // As for the models below: a checkpoint without MTP weights (such as MiniCPM-OCR) must not flag its requests,
             // which would then decode one at a time.
             this.speculative = config.speculative() && qwen.isSpeculativeEnabled();
-        } else if (model instanceof smile.llm.model.llama.Llama) {
+        } else if (model instanceof smile.llm.model.llama.Llama || model instanceof smile.llm.model.mistral.Mistral5) {
+            // no drafts: a request flagged speculative would leave the batched decode path and run alone
             this.speculative = false;
         } else if (model instanceof smile.llm.model.deepseek.DeepSeek deepseek) {
             // DSpark draft head (mtp.* tensors): requests are only flagged speculative when it is loaded, because a flagged

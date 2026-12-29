@@ -184,6 +184,85 @@ public class Mistral5SliceTest {
         }
     }
 
+    /**
+     * Decodes three sequences of different lengths one at a time, then as a batch, eagerly and on a graph. The batch
+     * changes its order from step to step, and one sequence leaves it half way. The results are close, not equal: the
+     * products round differently for another number of rows, and the model amplifies that.
+     */
+    private static void compareBatch(Mistral5Model model, int[] tokens, CyclicBarrier barrier, StringBuilder report)
+            throws Exception {
+        int[] lengths = {tokens.length - 16, tokens.length - 40, tokens.length - 24};
+        int count = 8;
+        Mistral5Model.Session[] alone = new Mistral5Model.Session[3];
+        Mistral5Model.Session[] eager = new Mistral5Model.Session[3];
+        Mistral5Model.Session[] graphed = new Mistral5Model.Session[3];
+        for (int i = 0; i < 3; i++) {
+            alone[i] = model.newSession();
+            eager[i] = model.newSession();
+            graphed[i] = model.newSession();
+            int[] prompt = Arrays.copyOfRange(tokens, 0, lengths[i]);
+            model.forward(prompt, alone[i], null).close();
+            model.forward(prompt, eager[i], null).close();
+            model.forward(prompt, graphed[i], null).close();
+        }
+        Tensor[][] want = new Tensor[count][3];
+        for (int step = 0; step < count; step++) {
+            for (int i = 0; i < 3; i++) {
+                try (Tensor hidden = model.forward(new int[]{tokens[lengths[i] + step]}, alone[i], null)) {
+                    want[step][i] = model.logits(hidden);
+                }
+            }
+        }
+        double worstEager = 0;
+        double worstGraph = 0;
+        int agree = 0;
+        int total = 0;
+        long graphTime = 0;
+        for (int step = 0; step < count; step++) {
+            int[] order = step >= count / 2 ? new int[]{2, 0} : step % 2 == 0 ? new int[]{0, 1, 2} : new int[]{2, 1, 0};
+            int[] next = new int[order.length];
+            Mistral5Model.Session[] e = new Mistral5Model.Session[order.length];
+            Mistral5Model.Session[] g = new Mistral5Model.Session[order.length];
+            for (int r = 0; r < order.length; r++) {
+                next[r] = tokens[lengths[order[r]] + step];
+                e[r] = eager[order[r]];
+                g[r] = graphed[order[r]];
+            }
+            Tensor batched;
+            try (Tensor hidden = model.forward(next, e)) {
+                batched = model.logits(hidden);
+            }
+            model.prepareGraph(g, barrier);
+            long start = System.nanoTime();
+            Tensor replayed = model.replay(next, g);
+            Aten.one("aten::sum", replayed).doubleValue();
+            graphTime += System.nanoTime() - start;
+            for (int r = 0; r < order.length; r++) {
+                Tensor single = want[step][order[r]];
+                worstEager = Math.max(worstEager, rel(rows(batched, r, 1), single));
+                worstGraph = Math.max(worstGraph, rel(rows(replayed, r, 1), single));
+                agree += Aten.one("aten::argmax", rows(replayed, r, 1), -1L).intValue()
+                        == Aten.one("aten::argmax", single, -1L).intValue() ? 1 : 0;
+                total++;
+            }
+            batched.close();
+            replayed.close();
+        }
+        report.append(String.format("batch: top-1 %d of %d, worst logits relL2 eager %.2e, graph %.2e, %.0f ms/step%n",
+                agree, total, worstEager, worstGraph, graphTime / 1e6 / count));
+        for (Tensor[] step : want) {
+            for (Tensor t : step) {
+                t.close();
+            }
+        }
+        for (int i = 0; i < 3; i++) {
+            alone[i].close();
+            eager[i].close();
+            graphed[i].close();
+        }
+        assertTrue(worstEager < 0.05 && worstGraph < 0.05, "batched decode differs from single decode");
+    }
+
     /** Runs the dump's tokens through a model; every rank does the same calls, one of them reports. */
     private static void run(Callable<Mistral5Model> load, Map<String, Tensor> want, int[] tokens, long[] argmax,
                             double tolerance, boolean reporting, CyclicBarrier barrier) throws Exception {
@@ -248,6 +327,7 @@ public class Mistral5SliceTest {
                     longer[i] = tokens[i % tokens.length];
                 }
                 compareGraph(model, longer, 4090, 10, barrier, report, "growth");
+                compareBatch(model, tokens, barrier, report);
             }
             if (reporting) {
                 System.out.println(report);

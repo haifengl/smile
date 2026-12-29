@@ -816,19 +816,22 @@ agreement with Mistral for production use by larger organisations. Plan, design 
   agreement 98.7-99.0 % on 2,901 positions of raw text, which is the agreement of the reference with itself when only
   the prefill length changes. Compare on raw text or assistant turns: inside a user turn the model amplifies single
   rounding steps.
-- **Decode CUDA graphs** (on by default, `SMILE_DECODE_CUDA_GRAPH=0` disables): each session's single-token step is one
-  graph per rank, captured again only when its sparse-attention caches double (from 4,096 positions). The caches are
-  preallocated in bfloat16, which holds the fp8 values exactly; closed sessions are reused with their graphs. The model
+- **Batched decode:** the requests of a decode step run as one batch. A request's result is close to, not bit-identical
+  with, decoding it alone: the products round differently for another number of rows.
+- **Decode CUDA graphs** (on by default, `SMILE_DECODE_CUDA_GRAPH=0` disables): the single-token step of each set of
+  requests that decode together is one graph per rank (at most 16 are kept), captured when the set first appears and
+  again when its sparse-attention caches double (from 4,096 positions). The caches are preallocated in bfloat16, which
+  holds the fp8 values exactly; closed sessions are reused with their graphs. The model
   warms up at load, because the first replay in a process takes about 14 s. A replay is bit-identical to eager decoding.
   That needs the sparse layers to attend to the selected positions in position order: the last bits of a score depend
   on the shape of the product, and in score order two near ties would swap, which the model amplifies.
 - **A failed GPU rank:** the other ranks, waiting for it in a collective, are released after 10 s by aborting the NCCL
   communicator. The model then refuses requests until it is loaded again. With NCCL 2.32 the abort of the failed rank
   itself may never return; its thread is left behind.
-- **Speed** (8 x A100-80GB, one request, 256 tokens over HTTP): 30 tok/s with graphs, 3.7 without. Concurrent requests
-  share that rate: 4 requests total 30 tok/s.
-- **Not yet:** prefix reuse, batched decode (requests of a step run one after another), MTP speculation, image input,
-  `min_p`.
+- **Speed** (8 x A100-80GB, over HTTP): one request 30 tok/s with graphs, 3.7 without; 2 concurrent requests total
+  35-40 tok/s, 4 total 70-75, 8 (`smile.chat.max-batch-size=8`) about 110. With requests of different lengths coming
+  and going, new sets are captured and 8 slots total 75-95.
+- **Not yet:** prefix reuse, MTP speculation, image input, `min_p`.
 
 ## EmbeddingGemma 2 (`smile.embedding.model.gemma`)
 

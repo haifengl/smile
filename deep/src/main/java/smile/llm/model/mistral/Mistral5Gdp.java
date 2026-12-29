@@ -28,7 +28,7 @@ import static smile.llm.model.mistral.Mx.*;
  * Mistral 5 linear attention ("GDP"): a delta-rule recurrent state per head with several Householder updates per
  * token, gated by a per-head decay, with a short depthwise convolution in front.
  *
- * <p>One sequence at a time. A token's Householder updates are that many steps of the gated delta rule, the decay
+ * <p>A call takes either new positions of one sequence, or one new position of each of several sequences. A token's Householder updates are that many steps of the gated delta rule, the decay
  * applied by the first only and the output read after the last, so on a GPU the recurrence runs on the fused kernel
  * of the Gated DeltaNet models. The reference path ({@code SMILE_MISTRAL_REFERENCE_GDP=1}, or no kernel) takes one
  * Java step per token.
@@ -111,32 +111,61 @@ final class Mistral5Gdp {
     }
 
     /**
-     * Runs the layer over new positions.
+     * Runs the layer over new positions: several of one sequence, or one of each of several sequences.
      *
-     * @param x     {@code [T, dim]} bfloat16.
-     * @param state the sequence state, updated.
+     * @param x      {@code [T, dim]} bfloat16.
+     * @param states the states of the sequences, updated; one, or {@code T} of them.
      * @return {@code [T, dim]} bfloat16.
      */
-    Tensor forward(Tensor x, State state) {
+    Tensor forward(Tensor x, State[] states) {
         long t = x.size(0);
+        int batch = states.length;
+        long steps = t / batch;
         int heads = par.share(args.gdpKeyHeads());
         int keyDim = args.gdpKeyDim();
         int valueDim = args.gdpValueDim();
         int updates = args.gdpHouseholders();
         int kernel = args.gdpConvKernel();
+        if (batch > 1 && steps != 1) {
+            throw new IllegalArgumentException("a batch of sequences takes one position each");
+        }
 
         Tensor qkv = f32(cat(-1, linear(x, wq), linear(x, wk), linear(x, wv)));
-        // the state is updated in place: a captured decode graph keeps the buffers' addresses
-        if (state.tail == null) {
-            state.tail = keep(zeros(x.device(), kernel - 1, qkv.size(1)));
-            state.memory = keep(zeros(x.device(), 1, heads, keyDim, valueDim));
+        // the states are updated in place: a captured decode graph keeps the buffers' addresses
+        for (State state : states) {
+            if (state.tail == null) {
+                state.tail = keep(zeros(x.device(), kernel - 1, qkv.size(1)));
+                state.memory = keep(zeros(x.device(), 1, heads, keyDim, valueDim));
+            }
         }
-        Tensor extended = cat(0, state.tail, qkv);
-        Tensor y = mul(narrow(extended, 0, 0, t), select(conv, 1, 0).unsqueeze(0));
-        for (int i = 1; i < kernel; i++) {
-            y = add(y, mul(narrow(extended, 0, i, t), select(conv, 1, i).unsqueeze(0)));
+        Tensor y;
+        Tensor memory;
+        if (batch == 1) {
+            State state = states[0];
+            Tensor extended = cat(0, state.tail, qkv);
+            y = mul(narrow(extended, 0, 0, t), select(conv, 1, 0).unsqueeze(0));
+            for (int i = 1; i < kernel; i++) {
+                y = add(y, mul(narrow(extended, 0, i, t), select(conv, 1, i).unsqueeze(0)));
+            }
+            Native.copy_(state.tail, narrow(extended, 0, extended.size(0) - (kernel - 1), kernel - 1));
+            memory = state.memory;
+        } else {
+            Tensor[] tails = new Tensor[batch];
+            Tensor[] memories = new Tensor[batch];
+            for (int b = 0; b < batch; b++) {
+                tails[b] = states[b].tail;
+                memories[b] = states[b].memory;
+            }
+            Tensor extended = cat(1, stack(0, tails), unsqueeze(qkv, 1));     // [batch, kernel, qkv]
+            y = mul(select(extended, 1, 0), select(conv, 1, 0).unsqueeze(0));
+            for (int i = 1; i < kernel; i++) {
+                y = add(y, mul(select(extended, 1, i), select(conv, 1, i).unsqueeze(0)));
+            }
+            for (int b = 0; b < batch; b++) {
+                Native.copy_(states[b].tail, narrow(select(extended, 0, b), 0, 1, kernel - 1));
+            }
+            memory = cat(0, memories);
         }
-        Native.copy_(state.tail, narrow(extended, 0, extended.size(0) - (kernel - 1), kernel - 1));
         y = f32(bf16(silu(y)));
 
         long qWidth = (long) heads * keyDim;
@@ -154,10 +183,22 @@ final class Mistral5Gdp {
         q = mul(q, l2Inverse(q));
         k = mul(k, l2Inverse(k));
 
-        Tensor memory = state.memory;
-        Tensor o = REFERENCE || !x.device().isCUDA() ? null : kernel(q, k, v, rate, beta, memory);
+        Tensor o = REFERENCE || !x.device().isCUDA() ? null : kernel(q, k, v, rate, beta, memory, batch);
         if (o == null) {
-            o = loop(mul(q, 1.0 / Math.sqrt(keyDim)), k, v, o("aten::exp", rate), beta, memory);
+            Tensor scaled = mul(q, 1.0 / Math.sqrt(keyDim));
+            Tensor decay = o("aten::exp", rate);
+            Tensor[] rows = new Tensor[batch];
+            for (int b = 0; b < batch; b++) {
+                rows[b] = loop(narrow(scaled, 0, b * steps, steps), narrow(k, 0, b * steps, steps),
+                        narrow(v, 0, b * steps, steps), narrow(decay, 0, b * steps, steps),
+                        narrow(beta, 0, b * steps, steps), narrow(memory, 0, b, 1));
+            }
+            o = cat(0, rows);
+        }
+        if (batch > 1) {
+            for (int b = 0; b < batch; b++) {
+                Native.copy_(states[b].memory, narrow(memory, 0, b, 1));
+            }
         }
         o = bf16(o);
         Tensor z = reshape(linear(x, wz), t, heads, valueDim);
@@ -169,14 +210,14 @@ final class Mistral5Gdp {
 
     /**
      * The recurrence on the fused kernel, updating {@code memory} in place; {@code null} if there is no kernel.
-     * Returns {@code [T, heads, value]} float32.
+     * The {@code T} rows are {@code batch} sequences of equal length. Returns {@code [T, heads, value]} float32.
      */
-    private Tensor kernel(Tensor q, Tensor k, Tensor v, Tensor rate, Tensor beta, Tensor memory) {
+    private Tensor kernel(Tensor q, Tensor k, Tensor v, Tensor rate, Tensor beta, Tensor memory, int batch) {
         long t = q.size(0);
         long heads = q.size(1);
         long updates = k.size(2);
-        long steps = t * updates;
-        // one kernel step per update: [1, T * updates, heads, ..]; the kernel scales q by 1 / sqrt(key)
+        long steps = t / batch * updates;
+        // one kernel step per update: [batch, steps, heads, ..]; the kernel scales q by 1 / sqrt(key)
         Tensor qs = o("aten::repeat_interleave.self_int", q, updates, 0L);
         Tensor ks = o("aten::contiguous", k.permute(0, 2, 1, 3));
         Tensor vs = o("aten::contiguous", v.permute(0, 2, 1, 3));
@@ -188,8 +229,9 @@ final class Mistral5Gdp {
         Tensor g = o("aten::contiguous", stack(1, rates));
         Tensor b = o("aten::contiguous", beta.permute(0, 2, 1));
         Tensor out = Native.recurrentGatedDeltaRule(
-                reshape(qs, 1, steps, heads, q.size(2)), reshape(ks, 1, steps, heads, k.size(3)),
-                reshape(vs, 1, steps, heads, v.size(3)), reshape(g, 1, steps, heads), reshape(b, 1, steps, heads),
+                reshape(qs, batch, steps, heads, q.size(2)), reshape(ks, batch, steps, heads, k.size(3)),
+                reshape(vs, batch, steps, heads, v.size(3)), reshape(g, batch, steps, heads),
+                reshape(b, batch, steps, heads),
                 memory, false);
         return out == null ? null : select(reshape(out, t, updates, heads, v.size(3)), 1, updates - 1);
     }

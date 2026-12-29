@@ -27,9 +27,9 @@ import smile.torch.Native;
 import static smile.llm.model.mistral.Mx.*;
 
 /**
- * The CUDA graph of one rank's single-token decode step for one session. The graph reads the token and its position
- * from two device tensors and updates the session's recurrent states and caches in place, so it stays valid until a
- * cache grows.
+ * The CUDA graph of one rank's single-token decode step for a set of sessions. The graph reads the tokens and their
+ * positions from two device tensors and updates the sessions' recurrent states and caches in place, so it stays valid
+ * until a cache grows.
  *
  * @author Haifeng Li
  */
@@ -51,15 +51,15 @@ final class Mistral5DecodeGraph implements AutoCloseable {
     private Tensor logits;
     private MemorySegment graph;
 
-    private Mistral5DecodeGraph(Device device) {
+    private Mistral5DecodeGraph(Device device, int batch) {
         this.device = device;
-        this.ids = keep(Tensor.of(new long[1], 1).to(device));
-        this.at = keep(Tensor.of(new long[1], 1).to(device));
+        this.ids = keep(Tensor.of(new long[batch], batch).to(device));
+        this.at = keep(Tensor.of(new long[batch], batch).to(device));
     }
 
-    private void fill(long token, long position) {
-        try (Tensor t = Tensor.of(new long[]{token}, 1).to(device);
-             Tensor p = Tensor.of(new long[]{position}, 1).to(device)) {
+    private void fill(long[] tokens, long[] positions) {
+        try (Tensor t = Tensor.of(tokens, tokens.length).to(device);
+             Tensor p = Tensor.of(positions, positions.length).to(device)) {
             Native.copy_(ids, t);
             Native.copy_(at, p);
         }
@@ -71,22 +71,26 @@ final class Mistral5DecodeGraph implements AutoCloseable {
      * @param barrier every rank finishes its eager rehearsal, whose collectives need all of them, before any rank
      *                starts to capture; {@code null} for one rank.
      */
-    static Mistral5DecodeGraph capture(Mistral5Model model, Mistral5Model.Session session, Device device,
+    static Mistral5DecodeGraph capture(Mistral5Model model, Mistral5Model.Session[] batch, Device device,
                                        CyclicBarrier barrier) throws Exception {
-        Mistral5DecodeGraph g = new Mistral5DecodeGraph(device);
-        g.fill(0, session.length());
+        Mistral5DecodeGraph g = new Mistral5DecodeGraph(device, batch.length);
+        g.fill(new long[batch.length], java.util.Arrays.stream(batch).mapToLong(Mistral5Model.Session::length).toArray());
         try (var guard = Tensor.noGradGuard()) {
             // a rehearsal lets the libraries set up their workspaces outside the capture; it must leave no trace
             // (the row it writes to the caches is overwritten by the first replay)
-            model.save(session);
+            for (var session : batch) {
+                model.save(session);
+            }
             try {
-                Tensor[] warm = model.step(g.ids, g.at, session);
+                Tensor[] warm = model.step(g.ids, g.at, batch);
                 Aten.one("aten::sum", warm[1]).doubleValue();
                 for (Tensor t : warm) {
                     t.close();
                 }
             } finally {
-                model.restore(session);
+                for (var session : batch) {
+                    model.restore(session);
+                }
             }
             if (barrier != null) {
                 barrier.await(5, TimeUnit.MINUTES);
@@ -96,7 +100,7 @@ final class Mistral5DecodeGraph implements AutoCloseable {
                 Native.cudaGraphCaptureBegin(g.graph, device.index());
                 Tensor[] out;
                 try {
-                    out = model.step(g.ids, g.at, session);
+                    out = model.step(g.ids, g.at, batch);
                 } finally {
                     Native.cudaGraphCaptureEnd(g.graph);
                 }
@@ -110,8 +114,8 @@ final class Mistral5DecodeGraph implements AutoCloseable {
     }
 
     /** Runs the step and returns the logits, owned by the caller. */
-    Tensor replay(long token, long position) {
-        fill(token, position);
+    Tensor replay(long[] tokens, long[] positions) {
+        fill(tokens, positions);
         Native.cudaGraphReplay(graph);
         return Aten.one("aten::clone", logits);
     }

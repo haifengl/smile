@@ -164,19 +164,24 @@ final class Mistral5Dsa {
     }
 
     /**
-     * Appends new positions and attends from them.
+     * Appends new positions and attends from them: several of one sequence, or one of each of several sequences.
      *
-     * <p>With {@code at} the call appends one position and does not depend on the sequence length: it writes the row
-     * at that index and attends over the whole buffer with the later positions masked, so it can be captured into a
-     * CUDA graph. The caller must have reserved room and calls {@link State#advance} after each run.
+     * <p>With {@code at} each sequence appends one position and the call does not depend on the sequence lengths: it
+     * writes the row at that index and attends over the whole buffer with the later positions masked, so it can be
+     * captured into a CUDA graph. The caller must have reserved room and calls {@link State#advance} after each run.
      *
-     * @param x     {@code [T, dim]} bfloat16.
-     * @param state the sequence cache, extended.
-     * @param at    {@code null}, or {@code [1]} int64 on the device: the position of the single new token.
+     * @param x      {@code [T, dim]} bfloat16.
+     * @param states the sequence caches, extended; one, or {@code T} of them.
+     * @param at     {@code null}, or {@code [T]} int64 on the device: the position of each sequence's new token.
      * @return {@code [T, dim]} bfloat16.
      */
-    Tensor forward(Tensor x, State state, Tensor at) {
+    Tensor forward(Tensor x, State[] states, Tensor at) {
         long t = x.size(0);
+        int batch = states.length;
+        long steps = t / batch;
+        if (batch > 1 && steps != 1) {
+            throw new IllegalArgumentException("a batch of sequences takes one position each");
+        }
         int heads = par.share(args.heads());
         int headDim = args.headDim();
         int indexHeads = args.indexHeads();
@@ -192,6 +197,24 @@ final class Mistral5Dsa {
                 1.0 / Math.sqrt(indexDim) / Math.sqrt(indexHeads));
         Tensor newIndexKey = bf16(fp8RoundTrip(bf16(layerNorm(linear(x, indexK), kNormWeight, kNormBias)), indexDim));
 
+        if (batch == 1) {
+            return par.columnLinear(attend(states[0], q, iq[0], w, newKey, newValue, newIndexKey, at), wo);
+        }
+        Tensor[] rows = new Tensor[batch];
+        for (int b = 0; b < batch; b++) {
+            rows[b] = attend(states[b], narrow(q, 0, b, 1), narrow(iq[0], 0, b, 1), narrow(w, 0, b, 1),
+                    narrow(newKey, 0, b, 1), narrow(newValue, 0, b, 1), narrow(newIndexKey, 0, b, 1),
+                    at == null ? null : narrow(at, 0, b, 1));
+        }
+        return par.columnLinear(cat(0, rows), wo);
+    }
+
+    /** Appends the new positions of one sequence and returns {@code [T, heads * headDim]} bfloat16. */
+    private Tensor attend(State state, Tensor q, Tensor indexQuery, Tensor w, Tensor newKey, Tensor newValue,
+                          Tensor newIndexKey, Tensor at) {
+        long t = q.size(0);
+        long heads = q.size(1);
+        long headDim = q.size(2);
         long past = state.length;
         long n;
         Tensor last;        // [T] the positions of the new tokens
@@ -215,15 +238,14 @@ final class Mistral5Dsa {
         Tensor indexKey = narrow(state.indexKey, 0, 0, n);
 
         if (!REFERENCE) {
-            return par.columnLinear(batched(q, iq[0], w, key, value, indexKey,
-                    narrow(state.positions, 0, 0, n), last), wo);
+            return batched(q, indexQuery, w, key, value, indexKey, narrow(state.positions, 0, 0, n), last);
         }
         Tensor[] rows = new Tensor[(int) t];
         for (long a = 0; a < t; a += SCORE_CHUNK) {
             long from = a;
             long count = Math.min(t - a, SCORE_CHUNK);
             Tensor[] out = scopedAll(() -> {
-                Tensor score = einsum("thd,sd->ths", narrow(iq[0], 0, from, count), f32(indexKey));
+                Tensor score = einsum("thd,sd->ths", narrow(indexQuery, 0, from, count), f32(indexKey));
                 score = mul(o("aten::relu", score), unsqueeze(narrow(w, 0, from, count), 2));
                 score = o("aten::sum.dim_IntList", score, new long[]{1}, false);        // [count, n]
                 Tensor[] result = new Tensor[(int) count];
@@ -243,8 +265,7 @@ final class Mistral5Dsa {
                 rows[(int) from + i] = select(out[0], 0, i);
             }
         }
-        Tensor attended = bf16(reshape(stack(0, rows), t, (long) heads * headDim));
-        return par.columnLinear(attended, wo);
+        return bf16(reshape(stack(0, rows), t, heads * headDim));
     }
 
     /** {@code [T, heads * headDim]} bfloat16: selection and attention for a batch of positions at a time. */

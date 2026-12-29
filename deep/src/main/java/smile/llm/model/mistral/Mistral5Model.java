@@ -18,6 +18,10 @@ package smile.llm.model.mistral;
 
 import java.io.IOException;
 import java.nio.file.Path;
+import java.util.Arrays;
+import java.util.Comparator;
+import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
 import smile.deep.tensor.Device;
 import smile.deep.tensor.Tensor;
@@ -27,8 +31,8 @@ import smile.llm.parallel.TensorParallelGroup;
 import static smile.llm.model.mistral.Mx.*;
 
 /**
- * The Mistral 5 text model, reference path: one sequence at a time, the blocks spread over the given devices, or one
- * rank of a tensor- and expert-parallel group. It follows Mistral's implementation operation by operation and is the yardstick for the fused kernels.
+ * The Mistral 5 text model: the blocks spread over the given devices, or one rank of a tensor- and expert-parallel
+ * group. It follows Mistral's implementation operation by operation and is the yardstick for the fused kernels.
  *
  * @author Haifeng Li
  */
@@ -73,14 +77,26 @@ public final class Mistral5Model implements AutoCloseable {
             w2 = dense ? par.shard(ck, f + ".ffn.ffn.w2.weight", 1, device) : null;
         }
 
-        /** {@code at} is {@code null}, or the position of the single token of a capturable decode step. */
-        Tensor forward(Tensor streams, AutoCloseable state, Tensor at) {
+        /**
+         * {@code streams} hold positions of one sequence, or one position of each of several; {@code at} is
+         * {@code null}, or the positions of the tokens of a capturable decode step.
+         */
+        Tensor forward(Tensor streams, Session[] batch, int layer, Tensor at) {
             // the routed experts read the streams the block received, not the ones the mixer has written to
             stage(null, streams);
             Tensor shortcut = moe != null ? read(streams, shortcutRead, shortcutNorm) : null;
             Tensor x = read(streams, attention.read(), attentionNorm);
             stage("residual.read", x);
-            Tensor y = gdp != null ? gdp.forward(x, (Mistral5Gdp.State) state) : dsa.forward(x, (Mistral5Dsa.State) state, at);
+            Tensor y;
+            if (gdp != null) {
+                Mistral5Gdp.State[] states = new Mistral5Gdp.State[batch.length];
+                Arrays.setAll(states, b -> (Mistral5Gdp.State) batch[b].states[layer]);
+                y = gdp.forward(x, states);
+            } else {
+                Mistral5Dsa.State[] states = new Mistral5Dsa.State[batch.length];
+                Arrays.setAll(states, b -> (Mistral5Dsa.State) batch[b].states[layer]);
+                y = dsa.forward(x, states, at);
+            }
             stage(gdp != null ? "gdp" : "dsa", y);
             streams = write(streams, y, attention);
             stage("residual.write", streams);
@@ -108,12 +124,14 @@ public final class Mistral5Model implements AutoCloseable {
     /** The state of one sequence. */
     public final class Session implements AutoCloseable {
         private final AutoCloseable[] states;
+        /** The order of creation, the same on every rank: a batch takes its sessions in this order. */
+        private final int serial;
         private long length;
-        private Mistral5DecodeGraph graph;
-        private long graphCapacity;
+        private long capacity;
 
-        private Session(AutoCloseable[] states) {
+        private Session(AutoCloseable[] states, int serial) {
             this.states = states;
+            this.serial = serial;
         }
 
         /**
@@ -140,7 +158,13 @@ public final class Mistral5Model implements AutoCloseable {
         }
 
         private void free() {
-            dropGraph();
+            graphs.entrySet().removeIf(e -> {
+                boolean mine = e.getKey().contains(this);
+                if (mine) {
+                    e.getValue().graph().close();
+                }
+                return mine;
+            });
             for (AutoCloseable s : states) {
                 try {
                     s.close();
@@ -149,14 +173,17 @@ public final class Mistral5Model implements AutoCloseable {
                 }
             }
         }
-
-        private void dropGraph() {
-            if (graph != null) {
-                graph.close();
-                graph = null;
-            }
-        }
     }
+
+    /** The decode graph of a set of sessions, valid while their caches keep these capacities. */
+    private record Captured(Mistral5DecodeGraph graph, long[] capacities) {
+    }
+
+    /** Decode graphs kept, one per set of sessions; four sessions have fifteen sets. */
+    private static final int MAX_GRAPHS = 16;
+    /** Every rank makes the same calls, so its least recently used graph is the same. */
+    private final LinkedHashMap<List<Session>, Captured> graphs = new LinkedHashMap<>(MAX_GRAPHS, 0.75f, true);
+    private int created;
 
     /** Every weight this model loaded. */
     private final java.util.List<Tensor> weights = new java.util.ArrayList<>();
@@ -235,7 +262,7 @@ public final class Mistral5Model implements AutoCloseable {
             for (int i = 0; i < blocks.length; i++) {
                 states[i] = blocks[i].gdp != null ? new Mistral5Gdp.State() : new Mistral5Dsa.State();
             }
-            session = new Session(states);
+            session = new Session(states, created++);
             all.add(session);
         }
         return session;
@@ -260,14 +287,35 @@ public final class Mistral5Model implements AutoCloseable {
     public Tensor forward(int[] tokens, Session session, Map<String, Tensor> trace) {
         return scopedAll(() -> {
             Tensor ids = Tensor.of(tokens, tokens.length).to(embed.device());
-            Tensor hidden = run(ids, session, null, trace);
+            Tensor hidden = run(ids, new Session[]{session}, null, trace);
             session.length += tokens.length;
             return new Tensor[]{hidden};
         })[0];
     }
 
+    /**
+     * Appends one token to each of several sequences.
+     *
+     * @param tokens the new token of each sequence.
+     * @param batch  the sequences, extended.
+     * @return {@code [batch, dim]} the normalized hidden states, bfloat16; the caller owns the tensor.
+     */
+    Tensor forward(int[] tokens, Session[] batch) {
+        if (tokens.length != batch.length) {
+            throw new IllegalArgumentException("one token per sequence");
+        }
+        return scopedAll(() -> {
+            Tensor ids = Tensor.of(tokens, tokens.length).to(embed.device());
+            Tensor hidden = run(ids, batch, null, null);
+            for (Session session : batch) {
+                session.length++;
+            }
+            return new Tensor[]{hidden};
+        })[0];
+    }
+
     /** The blocks and the readout; the scope of the caller owns the result. */
-    private Tensor run(Tensor ids, Session session, Tensor at, Map<String, Tensor> trace) {
+    private Tensor run(Tensor ids, Session[] batch, Tensor at, Map<String, Tensor> trace) {
         Tensor e = o("aten::index_select", embed, 0L, ids);
         Tensor streams = o("aten::repeat", e, new long[]{1, args.streams()});
         for (int i = 0; i < blocks.length; i++) {
@@ -275,7 +323,7 @@ public final class Mistral5Model implements AutoCloseable {
             Tensor in = streams;
             int layer = i;
             streams = scopedAll(() -> new Tensor[]{
-                    block.forward(in.to(block.device), session.states[layer], at)})[0];
+                    block.forward(in.to(block.device), batch, layer, at)})[0];
             in.close();
             if (trace != null) {
                 trace.put("block." + i, keep(o("aten::clone", streams).to(Device.CPU())));
@@ -304,60 +352,132 @@ public final class Mistral5Model implements AutoCloseable {
     }
 
     /**
-     * Makes room in the caches for one more token, as a capturable step needs. A graph captured for smaller caches is
-     * dropped: the buffers it addresses are gone, whether they grew here or during a prefill.
+     * Makes room in the caches for one more token, as a capturable step needs.
      *
      * @return the capacity of the caches.
      */
     long reserve(Session session) {
-        long capacity = 0;
         for (int i = 0; i < blocks.length; i++) {
             if (blocks[i].dsa != null) {
                 Mistral5Dsa.State state = (Mistral5Dsa.State) session.states[i];
                 blocks[i].dsa.reserve(state, session.length + 1);
-                capacity = state.capacity();
+                session.capacity = state.capacity();
             }
         }
-        if (session.graph != null && session.graphCapacity != capacity) {
-            session.dropGraph();
+        return session.capacity;
+    }
+
+    /** The sessions of a batch in the order their graph takes them. */
+    private static List<Session> ordered(Session[] batch) {
+        Session[] sorted = batch.clone();
+        Arrays.sort(sorted, Comparator.comparingInt(s -> s.serial));
+        return List.of(sorted);
+    }
+
+    /** {@code null}, or the graph of these sessions, dropped if a cache has grown since its capture. */
+    private Mistral5DecodeGraph graph(List<Session> key) {
+        Captured captured = graphs.get(key);
+        if (captured == null) {
+            return null;
         }
-        return capacity;
+        for (int i = 0; i < key.size(); i++) {
+            // the buffers the graph addresses are gone, whether they grew in a decode step or during a prefill
+            if (captured.capacities()[i] != dsaCapacity(key.get(i))) {
+                graphs.remove(key);
+                captured.graph().close();
+                return null;
+            }
+        }
+        return captured.graph();
+    }
+
+    private long dsaCapacity(Session session) {
+        for (int i = 0; i < blocks.length; i++) {
+            if (blocks[i].dsa != null) {
+                return ((Mistral5Dsa.State) session.states[i]).capacity();
+            }
+        }
+        return 0;
+    }
+
+    void prepareGraph(Session session, java.util.concurrent.CyclicBarrier barrier) throws Exception {
+        prepareGraph(new Session[]{session}, barrier);
     }
 
     /**
-     * Makes the session ready for {@link #replay}: grows its caches if needed and captures the decode graph if it has
-     * none for them. The session must hold at least one token. With several ranks all call this together.
+     * Makes a batch ready for {@link #replay}: grows its caches if needed and captures the decode graph if there is
+     * none for this set of sessions. Each session must hold at least one token. With several ranks all call this
+     * together.
      *
      * @param barrier shared by the ranks of a group, or {@code null}.
      */
-    void prepareGraph(Session session, java.util.concurrent.CyclicBarrier barrier) throws Exception {
-        long capacity = reserve(session);
-        if (session.graph == null) {
-            session.graphCapacity = capacity;
-            session.graph = Mistral5DecodeGraph.capture(this, session, embed.device(), barrier);
+    void prepareGraph(Session[] batch, java.util.concurrent.CyclicBarrier barrier) throws Exception {
+        for (Session session : batch) {
+            reserve(session);
+        }
+        List<Session> key = ordered(batch);
+        if (graph(key) == null) {
+            if (graphs.size() >= MAX_GRAPHS) {
+                var oldest = graphs.entrySet().iterator();
+                Captured dropped = oldest.next().getValue();
+                oldest.remove();
+                dropped.graph().close();
+            }
+            long[] capacities = key.stream().mapToLong(this::dsaCapacity).toArray();
+            Mistral5DecodeGraph graph = Mistral5DecodeGraph.capture(this, key.toArray(Session[]::new), embed.device(),
+                    barrier);
+            graphs.put(key, new Captured(graph, capacities));
         }
     }
 
-    /**
-     * Appends one token by replaying the session's graph; {@link #prepareGraph} must have run for this position.
-     *
-     * @return {@code [1, vocabulary]} float32 logits; the caller owns the tensor.
-     */
     Tensor replay(int token, Session session) {
-        Tensor logits = session.graph.replay(token, session.length);
-        advance(session);
-        return logits;
+        return replay(new int[]{token}, new Session[]{session});
     }
 
-    /** The normalized hidden state {@code [1, dim]} of the last replay, a view of the graph's buffer. */
+    /**
+     * Appends one token to each sequence by replaying the batch's graph; {@link #prepareGraph} must have run for
+     * these positions.
+     *
+     * @return {@code [batch, vocabulary]} float32 logits in the order of {@code batch}; the caller owns the tensor.
+     */
+    Tensor replay(int[] tokens, Session[] batch) {
+        List<Session> key = ordered(batch);
+        long[] ids = new long[batch.length];
+        long[] positions = new long[batch.length];
+        long[] rows = new long[batch.length];
+        boolean reordered = false;
+        for (int i = 0; i < batch.length; i++) {
+            int row = key.indexOf(batch[i]);
+            rows[i] = row;
+            ids[row] = tokens[i];
+            positions[row] = batch[i].length;
+            reordered |= row != i;
+        }
+        Tensor logits = graphs.get(key).graph().replay(ids, positions);
+        for (Session session : batch) {
+            advance(session);
+        }
+        if (!reordered) {
+            return logits;
+        }
+        try (logits; Tensor index = Tensor.of(rows, rows.length).to(logits.device())) {
+            return smile.torch.Aten.one("aten::index_select", logits, 0L, index);
+        }
+    }
+
+    /** The normalized hidden state {@code [1, dim]} of a session's last replay alone, a view of the graph's buffer. */
     Tensor replayedHidden(Session session) {
-        return session.graph.hidden();
+        return graphs.get(List.of(session)).graph().hidden();
     }
 
-    /** The step a graph captures: {@code {hidden, logits}} of the token in {@code ids} at position {@code at}. */
     Tensor[] step(Tensor ids, Tensor at, Session session) {
+        return step(ids, at, new Session[]{session});
+    }
+
+    /** The step a graph captures: {@code {hidden, logits}} of the tokens in {@code ids} at the positions {@code at}. */
+    Tensor[] step(Tensor ids, Tensor at, Session[] batch) {
         return scopedAll(() -> {
-            Tensor hidden = run(ids, session, at, null);
+            Tensor hidden = run(ids, batch, at, null);
             return new Tensor[]{hidden, logits(hidden)};
         });
     }
@@ -436,6 +556,8 @@ public final class Mistral5Model implements AutoCloseable {
 
     @Override
     public void close() throws IOException {
+        graphs.values().forEach(c -> c.graph().close());
+        graphs.clear();
         all.forEach(Session::free);
         all.clear();
         idle.clear();

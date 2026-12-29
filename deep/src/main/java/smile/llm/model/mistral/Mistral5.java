@@ -37,7 +37,7 @@ import smile.torch.Aten;
 
 /**
  * Mistral 5 Flash behind the chat and engine interfaces: text in, text out, tensor and expert parallel over the given
- * GPUs with one thread per GPU. Requests of a batched step are decoded one after another; there is no prefix reuse,
+ * GPUs with one thread per GPU. The requests of a decode step run as one batch; there is no prefix reuse,
  * speculative decoding or image input yet.
  *
  * @author Haifeng Li
@@ -396,44 +396,34 @@ public final class Mistral5 implements LanguageModel, ModelExecutor, AutoCloseab
                         + ", not " + positions[i]);
             }
         }
-        boolean[] captured = new boolean[batch.length];
-        for (int i = 0; i < batch.length; i++) {
-            captured[i] = prepareGraph(batch[i]);
-        }
+        boolean captured = prepareGraph(batch);
         return onRanks(rank -> {
-            Tensor[] rows = new Tensor[batch.length];
-            for (int i = 0; i < batch.length; i++) {
-                if (captured[i]) {
-                    rows[i] = replicas[rank].replay(lastTokens[i], batch[i][rank]);
-                    continue;
-                }
-                try (Tensor hidden = replicas[rank].forward(new int[]{lastTokens[i]}, batch[i][rank], null)) {
-                    rows[i] = replicas[rank].logits(hidden);
-                }
+            Mistral5Model.Session[] mine = new Mistral5Model.Session[batch.length];
+            Arrays.setAll(mine, i -> batch[i][rank]);
+            if (captured) {
+                return replicas[rank].replay(lastTokens, mine);
             }
-            if (rows.length == 1) {
-                return rows[0];
+            try (Tensor hidden = replicas[rank].forward(lastTokens, mine)) {
+                return replicas[rank].logits(hidden);
             }
-            Tensor all = Aten.one("aten::cat", rows, 0L);
-            for (Tensor row : rows) {
-                row.close();
-            }
-            return all;
         });
     }
 
     /**
-     * Readies the decode graph of a request on every rank. All ranks must take the same path, or the collectives of
+     * Readies the decode graph of a batch on every rank. All ranks must take the same path, or the collectives of
      * those that replay would wait for those that do not: one failure turns graphs off for this model.
      */
-    private boolean prepareGraph(Mistral5Model.Session[] s) {
-        if (graphsFailed || s[0].length() == 0 || !replicas[0].supportsGraph()) {
+    private boolean prepareGraph(Mistral5Model.Session[][] batch) {
+        boolean empty = Arrays.stream(batch).anyMatch(s -> s[0].length() == 0);
+        if (graphsFailed || empty || !replicas[0].supportsGraph()) {
             return false;
         }
         var barrier = group == null ? null : new CyclicBarrier(workers.length);
         boolean failed = onAllRanks(rank -> {
             try {
-                replicas[rank].prepareGraph(s[rank], barrier);
+                Mistral5Model.Session[] mine = new Mistral5Model.Session[batch.length];
+                Arrays.setAll(mine, i -> batch[i][rank]);
+                replicas[rank].prepareGraph(mine, barrier);
                 return true;
             } catch (Mistral5DecodeGraph.CaptureFailure e) {
                 logger.warn("Mistral 5 decode graph capture failed on rank {}; decoding without graphs", rank, e);
