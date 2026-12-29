@@ -76,4 +76,31 @@ class StreamingReasoningSplitterTest {
         assertEquals("still thinking</th", r[0]);
         assertEquals("", r[1]);
     }
+
+    private static String join(java.util.List<StreamingReasoningSplitter.Piece> pieces, boolean reasoning) {
+        return pieces.stream().filter(x -> x.reasoning() == reasoning).map(StreamingReasoningSplitter.Piece::text)
+                .collect(java.util.stream.Collectors.joining());
+    }
+
+    @org.junit.jupiter.api.Test
+    public void testGivenReplyOpensReasoningWhenSplitThenTagsAreCut() {
+        var splitter = StreamingReasoningSplitter.mayOpenReasoning();
+        var pieces = new java.util.ArrayList<StreamingReasoningSplitter.Piece>();
+        for (String chunk : new String[]{"<th", "ink>because", "</thi", "nk>\n\nParis"}) {
+            pieces.addAll(splitter.push(chunk));
+        }
+        pieces.addAll(splitter.finish());
+        org.junit.jupiter.api.Assertions.assertEquals("because", join(pieces, true));
+        org.junit.jupiter.api.Assertions.assertEquals("Paris", join(pieces, false));
+    }
+
+    @org.junit.jupiter.api.Test
+    public void testGivenReplyWithoutOpenerWhenSplitThenAllIsAnswer() {
+        var splitter = StreamingReasoningSplitter.mayOpenReasoning();
+        var pieces = new java.util.ArrayList<>(splitter.push("<t"));
+        pieces.addAll(splitter.push("able> is HTML"));
+        pieces.addAll(splitter.finish());
+        org.junit.jupiter.api.Assertions.assertEquals("<table> is HTML", join(pieces, false));
+        org.junit.jupiter.api.Assertions.assertEquals("", join(pieces, true));
+    }
 }

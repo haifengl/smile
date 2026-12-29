@@ -31,9 +31,12 @@ final class StreamingReasoningSplitter {
     record Piece(boolean reasoning, String text) { }
 
     private static final String END = "</think>";
+    private static final String BEGIN = "<think>";
     private boolean reasoning;
     private boolean answerStarted;
     private String held = "";
+    /** Still waiting to see whether the reply opens a reasoning block itself. */
+    private boolean opening;
 
     /**
      * Creates a splitter.
@@ -46,6 +49,18 @@ final class StreamingReasoningSplitter {
     }
 
     /**
+     * Creates a splitter for a model that may or may not open its reply with {@code <think>}: with the tag, the reply
+     * starts in reasoning (and the tag is cut); without it, everything is the answer.
+     *
+     * @return the splitter.
+     */
+    static StreamingReasoningSplitter mayOpenReasoning() {
+        var splitter = new StreamingReasoningSplitter(false);
+        splitter.opening = true;
+        return splitter;
+    }
+
+    /**
      * Takes the next chunk of text.
      *
      * @param chunk the text.
@@ -55,6 +70,18 @@ final class StreamingReasoningSplitter {
         List<Piece> out = new ArrayList<>(2);
         String text = held + chunk;
         held = "";
+        if (opening) {
+            if (text.length() < BEGIN.length() && BEGIN.startsWith(text)) {
+                held = text;
+                return out;
+            }
+            opening = false;
+            if (text.startsWith(BEGIN)) {
+                reasoning = true;
+                answerStarted = false;
+                text = text.substring(BEGIN.length());
+            }
+        }
         if (reasoning) {
             int i = text.indexOf(END);
             if (i < 0) {
@@ -98,8 +125,8 @@ final class StreamingReasoningSplitter {
      */
     List<Piece> finish() {
         List<Piece> out = new ArrayList<>(1);
-        if (reasoning && !held.isEmpty()) {
-            out.add(new Piece(true, held));
+        if ((reasoning || opening) && !held.isEmpty()) {
+            out.add(new Piece(reasoning, held));
         }
         held = "";
         return out;

@@ -51,6 +51,9 @@
 #include <cstdio>
 #include <stdexcept>
 #include <string>
+#include <thread>
+#include <memory>
+#include <chrono>
 #include <vector>
 #include <unordered_map>
 #include <unordered_set>
@@ -3339,6 +3342,39 @@ void smile_nccl_comm_free(ST_NcclComm comm) {
 #endif
 }
 
+int smile_nccl_comm_abort(ST_NcclComm comm) {
+#ifndef USE_NCCL
+    (void)comm;
+    set_error("smile_torch was built without NCCL");
+    return -1;
+#else
+    if (!comm) {
+        set_error("smile_nccl_comm_abort: null communicator");
+        return -1;
+    }
+    // One thread per rank, so that no abort waits for another. The threads are detached: with NCCL 2.32 the abort of a
+    // rank that never joined the collective the others wait in can fail to return, after those of the waiting ranks
+    // have returned and released their kernels. Such a thread is left behind.
+    auto pending = std::make_shared<std::atomic<int>>(0);
+    for (int i = 0; i < comm->nRanks; i++) {
+        ncclComm_t c = comm->comms[i];
+        comm->comms[i] = nullptr;
+        if (c) {
+            pending->fetch_add(1);
+            std::thread([c, pending]() {
+                ncclCommAbort(c);
+                pending->fetch_sub(1);
+            }).detach();
+        }
+    }
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(10);
+    while (pending->load() > 0 && std::chrono::steady_clock::now() < deadline) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    }
+    return 0;
+#endif
+}
+
 #ifdef USE_NCCL
 static ncclDataType_t to_nccl_dtype(c10::ScalarType dt) {
     switch (dt) {
@@ -3365,6 +3401,10 @@ int smile_nccl_all_reduce_sum(ST_NcclComm comm, int rank, ST_Tensor local) {
     }
     if (rank < 0 || rank >= comm->nRanks) {
         set_error("smile_nccl_all_reduce_sum: rank out of range");
+        return -1;
+    }
+    if (!comm->comms[rank]) {
+        set_error("smile_nccl_all_reduce_sum: the communicator was aborted");
         return -1;
     }
     ST_TRY_BEGIN
@@ -3406,6 +3446,10 @@ int smile_nccl_broadcast(ST_NcclComm comm, int rank, int root, ST_Tensor local) 
     }
     if (rank < 0 || rank >= comm->nRanks || root < 0 || root >= comm->worldSize) {
         set_error("smile_nccl_broadcast: rank/root out of range");
+        return -1;
+    }
+    if (!comm->comms[rank]) {
+        set_error("smile_nccl_broadcast: the communicator was aborted");
         return -1;
     }
     ST_TRY_BEGIN

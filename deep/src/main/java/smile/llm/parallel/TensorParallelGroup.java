@@ -304,6 +304,20 @@ public final class TensorParallelGroup implements AutoCloseable {
         Native.tpBroadcast(locals, root);
     }
 
+    /**
+     * Releases ranks that wait in a collective for a rank that failed. Collectives fail from then on: the group is
+     * only good for {@link #close()}.
+     *
+     * @return whether waiting ranks could be released.
+     */
+    public boolean abort() {
+        if (closed) {
+            return false;
+        }
+        allReduceBarrier.reset();
+        return ncclComm != null && Native.ncclCommAbort(ncclComm);
+    }
+
     @Override
     public void close() {
         if (closed) {

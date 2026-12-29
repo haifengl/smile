@@ -62,9 +62,21 @@ public final class DeepSeekCheckpoint implements AutoCloseable {
      * @throws IOException if the index cannot be read.
      */
     public DeepSeekCheckpoint(Path dir) throws IOException {
+        this(dir, "model.safetensors.index.json");
+    }
+
+    /**
+     * Opens a sharded safetensors checkpoint whose index file has another name (e.g. Mistral's
+     * {@code consolidated.safetensors.index.json}).
+     *
+     * @param dir       the checkpoint directory.
+     * @param indexFile the index file name in {@code dir}.
+     * @throws IOException if the index cannot be read.
+     */
+    public DeepSeekCheckpoint(Path dir, String indexFile) throws IOException {
         this.dir = dir;
         ObjectMapper mapper = new ObjectMapper();
-        JsonNode map = mapper.readTree(dir.resolve("model.safetensors.index.json").toFile()).get("weight_map");
+        JsonNode map = mapper.readTree(dir.resolve(indexFile).toFile()).get("weight_map");
         for (var e : map.properties()) {
             index.put(e.getKey(), e.getValue().asString());
         }
@@ -149,14 +161,16 @@ public final class DeepSeekCheckpoint implements AutoCloseable {
                 throw new IOException(name + ": payload " + length + " bytes, tensor " + Native.nbytes(t));
             }
             MemorySegment dst = MemorySegment.ofAddress(Native.dataPtr(t).address()).reinterpret(length);
-            ByteBuffer buf = dst.asByteBuffer();
             long pos = s.dataStart() + e.begin();
-            while (buf.hasRemaining()) {
-                int n = s.channel().read(buf, pos);
-                if (n < 0) {
-                    throw new IOException("unexpected end of file reading " + name);
+            for (long done = 0; done < length; done += 1 << 30) {     // a ByteBuffer holds less than 2 GiB
+                ByteBuffer buf = dst.asSlice(done, Math.min(1 << 30, length - done)).asByteBuffer();
+                while (buf.hasRemaining()) {
+                    int n = s.channel().read(buf, pos);
+                    if (n < 0) {
+                        throw new IOException("unexpected end of file reading " + name);
+                    }
+                    pos += n;
                 }
-                pos += n;
             }
             return t;
         } catch (IOException e) {

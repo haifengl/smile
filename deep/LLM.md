@@ -797,6 +797,39 @@ llama.generate(prompt, 200, 0.8, 0.95, false, 0L, listener);
 
 ---
 
+## Mistral 5 Flash (`smile.llm.model.mistral`)
+
+Research and testing only: the model is under the Mistral 5 Ecosystem Open-Weight licence, which needs a separate
+agreement with Mistral for production use by larger organisations. Plan, design and measurements:
+`halo/docs/design/llm/MISTRAL5.md`.
+
+- **Checkpoint:** Mistral's own layout (`params.json`, `tekken.json`, `consolidated-*.safetensors`); there is no `config.json`.
+- **Architecture:** 52 blocks on 3 wide residual streams; 40 linear-attention ("GDP") and 12 sparse-attention ("DSA")
+  mixers; dense clamped squared-ReLU or a 512-expert MoE working in a 1536-wide latent space.
+- **Parallelism:** one thread per GPU; GDP and DSA heads, dense and shared-expert widths and the output matrix are
+  sharded, routed experts are owned 64 per rank. Tested with 8 x A100-80GB.
+- **Kernels on A100:** routed experts run on the Marlin MoE kernel in NVFP4 (converted at load; scales more than 14
+  powers of two below a matrix's largest become zero, which stays within the model's bf16 noise); GDP uses the gated
+  delta rule kernel of the Gated DeltaNet models, one kernel step per Householder update. Everything else is bf16.
+  `SMILE_MISTRAL_REFERENCE_MOE`, `_GDP`, `_DSA` `=1` select the reference paths.
+- **Accuracy:** against a PyTorch transcription of Mistral's implementation (`deep/tools/mistral5_oracle.py`), top-1
+  agreement 98.7-99.0 % on 2,901 positions of raw text, which is the agreement of the reference with itself when only
+  the prefill length changes. Compare on raw text or assistant turns: inside a user turn the model amplifies single
+  rounding steps.
+- **Decode CUDA graphs** (on by default, `SMILE_DECODE_CUDA_GRAPH=0` disables): each session's single-token step is one
+  graph per rank, captured again only when its sparse-attention caches double (from 4,096 positions). The caches are
+  preallocated in bfloat16, which holds the fp8 values exactly; closed sessions are reused with their graphs. The model
+  warms up at load, because the first replay in a process takes about 14 s. A replay is bit-identical to eager decoding.
+  That needs the sparse layers to attend to the selected positions in position order: the last bits of a score depend
+  on the shape of the product, and in score order two near ties would swap, which the model amplifies.
+- **A failed GPU rank:** the other ranks, waiting for it in a collective, are released after 10 s by aborting the NCCL
+  communicator. The model then refuses requests until it is loaded again. With NCCL 2.32 the abort of the failed rank
+  itself may never return; its thread is left behind.
+- **Speed** (8 x A100-80GB, one request, 256 tokens over HTTP): 30 tok/s with graphs, 3.7 without. Concurrent requests
+  share that rate: 4 requests total 30 tok/s.
+- **Not yet:** prefix reuse, batched decode (requests of a step run one after another), MTP speculation, image input,
+  `min_p`.
+
 ## EmbeddingGemma 2 (`smile.embedding.model.gemma`)
 
 The text path of `google/embeddinggemma-2` behind `smile.embedding.EmbeddingModel`: a 24-layer bidirectional encoder without

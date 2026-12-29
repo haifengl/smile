@@ -115,7 +115,8 @@ public class ChatCompletionResource {
             }
             final boolean suppressContentDeltas = toolsRequested;
             final StreamingReasoningSplitter splitter = service.streamsReasoningFirst(request)
-                    ? new StreamingReasoningSplitter(true) : null;
+                    ? new StreamingReasoningSplitter(true)
+                    : service.repliesMayOpenReasoning() ? StreamingReasoningSplitter.mayOpenReasoning() : null;
             CompletableFuture<ChatCompletion> resultFuture = new CompletableFuture<>();
             SubmissionPublisher<String> publisher =
                     new SubmissionPublisher<>(Runnable::run, Flow.defaultBufferSize());

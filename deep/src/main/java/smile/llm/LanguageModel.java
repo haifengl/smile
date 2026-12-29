@@ -86,6 +86,16 @@ public interface LanguageModel {
     }
 
     /**
+     * Whether a reply may open a reasoning block itself, with a leading {@code <think>}, so that a stream should separate
+     * reasoning from the answer when it sees one.
+     *
+     * @return {@code true} for models whose reasoning opener is generated rather than part of the prompt.
+     */
+    default boolean repliesMayOpenReasoning() {
+        return false;
+    }
+
+    /**
      * Encodes a dialog with optional tool-calling options.
      *
      * <p>Default ignores {@code options} and delegates to {@link #encodeChat(Message...)}.
