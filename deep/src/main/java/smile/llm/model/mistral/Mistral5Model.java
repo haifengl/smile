@@ -24,6 +24,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import smile.deep.tensor.Device;
+import smile.deep.tensor.ScalarType;
 import smile.deep.tensor.Tensor;
 import smile.llm.model.deepseek.DeepSeekCheckpoint;
 import smile.llm.parallel.TensorParallelGroup;
@@ -37,12 +38,20 @@ import static smile.llm.model.mistral.Mx.*;
  * @author Haifeng Li
  */
 public final class Mistral5Model implements AutoCloseable {
-    /** A residual connection: per-stream read, write and retention logits. */
-    private record Connection(Tensor read, Tensor write, Tensor retention) {
-        static Connection of(DeepSeekCheckpoint ck, String prefix, Device device) {
-            return new Connection(weight(ck, prefix + ".reader.read_logit", device),
-                    weight(ck, prefix + ".writer.write_logit", device),
-                    weight(ck, prefix + ".writer.discount.retention_logit", device));
+    /**
+     * A residual connection: per stream, the factor of the read, and the gain and decay of the write, worked out from
+     * the logits at load.
+     */
+    private record Connection(Tensor factor, Tensor gain, Tensor decay) {
+        static Connection of(DeepSeekCheckpoint ck, String prefix, Mistral5ModelArgs args, Device device) {
+            return new Connection(factor(ck, prefix + ".reader.read_logit", device),
+                    scoped(() -> mul(sigmoid(f32(load(ck, prefix + ".writer.write_logit", device))), 2.0)),
+                    scoped(() -> add(mul(sigmoid(mul(f32(load(ck, prefix + ".writer.discount.retention_logit", device)),
+                            -1.0)), -args.maxForget()), 1.0)));
+        }
+
+        static Tensor factor(DeepSeekCheckpoint ck, String name, Device device) {
+            return scoped(() -> f32(bf16(sigmoid(f32(load(ck, name, device))))));
         }
     }
 
@@ -61,17 +70,17 @@ public final class Mistral5Model implements AutoCloseable {
             String p = "layers." + spec.mixerIndex();
             String f = "layers." + spec.ffnIndex();
             attentionNorm = weight(ck, p + ".attention_norm.weight", device);
-            attention = Connection.of(ck, p + ".attention_connection", device);
+            attention = Connection.of(ck, p + ".attention_connection", args, device);
             boolean linear = spec.mixer() == Mistral5ModelArgs.Mixer.GDP;
             gdp = linear ? new Mistral5Gdp(ck, p, args, device, par) : null;
             dsa = linear ? null : new Mistral5Dsa(ck, p, args, device, par);
             boolean any = spec.ffn() != Mistral5ModelArgs.FeedForward.NONE;
             ffnNorm = any ? weight(ck, f + ".ffn_norm.weight", device) : null;
-            ffn = any ? Connection.of(ck, f + ".ffn_connection", device) : null;
+            ffn = any ? Connection.of(ck, f + ".ffn_connection", args, device) : null;
             boolean experts = spec.ffn() == Mistral5ModelArgs.FeedForward.MOE;
             moe = experts ? new Mistral5Moe(ck, p, args, device, par) : null;
             shortcutNorm = experts ? weight(ck, p + ".shortcut_moe_pre_norm.weight", device) : null;
-            shortcutRead = experts ? weight(ck, p + ".shortcut_moe_reader.read_logit", device) : null;
+            shortcutRead = experts ? Connection.factor(ck, p + ".shortcut_moe_reader.read_logit", device) : null;
             boolean dense = spec.ffn() == Mistral5ModelArgs.FeedForward.DENSE;
             w1 = dense ? par.shard(ck, f + ".ffn.ffn.w1.weight", 0, device) : null;
             w2 = dense ? par.shard(ck, f + ".ffn.ffn.w2.weight", 1, device) : null;
@@ -85,7 +94,7 @@ public final class Mistral5Model implements AutoCloseable {
             // the routed experts read the streams the block received, not the ones the mixer has written to
             stage(null, streams);
             Tensor shortcut = moe != null ? read(streams, shortcutRead, shortcutNorm) : null;
-            Tensor x = read(streams, attention.read(), attentionNorm);
+            Tensor x = read(streams, attention.factor(), attentionNorm);
             stage("residual.read", x);
             Tensor y;
             if (gdp != null) {
@@ -101,7 +110,7 @@ public final class Mistral5Model implements AutoCloseable {
             streams = write(streams, y, attention);
             stage("residual.write", streams);
             if (ffn != null) {
-                Tensor h = read(streams, ffn.read(), ffnNorm);
+                Tensor h = read(streams, ffn.factor(), ffnNorm);
                 stage("residual.read", h);
                 Tensor update;
                 if (moe != null) {
@@ -128,6 +137,20 @@ public final class Mistral5Model implements AutoCloseable {
         private final int serial;
         private long length;
         private long capacity;
+        /** The draft cache; {@code null} without a drafter. */
+        private final Mistral5Dsa.State draft = drafter == null ? null : new Mistral5Dsa.State();
+        /**
+         * {@code [WINDOW, dim]}: the hidden states of the positions whose draft entries are not written yet. The next
+         * round of drafts writes them, with the tokens in {@code unwritten} and the next token.
+         */
+        private Tensor window;
+        /** The tokens at the positions of {@code window}'s rows but the first; {@code null} if drafting is off. */
+        private int[] unwritten;
+        /** The graph of a verify of a full window, and those of a round of drafts by the number of unwritten rows. */
+        private Captured verifyGraph;
+        private final Captured[] draftGraphs = new Captured[Mistral5.DRAFTS + 2];
+        /** The graphs that take back the end of a window, by the number of positions kept. */
+        private final Mistral5Graph[] rewindGraphs = new Mistral5Graph[Mistral5.DRAFTS + 1];
 
         private Session(AutoCloseable[] states, int serial) {
             this.states = states;
@@ -154,6 +177,10 @@ public final class Mistral5Model implements AutoCloseable {
                 }
             }
             length = 0;
+            if (draft != null) {
+                draft.reset();
+            }
+            unwritten = null;
             idle.push(this);
         }
 
@@ -165,6 +192,25 @@ public final class Mistral5Model implements AutoCloseable {
                 }
                 return mine;
             });
+            if (draft != null) {
+                draft.close();
+            }
+            if (verifyGraph != null) {
+                verifyGraph.graph().close();
+            }
+            for (Mistral5Graph g : rewindGraphs) {
+                if (g != null) {
+                    g.close();
+                }
+            }
+            for (Captured c : draftGraphs) {
+                if (c != null) {
+                    c.graph().close();
+                }
+            }
+            if (window != null) {
+                window.close();
+            }
             for (AutoCloseable s : states) {
                 try {
                     s.close();
@@ -175,9 +221,15 @@ public final class Mistral5Model implements AutoCloseable {
         }
     }
 
-    /** The decode graph of a set of sessions, valid while their caches keep these capacities. */
-    private record Captured(Mistral5DecodeGraph graph, long[] capacities) {
+    /** A graph, valid while the caches it addresses keep these capacities. */
+    private record Captured(Mistral5Graph graph, long[] capacities) {
     }
+
+    /**
+     * The positions a sequence may decode plainly before its draft cache is given up: their hidden states are kept, 11 MB
+     * per sequence, until the next round of drafts writes their entries.
+     */
+    private static final int WINDOW = 1024;
 
     /** Decode graphs kept, one per set of sessions; four sessions have fifteen sets. */
     private static final int MAX_GRAPHS = 16;
@@ -196,6 +248,7 @@ public final class Mistral5Model implements AutoCloseable {
     private final Block[] blocks;
     private final Mistral5Parallel par;
     private final Tensor embed, readout, norm, head;
+    private final Mistral5Drafter drafter;
 
     /**
      * Loads the model.
@@ -206,7 +259,7 @@ public final class Mistral5Model implements AutoCloseable {
      * @throws IOException if the checkpoint cannot be read.
      */
     public Mistral5Model(Path dir, int layers, Device... devices) throws IOException {
-        this(dir, layers, Mistral5Parallel.SINGLE, devices);
+        this(dir, layers, false, Mistral5Parallel.SINGLE, devices);
     }
 
     /**
@@ -220,10 +273,15 @@ public final class Mistral5Model implements AutoCloseable {
      * @throws IOException if the checkpoint cannot be read.
      */
     public Mistral5Model(Path dir, int layers, TensorParallelGroup group, int rank) throws IOException {
-        this(dir, layers, new Mistral5Parallel(group, rank, group.tpSize()), group.device(rank));
+        this(dir, layers, group, rank, false);
     }
 
-    private Mistral5Model(Path dir, int layers, Mistral5Parallel par, Device... devices) throws IOException {
+    /** As above; {@code draft} also loads the multi-token predictor. */
+    Mistral5Model(Path dir, int layers, TensorParallelGroup group, int rank, boolean draft) throws IOException {
+        this(dir, layers, draft, new Mistral5Parallel(group, rank, group.tpSize()), group.device(rank));
+    }
+
+    Mistral5Model(Path dir, int layers, boolean draft, Mistral5Parallel par, Device... devices) throws IOException {
         this.par = par;
         args = Mistral5ModelArgs.from(dir);
         ck = new DeepSeekCheckpoint(dir, "consolidated.safetensors.index.json");
@@ -237,9 +295,10 @@ public final class Mistral5Model implements AutoCloseable {
                 blocks[i] = new Block(args.blocks()[i], devices[i * devices.length / n]);
             }
             Device last = blocks[n - 1].device;
-            readout = weight(ck, "wide_residual_readout.read_logit", last);
+            readout = Connection.factor(ck, "wide_residual_readout.read_logit", last);
             norm = weight(ck, "norm.weight", last);
             head = scoped(() -> f32(par.chunk(ck.get("output.weight"), 0, last)));
+            drafter = draft ? new Mistral5Drafter(ck, args, last, par) : null;
             loaded = true;
         } finally {
             Mx.OWNED.remove();
@@ -310,6 +369,9 @@ public final class Mistral5Model implements AutoCloseable {
             for (Session session : batch) {
                 session.length++;
             }
+            for (int i = 0; i < batch.length; i++) {
+                defer(batch[i], tokens[i], hidden, i);
+            }
             return new Tensor[]{hidden};
         })[0];
     }
@@ -375,7 +437,7 @@ public final class Mistral5Model implements AutoCloseable {
     }
 
     /** {@code null}, or the graph of these sessions, dropped if a cache has grown since its capture. */
-    private Mistral5DecodeGraph graph(List<Session> key) {
+    private Mistral5Graph graph(List<Session> key) {
         Captured captured = graphs.get(key);
         if (captured == null) {
             return null;
@@ -424,8 +486,10 @@ public final class Mistral5Model implements AutoCloseable {
                 dropped.graph().close();
             }
             long[] capacities = key.stream().mapToLong(this::dsaCapacity).toArray();
-            Mistral5DecodeGraph graph = Mistral5DecodeGraph.capture(this, key.toArray(Session[]::new), embed.device(),
-                    barrier);
+            Session[] rows = key.toArray(Session[]::new);
+            Mistral5Graph graph = Mistral5Graph.capture(embed.device(), rows.length,
+                    key.stream().mapToLong(Session::length).toArray(), (ids, at) -> step(ids, at, rows),
+                    () -> save(rows), () -> restore(rows), barrier);
             graphs.put(key, new Captured(graph, capacities));
         }
     }
@@ -453,9 +517,11 @@ public final class Mistral5Model implements AutoCloseable {
             positions[row] = batch[i].length;
             reordered |= row != i;
         }
-        Tensor logits = graphs.get(key).graph().replay(ids, positions);
-        for (Session session : batch) {
-            advance(session);
+        Mistral5Graph graph = graphs.get(key).graph();
+        Tensor logits = graph.replay(ids, positions);
+        for (int i = 0; i < batch.length; i++) {
+            advance(batch[i]);
+            defer(batch[i], tokens[i], graph.output(0), (int) rows[i]);
         }
         if (!reordered) {
             return logits;
@@ -467,7 +533,7 @@ public final class Mistral5Model implements AutoCloseable {
 
     /** The normalized hidden state {@code [1, dim]} of a session's last replay alone, a view of the graph's buffer. */
     Tensor replayedHidden(Session session) {
-        return graphs.get(List.of(session)).graph().hidden();
+        return graphs.get(List.of(session)).graph().output(0);
     }
 
     Tensor[] step(Tensor ids, Tensor at, Session session) {
@@ -480,6 +546,18 @@ public final class Mistral5Model implements AutoCloseable {
             Tensor hidden = run(ids, batch, at, null);
             return new Tensor[]{hidden, logits(hidden)};
         });
+    }
+
+    private void save(Session[] batch) {
+        for (Session session : batch) {
+            save(session);
+        }
+    }
+
+    private void restore(Session[] batch) {
+        for (Session session : batch) {
+            restore(session);
+        }
     }
 
     /** Remembers the recurrent states so that the rehearsal before a capture can be undone. */
@@ -507,6 +585,319 @@ public final class Mistral5Model implements AutoCloseable {
             }
         }
         session.length++;
+    }
+
+    /** Whether the multi-token predictor is loaded. */
+    boolean hasDrafter() {
+        return drafter != null;
+    }
+
+    /**
+     * {@link #forward} of new positions of a sequence that also writes their draft entries, so that the sequence can
+     * be speculated.
+     */
+    Tensor prefill(int[] tokens, Session session) {
+        Tensor hidden = forward(tokens, session, null);
+        if (drafter != null) {
+            scopedAll(() -> {
+                absorb(tokens, hidden.to(embed.device()), session);
+                return new Tensor[0];
+            });
+        }
+        return hidden;
+    }
+
+    /**
+     * Writes the draft entries that new positions complete: the one that waited for {@code tokens[0]} and those of all
+     * but the last new position, which waits for the next token.
+     *
+     * @param tokens the tokens at the new positions.
+     * @param hidden {@code [T, dim]} their hidden states.
+     */
+    private void absorb(int[] tokens, Tensor hidden, Session session) {
+        int t = tokens.length;
+        boolean first = session.length == t;
+        if (!first && (session.unwritten == null || session.unwritten.length != 0)) {
+            return;                 // the sequence has decoded without the drafter: it cannot be speculated any more
+        }
+        if (session.window == null) {
+            session.window = keep(zeros(hidden.device(), WINDOW, hidden.size(1)).to(ScalarType.BFloat16));
+        }
+        int from = first ? 1 : 0;
+        if (t > from) {
+            int[] next = Arrays.copyOfRange(tokens, from, t);
+            Tensor states = first ? narrow(hidden, 0, 0, t - 1)
+                    : t == 1 ? narrow(session.window, 0, 0, 1)
+                    : cat(0, narrow(session.window, 0, 0, 1), narrow(hidden, 0, 0, t - 1));
+            Tensor ids = Tensor.of(next, next.length).to(embed.device());
+            drafter.forward(o("aten::index_select", embed, 0L, ids), states, session.draft, null);
+        }
+        smile.torch.Native.copy_(narrow(session.window, 0, 0, 1), narrow(hidden, 0, t - 1, 1));
+        session.unwritten = new int[0];
+    }
+
+    /**
+     * Keeps what the draft entry of a position decoded plainly needs: the token and, from row {@code row} of
+     * {@code hidden}, the hidden state. The next round of drafts writes it.
+     */
+    private void defer(Session session, int token, Tensor hidden, int row) {
+        int[] unwritten = session.unwritten;
+        if (unwritten == null) {
+            return;
+        }
+        if (unwritten.length + 1 >= WINDOW) {
+            session.unwritten = null;           // the sequence has left speculation for good
+            return;
+        }
+        try (Tensor to = narrow(session.window, 0, unwritten.length + 1, 1);
+             Tensor from = narrow(hidden, 0, row, 1)) {
+            smile.torch.Native.copy_(to, from);
+        }
+        session.unwritten = Arrays.copyOf(unwritten, unwritten.length + 1);
+        session.unwritten[unwritten.length] = token;
+    }
+
+    /** Writes all but the last of the unwritten entries, so that a round of drafts takes a single row. */
+    private void catchUp(Session session) {
+        int[] tokens = session.unwritten;
+        scopedAll(() -> {
+            Tensor ids = Tensor.of(tokens, tokens.length).to(embed.device());
+            drafter.forward(o("aten::index_select", embed, 0L, ids), narrow(session.window, 0, 0, tokens.length),
+                    session.draft, null);
+            Tensor last = o("aten::clone", narrow(session.window, 0, tokens.length, 1));
+            smile.torch.Native.copy_(narrow(session.window, 0, 0, 1), last);
+            return new Tensor[0];
+        });
+        session.unwritten = new int[0];
+    }
+
+    /** Whether the sequence's draft cache holds an entry for every position before those of the window. */
+    boolean canDraft(Session session) {
+        return drafter != null && session.unwritten != null
+                && session.draft.length() == session.length - session.unwritten.length - 1;
+    }
+
+    /** The tokens a round of drafts takes: those of the unwritten entries, the last of them the next token. */
+    private long[] draftTokens(Session session, int token) {
+        long[] ids = new long[session.unwritten.length + 1];
+        for (int i = 0; i < session.unwritten.length; i++) {
+            ids[i] = session.unwritten[i];
+        }
+        ids[ids.length - 1] = token;
+        return ids;
+    }
+
+    private static long[] range(long from, int count) {
+        long[] positions = new long[count];
+        Arrays.setAll(positions, i -> from + i);
+        return positions;
+    }
+
+    /**
+     * One round of drafts: writes the unwritten entries and the next token's, then drafts token after token.
+     *
+     * @param ids   {@code [rows]} from {@link #draftTokens}.
+     * @param at    {@code null}, or {@code [rows + depth - 1]} the positions of the entries the round writes.
+     * @return {@code {[depth]}}, the drafts.
+     */
+    private Tensor[] draftStep(Tensor ids, Tensor at, Session session, int depth) {
+        return scopedAll(() -> {
+            long rows = ids.size(0);
+            Tensor out = drafter.forward(o("aten::index_select", embed, 0L, ids),
+                    narrow(session.window, 0, 0, rows), session.draft, at == null ? null : narrow(at, 0, 0, rows));
+            Tensor hidden = narrow(out, 0, rows - 1, 1);
+            Tensor[] drafts = new Tensor[depth];
+            drafts[0] = o("aten::argmax", logits(hidden), -1L);
+            for (int i = 1; i < depth; i++) {
+                hidden = drafter.forward(o("aten::index_select", embed, 0L, drafts[i - 1]), hidden, session.draft,
+                        at == null ? null : narrow(at, 0, rows + i - 1, 1));
+                drafts[i] = o("aten::argmax", logits(hidden), -1L);
+            }
+            return new Tensor[]{cat(0, drafts)};
+        });
+    }
+
+    /** Whether a captured round of drafts takes {@code rows} rows and drafts {@code depth} tokens. */
+    private static boolean graphed(int rows, int depth) {
+        return depth == Mistral5.DRAFTS && rows <= Mistral5.DRAFTS + 1;    // as many as an accepted round leaves
+    }
+
+    private long[] speculationCapacities(Session session) {
+        return new long[]{dsaCapacity(session), session.draft.capacity()};
+    }
+
+    /** {@code captured} if its graph still addresses the session's caches, else {@code null}, the graph closed. */
+    private Captured valid(Captured captured, Session session) {
+        if (captured != null && !Arrays.equals(captured.capacities(), speculationCapacities(session))) {
+            captured.graph().close();
+            return null;
+        }
+        return captured;
+    }
+
+    /**
+     * Makes room in both caches for a round of {@code depth} drafts and captures the graphs the round needs, if the
+     * round is one that is captured. With several ranks all call this together.
+     *
+     * @return whether the round runs on graphs.
+     */
+    boolean prepareSpeculation(Session session, int depth, java.util.concurrent.CyclicBarrier barrier)
+            throws Exception {
+        for (int i = 0; i < blocks.length; i++) {
+            if (blocks[i].dsa != null) {
+                blocks[i].dsa.reserve((Mistral5Dsa.State) session.states[i], session.length + depth + 1);
+                session.capacity = ((Mistral5Dsa.State) session.states[i]).capacity();
+            }
+        }
+        drafter.reserve(session.draft, session.length + depth + 1);
+        // the entries of an accepted round go with the next one; those of plain steps are written first
+        if (session.unwritten.length > Mistral5.DRAFTS) {
+            catchUp(session);
+        }
+        int rows = session.unwritten.length + 1;
+        if (!graphed(rows, depth) || barrier == null && par.world() > 1 || !supportsGraph()) {
+            return false;
+        }
+        Session[] one = {session};
+        session.draftGraphs[rows] = valid(session.draftGraphs[rows], session);
+        if (session.draftGraphs[rows] == null) {
+            Mistral5Graph graph = Mistral5Graph.capture(embed.device(), rows,
+                    range(session.draft.length(), rows + depth - 1),
+                    (ids, at) -> draftStep(ids, at, session, depth), () -> {
+                    }, () -> {
+                    }, barrier);
+            session.draftGraphs[rows] = new Captured(graph, speculationCapacities(session));
+        }
+        session.verifyGraph = valid(session.verifyGraph, session);
+        if (session.verifyGraph == null) {
+            // a rehearsal of a verify writes rows of the window that the draft of this round still has to read
+            Tensor window = o("aten::clone", session.window);
+            try {
+                Mistral5Graph graph = Mistral5Graph.capture(embed.device(), depth + 1,
+                        range(session.length, depth + 1), (ids, at) -> verifyStep(ids, at, session),
+                        () -> save(one), () -> {
+                            restore(one);
+                            smile.torch.Native.copy_(session.window, window);
+                        }, barrier);
+                session.verifyGraph = new Captured(graph, speculationCapacities(session));
+            } finally {
+                window.close();
+            }
+        }
+        return true;
+    }
+
+    /**
+     * Drafts the tokens after {@code token}, the next token of the sequence. It writes the draft entries up to the last
+     * position, which {@code token} completes; the entries of the further drafts are dropped again.
+     *
+     * @param graph whether {@link #prepareSpeculation} returned true for this round.
+     * @return {@code depth} drafts.
+     */
+    int[] draft(int token, Session session, int depth, boolean graph) {
+        long[] tokens = draftTokens(session, token);
+        long entries = session.draft.length();
+        Tensor drafts;
+        if (graph) {
+            drafts = session.draftGraphs[tokens.length].graph()
+                    .replay(tokens, range(entries, tokens.length + depth - 1));
+        } else {
+            try (Tensor ids = Tensor.of(tokens, tokens.length).to(embed.device())) {
+                drafts = draftStep(ids, null, session, depth)[0];
+            }
+        }
+        session.draft.truncate(entries + tokens.length);
+        try (drafts; Tensor host = drafts.to(Device.CPU())) {
+            return Arrays.stream(host.longArray()).mapToInt(Math::toIntExact).toArray();
+        }
+    }
+
+    /** The target over the next token and its drafts: {@code {logits}}; the hidden states go to the window. */
+    private Tensor[] verifyStep(Tensor ids, Tensor at, Session session) {
+        for (AutoCloseable s : session.states) {
+            if (s instanceof Mistral5Gdp.State gdp) {
+                gdp.record();
+            }
+        }
+        return scopedAll(() -> {
+            Tensor hidden = run(ids, new Session[]{session}, at, null);
+            smile.torch.Native.copy_(narrow(session.window, 0, 0, hidden.size(0)), hidden);
+            return new Tensor[]{logits(hidden)};
+        });
+    }
+
+    /**
+     * Appends the next token and its drafts, keeping what {@link #accept} needs to take some back.
+     *
+     * @return {@code [T, vocabulary]} float32 logits; the caller owns the tensor.
+     */
+    Tensor verify(int[] tokens, Session session, boolean graph) {
+        Tensor logits;
+        if (graph) {
+            long[] ids = Arrays.stream(tokens).asLongStream().toArray();
+            logits = session.verifyGraph.graph().replay(ids, range(session.length, tokens.length));
+            for (AutoCloseable s : session.states) {
+                if (s instanceof Mistral5Dsa.State dsa) {
+                    dsa.advance(tokens.length);
+                }
+            }
+        } else {
+            try (Tensor ids = Tensor.of(tokens, tokens.length).to(embed.device())) {
+                logits = verifyStep(ids, null, session)[0];
+            }
+        }
+        session.length += tokens.length;
+        return logits;
+    }
+
+    /**
+     * Keeps the first {@code kept} positions of the last {@link #verify} and takes back the others.
+     *
+     * @param tokens the verified tokens.
+     * @param kept   how many to keep, at least one: the next token itself is always right.
+     * @param graph  whether {@link #prepareSpeculation} returned true for this round.
+     */
+    void accept(int[] tokens, int kept, Session session, boolean graph) throws Exception {
+        int extra = tokens.length - kept;
+        if (extra > 0) {
+            rewind(session, kept, graph);
+            for (AutoCloseable s : session.states) {
+                if (s instanceof Mistral5Dsa.State dsa) {
+                    dsa.truncate(dsa.length() - extra);
+                }
+            }
+            session.length -= extra;
+        }
+        // the entry of the next token was written by the draft; the accepted ones are written again, truly
+        session.unwritten = Arrays.copyOfRange(tokens, 1, kept);
+    }
+
+    /** Brings the recurrent states back to the first {@code kept} positions of the recorded window. */
+    private void rewind(Session session, int kept, boolean graph) throws Exception {
+        if (graph && kept <= Mistral5.DRAFTS) {
+            if (session.rewindGraphs[kept] == null) {
+                Session[] one = {session};
+                // the step has no collectives, so a rank captures on its own
+                session.rewindGraphs[kept] = Mistral5Graph.capture(embed.device(), 1, new long[1], (ids, at) -> {
+                    rewindStep(session, kept);
+                    return new Tensor[]{o("aten::clone", at)};
+                }, () -> save(one), () -> restore(one), null);
+            }
+            session.rewindGraphs[kept].replay(new long[1], new long[1]).close();
+        } else {
+            rewindStep(session, kept);
+        }
+    }
+
+    private void rewindStep(Session session, int kept) {
+        scopedAll(() -> {
+            for (int i = 0; i < blocks.length; i++) {
+                if (session.states[i] instanceof Mistral5Gdp.State gdp) {
+                    blocks[i].gdp.rewind(gdp, kept);
+                }
+            }
+            return new Tensor[0];
+        });
     }
 
     /**
@@ -537,8 +928,13 @@ public final class Mistral5Model implements AutoCloseable {
     }
 
     /** The mixture of the streams picked by a read, normalized. */
-    private Tensor read(Tensor streams, Tensor logit, Tensor weight) {
-        Tensor factor = f32(bf16(sigmoid(f32(logit))));
+    private Tensor read(Tensor streams, Tensor factor, Tensor weight) {
+        if (FUSED) {
+            Tensor fused = smile.torch.Native.mistralStreamRead(streams, factor, weight, args.normEps());
+            if (fused != null) {
+                return fused;
+            }
+        }
         Tensor s = reshape(f32(streams), -1, args.streams(), args.dim());
         Tensor mix = o("aten::sum.dim_IntList", mul(s, reshape(factor, 1, args.streams(), 1)), new long[]{1}, false);
         return rms(mix, weight, args.normEps());
@@ -546,11 +942,15 @@ public final class Mistral5Model implements AutoCloseable {
 
     /** Decays every stream a little and adds the update to each with its own gain. */
     private Tensor write(Tensor streams, Tensor update, Connection c) {
-        Tensor gain = mul(sigmoid(f32(c.write())), 2.0);
-        Tensor keepRate = add(mul(sigmoid(mul(f32(c.retention()), -1.0)), -args.maxForget()), 1.0);
+        if (FUSED) {
+            Tensor fused = smile.torch.Native.mistralStreamWrite(streams, update, c.gain(), c.decay());
+            if (fused != null) {
+                return fused;
+            }
+        }
         Tensor s = reshape(f32(streams), -1, args.streams(), args.dim());
-        Tensor next = add(mul(s, reshape(keepRate, 1, args.streams(), 1)),
-                mul(unsqueeze(f32(update), 1), reshape(gain, 1, args.streams(), 1)));
+        Tensor next = add(mul(s, reshape(c.decay(), 1, args.streams(), 1)),
+                mul(unsqueeze(f32(update), 1), reshape(c.gain(), 1, args.streams(), 1)));
         return bf16(reshape(next, streams.shape()));
     }
 

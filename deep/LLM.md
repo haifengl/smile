@@ -812,6 +812,17 @@ agreement with Mistral for production use by larger organisations. Plan, design 
   powers of two below a matrix's largest become zero, which stays within the model's bf16 noise); GDP uses the gated
   delta rule kernel of the Gated DeltaNet models, one kernel step per Householder update. Everything else is bf16.
   `SMILE_MISTRAL_REFERENCE_MOE`, `_GDP`, `_DSA` `=1` select the reference paths.
+- **Fused kernels** (`smile_mistral_ops.cu`): the reads and writes of the residual streams, the clamped activation, fp8
+  quantization, and the input, gates and output of linear attention each take one launch instead of a chain of small
+  operations. `Mistral5OpsTest` compares them with the chains; `SMILE_MISTRAL_REFERENCE_OPS=1` selects the chains.
+- **Speculative decoding** (`smile.chat.speculative`, on by default): the checkpoint's multi-token predictor, one
+  sparse-attention and MoE layer, drafts 3 tokens and the target verifies them in one 4-position pass. The target
+  samples; a draft is kept while it is what was sampled, so sampled output keeps its distribution. Linear-attention
+  state cannot run backwards: after a rejected draft the recurrence runs again over the accepted positions from the
+  state before the pass. Drafting, verify and that rollback are CUDA graphs. The engine speculates only while one
+  request decodes; others join the batched decode graph, and a request keeps the hidden states of up to 1,023 plain
+  steps so that it can draft again afterwards. Per round 1.3 to 2.8 drafts were accepted on the test prompts.
+  `Mistral5SpeculationTest` checks a speculating request against plain decoding.
 - **Accuracy:** against a PyTorch transcription of Mistral's implementation (`deep/tools/mistral5_oracle.py`), top-1
   agreement 98.7-99.0 % on 2,901 positions of raw text, which is the agreement of the reference with itself when only
   the prefill length changes. Compare on raw text or assistant turns: inside a user turn the model amplifies single
@@ -828,10 +839,10 @@ agreement with Mistral for production use by larger organisations. Plan, design 
 - **A failed GPU rank:** the other ranks, waiting for it in a collective, are released after 10 s by aborting the NCCL
   communicator. The model then refuses requests until it is loaded again. With NCCL 2.32 the abort of the failed rank
   itself may never return; its thread is left behind.
-- **Speed** (8 x A100-80GB, over HTTP): one request 30 tok/s with graphs, 3.7 without; 2 concurrent requests total
-  35-40 tok/s, 4 total 70-75, 8 (`smile.chat.max-batch-size=8`) about 110. With requests of different lengths coming
-  and going, new sets are captured and 8 slots total 75-95.
-- **Not yet:** prefix reuse, MTP speculation, image input, `min_p`.
+- **Speed** (8 x A100-80GB, over HTTP, 3 drafts): one request 48-77 tok/s, 38-40 without speculation, under 4 without
+  CUDA graphs. 2 concurrent requests total about 55 tok/s, 4 total 85-95, 8
+  (`smile.chat.max-batch-size=8`) 125-130.
+- **Not yet:** prefix reuse, image input, `min_p`.
 
 ## EmbeddingGemma 2 (`smile.embedding.model.gemma`)
 

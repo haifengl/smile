@@ -404,9 +404,16 @@ public class ChatService implements OpenAiModelContributor {
             // As for the models below: a checkpoint without MTP weights (such as MiniCPM-OCR) must not flag its requests,
             // which would then decode one at a time.
             this.speculative = config.speculative() && qwen.isSpeculativeEnabled();
-        } else if (model instanceof smile.llm.model.llama.Llama || model instanceof smile.llm.model.mistral.Mistral5) {
-            // no drafts: a request flagged speculative would leave the batched decode path and run alone
+        } else if (model instanceof smile.llm.model.llama.Llama) {
             this.speculative = false;
+        } else if (model instanceof smile.llm.model.mistral.Mistral5 mistral) {
+            // a request is only flagged speculative when the predictor is loaded: a flagged request leaves the batched
+            // decode path
+            this.speculative = config.speculative() && mistral.hasDrafter();
+            if (this.speculative) {
+                this.speculativeTokens = config.speculativeTokens() > 0 ? Math.min(config.speculativeTokens(), 3) : 3;
+                logger.infof("MTP speculative decoding enabled for Mistral 5 (drafts=%d)", this.speculativeTokens);
+            }
         } else if (model instanceof smile.llm.model.deepseek.DeepSeek deepseek) {
             // DSpark draft head (mtp.* tensors): requests are only flagged speculative when it is loaded, because a flagged
             // request without a draft would leave the batched decode path and run one plain step at a time.
@@ -705,6 +712,8 @@ public class ChatService implements OpenAiModelContributor {
             return Math.min(4, batch);          // one A100: x1.5 (chat, code) / x1.14 (prose) for one request, x1.2 / x0.93 at 4; a cap below the batch size leaves a mixed cohort that is slower than either mode
         } else if (model instanceof smile.llm.model.inkling.InklingTp) {
             return Math.min(8, batch);          // verify + draft graphs are captured for up to 8 requests per round
+        } else if (model instanceof smile.llm.model.mistral.Mistral5) {
+            return 1;                           // one request drafts; the batched decode graph is faster for two or more
         } else if (model instanceof smile.llm.model.qwen4.Qwen4) {
             return 1;                           // x1.35 for one request; the batched decode graph is faster for two or more
         } else if (model instanceof smile.llm.model.glm.Glm) {
@@ -1351,7 +1360,7 @@ public class ChatService implements OpenAiModelContributor {
             byte[] devices = parallelConfig(config).devices();
             logger.infof("Loading Mistral 5 from %s on %d device(s)", localPath, devices.length);
             return smile.llm.model.mistral.Mistral5.build(localPath.toString(), 0, config.maxSeqLen(), devices,
-                    Math.max(1, config.maxBatchSize()));
+                    Math.max(1, config.maxBatchSize()), config.speculative());
         }
         if (isMiniMaxCheckpoint(localPath)) {
             return buildMiniMax(localPath.toString(), config, memFraction, pageSize);

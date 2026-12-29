@@ -34,7 +34,7 @@ public class Mistral5RecoveryTest {
         for (int i = 0; i < gpus; i++) {
             devices[i] = (byte) i;
         }
-        return Mistral5.build(dir.toString(), LAYERS, 4096, devices, 2);
+        return Mistral5.build(dir.toString(), LAYERS, 4096, devices, 2, false);
     }
 
     private static int generate(Mistral5 model) {

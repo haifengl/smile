@@ -248,6 +248,7 @@ if(SMILE_TORCH_CUDA_ENABLED AND USE_MARLIN_FP8)
         smile_marlin_moe_fp8.cu
         smile_mxfp8_convert.cu
         smile_minimax_ops.cu
+        smile_mistral_ops.cu
         smile_deepseek_ops.cu
         smile_glm_ops.cu
         smile_inkling_ops.cu

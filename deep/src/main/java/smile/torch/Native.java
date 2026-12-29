@@ -282,6 +282,42 @@ public final class Native {
                         ValueLayout.ADDRESS, ValueLayout.ADDRESS, ValueLayout.ADDRESS, ValueLayout.ADDRESS,
                         ValueLayout.ADDRESS)))
                 .orElse(null);
+        static final MethodHandle MISTRAL_STREAM_READ = smile_torch_h.SYMBOL_LOOKUP
+                .find("smile_mistral_stream_read")
+                .map(s -> LINKER.downcallHandle(s, FunctionDescriptor.of(ValueLayout.ADDRESS,
+                        ValueLayout.ADDRESS, ValueLayout.ADDRESS, ValueLayout.ADDRESS, ValueLayout.JAVA_DOUBLE)))
+                .orElse(null);
+        static final MethodHandle MISTRAL_STREAM_WRITE = smile_torch_h.SYMBOL_LOOKUP
+                .find("smile_mistral_stream_write")
+                .map(s -> LINKER.downcallHandle(s, FunctionDescriptor.of(ValueLayout.ADDRESS,
+                        ValueLayout.ADDRESS, ValueLayout.ADDRESS, ValueLayout.ADDRESS, ValueLayout.ADDRESS)))
+                .orElse(null);
+        static final MethodHandle MISTRAL_ACTIVATION = smile_torch_h.SYMBOL_LOOKUP
+                .find("smile_mistral_activation")
+                .map(s -> LINKER.downcallHandle(s, FunctionDescriptor.of(ValueLayout.ADDRESS,
+                        ValueLayout.ADDRESS, ValueLayout.JAVA_DOUBLE)))
+                .orElse(null);
+        static final MethodHandle MISTRAL_GDP_INPUT = smile_torch_h.SYMBOL_LOOKUP
+                .find("smile_mistral_gdp_input")
+                .map(s -> LINKER.downcallHandle(s, FunctionDescriptor.of(ValueLayout.ADDRESS,
+                        ValueLayout.ADDRESS, ValueLayout.ADDRESS, ValueLayout.JAVA_LONG, ValueLayout.JAVA_INT)))
+                .orElse(null);
+        static final MethodHandle MISTRAL_GDP_GATES = smile_torch_h.SYMBOL_LOOKUP
+                .find("smile_mistral_gdp_gates")
+                .map(s -> LINKER.downcallHandle(s, FunctionDescriptor.of(ValueLayout.JAVA_INT,
+                        ValueLayout.ADDRESS, ValueLayout.ADDRESS, ValueLayout.ADDRESS, ValueLayout.ADDRESS, ValueLayout.JAVA_DOUBLE, ValueLayout.JAVA_INT,
+                        ValueLayout.ADDRESS)))
+                .orElse(null);
+        static final MethodHandle MISTRAL_GDP_OUTPUT = smile_torch_h.SYMBOL_LOOKUP
+                .find("smile_mistral_gdp_output")
+                .map(s -> LINKER.downcallHandle(s, FunctionDescriptor.of(ValueLayout.ADDRESS,
+                        ValueLayout.ADDRESS, ValueLayout.ADDRESS, ValueLayout.ADDRESS, ValueLayout.JAVA_DOUBLE)))
+                .orElse(null);
+        static final MethodHandle MISTRAL_FP8 = smile_torch_h.SYMBOL_LOOKUP
+                .find("smile_mistral_fp8")
+                .map(s -> LINKER.downcallHandle(s, FunctionDescriptor.of(ValueLayout.JAVA_INT,
+                        ValueLayout.ADDRESS, ValueLayout.JAVA_INT, ValueLayout.JAVA_INT, ValueLayout.ADDRESS)))
+                .orElse(null);
         static final MethodHandle DS_HC_SINKHORN = smile_torch_h.SYMBOL_LOOKUP
                 .find("smile_ds_hc_split_sinkhorn")
                 .map(s -> LINKER.downcallHandle(s, FunctionDescriptor.of(ValueLayout.JAVA_INT,
@@ -2256,6 +2292,99 @@ public final class Native {
             return null;
         }
         return out == null || out.address() == 0 ? null : new Tensor(out);
+    }
+
+    private static boolean mistralOps(Tensor x) {
+        return FUSED_OPS_ENABLED && x.device().isCUDA();
+    }
+
+    /**
+     * Mistral 5: the normalized mixture of the residual streams {@code [rows, S * D]} in one launch, or {@code null}
+     * when unavailable.
+     */
+    public static Tensor mistralStreamRead(Tensor streams, Tensor factor, Tensor weight, double eps) {
+        if (!mistralOps(streams) || Bindings.MISTRAL_STREAM_READ == null) {
+            return null;
+        }
+        return fusedResult(Bindings.MISTRAL_STREAM_READ, streams.handle(), factor.handle(), weight.handle(), eps);
+    }
+
+    /** Mistral 5: decays the residual streams and adds an update in one launch, or {@code null} when unavailable. */
+    public static Tensor mistralStreamWrite(Tensor streams, Tensor update, Tensor gain, Tensor keep) {
+        if (!mistralOps(streams) || Bindings.MISTRAL_STREAM_WRITE == null) {
+            return null;
+        }
+        return fusedResult(Bindings.MISTRAL_STREAM_WRITE, streams.handle(), update.handle(), gain.handle(),
+                keep.handle());
+    }
+
+    /** Mistral 5: the clamped squared ReLU in one launch, or {@code null} when unavailable. */
+    public static Tensor mistralActivation(Tensor x, double clamp) {
+        if (!mistralOps(x) || Bindings.MISTRAL_ACTIVATION == null) {
+            return null;
+        }
+        return fusedResult(Bindings.MISTRAL_ACTIVATION, x.handle(), clamp);
+    }
+
+    /** Mistral 5: the input of linear attention in one launch, or {@code null} when unavailable. */
+    public static Tensor mistralGdpInput(Tensor extended, Tensor conv, long normalized, int headDim) {
+        if (!mistralOps(extended) || Bindings.MISTRAL_GDP_INPUT == null) {
+            return null;
+        }
+        return fusedResult(Bindings.MISTRAL_GDP_INPUT, extended.handle(), conv.handle(), normalized, headDim);
+    }
+
+    /** Mistral 5: {@code {log decay, step sizes}} of linear attention, or {@code null} when unavailable. */
+    public static Tensor[] mistralGdpGates(Tensor d, Tensor aExp, Tensor dtBias, Tensor beta, double lower,
+                                           int updates) {
+        if (!mistralOps(d) || Bindings.MISTRAL_GDP_GATES == null) {
+            return null;
+        }
+        try (Arena arena = Arena.ofConfined()) {
+            MemorySegment outs = arena.allocate(ValueLayout.ADDRESS, 2);
+            int rc;
+            try {
+                rc = (int) Bindings.MISTRAL_GDP_GATES.invokeExact(
+                        d.handle(), aExp.handle(), dtBias.handle(), beta.handle(), lower, updates, outs);
+            } catch (Throwable t) {
+                return null;
+            }
+            return rc != 0 ? null : new Tensor[]{new Tensor(outs.getAtIndex(ValueLayout.ADDRESS, 0)),
+                    new Tensor(outs.getAtIndex(ValueLayout.ADDRESS, 1))};
+        }
+    }
+
+    /** Mistral 5: the gated, normalized output of linear attention, or {@code null} when unavailable. */
+    public static Tensor mistralGdpOutput(Tensor o, Tensor gate, Tensor weight, double eps) {
+        if (!mistralOps(o) || Bindings.MISTRAL_GDP_OUTPUT == null) {
+            return null;
+        }
+        return fusedResult(Bindings.MISTRAL_GDP_OUTPUT, o.handle(), gate.handle(), weight.handle(), eps);
+    }
+
+    /**
+     * Mistral 5: fp8 fake quantization with one scale per group; {@code {values, scales}} with
+     * {@code scales == true}, else {@code {values scaled back, bfloat16}}. {@code null} when unavailable.
+     */
+    public static Tensor[] mistralFp8(Tensor x, int group, boolean scales) {
+        if (!mistralOps(x) || Bindings.MISTRAL_FP8 == null) {
+            return null;
+        }
+        try (Arena arena = Arena.ofConfined()) {
+            MemorySegment outs = arena.allocate(ValueLayout.ADDRESS, 2);
+            int rc;
+            try {
+                rc = (int) Bindings.MISTRAL_FP8.invokeExact(x.handle(), group, scales ? 1 : 0, outs);
+            } catch (Throwable t) {
+                return null;
+            }
+            if (rc != 0) {
+                return null;
+            }
+            Tensor values = new Tensor(outs.getAtIndex(ValueLayout.ADDRESS, 0));
+            return scales ? new Tensor[]{values, new Tensor(outs.getAtIndex(ValueLayout.ADDRESS, 1))}
+                    : new Tensor[]{values};
+        }
     }
 
     /**

@@ -20,6 +20,7 @@ import java.io.IOException;
 import java.nio.file.Path;
 import java.util.*;
 import java.util.concurrent.*;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.locks.LockSupport;
 import java.util.function.BooleanSupplier;
@@ -37,8 +38,8 @@ import smile.torch.Aten;
 
 /**
  * Mistral 5 Flash behind the chat and engine interfaces: text in, text out, tensor and expert parallel over the given
- * GPUs with one thread per GPU. The requests of a decode step run as one batch; there is no prefix reuse,
- * speculative decoding or image input yet.
+ * GPUs with one thread per GPU. The requests of a decode step run as one batch; a request that decodes alone can be
+ * speculated with the bundled multi-token predictor. There is no prefix reuse or image input yet.
  *
  * @author Haifeng Li
  */
@@ -46,6 +47,8 @@ public final class Mistral5 implements LanguageModel, ModelExecutor, AutoCloseab
     private static final org.slf4j.Logger logger = org.slf4j.LoggerFactory.getLogger(Mistral5.class);
     /** How long the other ranks get to finish once one has failed. */
     private static final long RANK_GRACE_NANOS = TimeUnit.SECONDS.toNanos(10);
+    /** The drafts per round the predictor was made for. */
+    static final int DRAFTS = 3;
     /** Longest prefill piece run at once, which bounds the memory of activations. */
     private static final int CHUNK = 2048;
 
@@ -64,7 +67,8 @@ public final class Mistral5 implements LanguageModel, ModelExecutor, AutoCloseab
     private volatile Throwable broken;
     private final AtomicInteger nextId = new AtomicInteger(1);
 
-    private Mistral5(Path dir, int layers, int maxSeqLen, byte[] devices, int maxSessions) throws IOException {
+    private Mistral5(Path dir, int layers, int maxSeqLen, byte[] devices, int maxSessions, boolean speculative)
+            throws IOException {
         this.args = Mistral5ModelArgs.from(dir);
         this.tokenizer = Mistral5Tokenizer.of(dir);
         this.name = dir.getFileName().toString();
@@ -85,8 +89,8 @@ public final class Mistral5 implements LanguageModel, ModelExecutor, AutoCloseab
         onAllRanks(rank -> {
             try {
                 replicas[rank] = group == null
-                        ? new Mistral5Model(dir, layers, Device.CUDA(devices[0]))
-                        : new Mistral5Model(dir, layers, group, rank);
+                        ? new Mistral5Model(dir, layers, speculative, Mistral5Parallel.SINGLE, Device.CUDA(devices[0]))
+                        : new Mistral5Model(dir, layers, group, rank, speculative);
             } catch (IOException e) {
                 throw new java.io.UncheckedIOException(e);
             }
@@ -118,12 +122,13 @@ public final class Mistral5 implements LanguageModel, ModelExecutor, AutoCloseab
      * @param maxSeqLen     the longest sequence served (0 = the checkpoint's).
      * @param devices       the GPUs, one rank each; the head counts, expert count and dense widths must divide evenly.
      * @param maxSessions   the number of concurrent requests.
+     * @param speculative   whether to load the multi-token predictor for speculative decoding.
      * @return the model.
      * @throws IOException if the checkpoint cannot be read.
      */
-    public static Mistral5 build(String checkpointDir, int layers, int maxSeqLen, byte[] devices, int maxSessions)
-            throws IOException {
-        return new Mistral5(Path.of(checkpointDir), layers, maxSeqLen, devices, Math.max(1, maxSessions));
+    public static Mistral5 build(String checkpointDir, int layers, int maxSeqLen, byte[] devices, int maxSessions,
+                                 boolean speculative) throws IOException {
+        return new Mistral5(Path.of(checkpointDir), layers, maxSeqLen, devices, Math.max(1, maxSessions), speculative);
     }
 
     /**
@@ -374,7 +379,7 @@ public final class Mistral5 implements LanguageModel, ModelExecutor, AutoCloseab
             Tensor logits = null;
             for (int start = from; start < to; start += CHUNK) {
                 int end = Math.min(to, start + CHUNK);
-                try (Tensor hidden = replicas[rank].forward(Arrays.copyOfRange(prompt, start, end), s[rank], null)) {
+                try (Tensor hidden = replicas[rank].prefill(Arrays.copyOfRange(prompt, start, end), s[rank])) {
                     if (end == prompt.length) {
                         try (Tensor last = Aten.one("aten::narrow", hidden, 0L, hidden.size(0) - 1, 1L)) {
                             logits = replicas[rank].logits(last);
@@ -409,9 +414,76 @@ public final class Mistral5 implements LanguageModel, ModelExecutor, AutoCloseab
         });
     }
 
+    /** Whether the multi-token predictor is loaded, so that {@link #speculateStep} can be used. */
+    public boolean hasDrafter() {
+        return replicas[0].hasDrafter();
+    }
+
+    /** A request may decode plainly and draft again later, so the engine speculates only while few requests decode. */
+    @Override
+    public boolean speculationSwitchable() {
+        return true;
+    }
+
+    @Override
+    public int[][] speculateStep(int[] requestIds, int[] lastTokens, int[] positions, int numDrafts,
+                                 double temperature, double topp) {
+        Mistral5Model.Session[][] batch = new Mistral5Model.Session[requestIds.length][];
+        for (int i = 0; i < requestIds.length; i++) {
+            batch[i] = session(requestIds[i]);
+            if (batch[i][0].length() != positions[i]) {
+                throw new IllegalStateException("request " + requestIds[i] + " is at position " + batch[i][0].length()
+                        + ", not " + positions[i]);
+            }
+            // a request that has decoded too long without drafting has no draft cache any more
+            if (!replicas[0].canDraft(batch[i][0])) {
+                throw new UnsupportedOperationException("request " + requestIds[i] + " cannot be drafted");
+            }
+        }
+        int[][] accepted = new int[batch.length][];
+        for (int i = 0; i < batch.length; i++) {
+            accepted[i] = speculate(batch[i], lastTokens[i], Math.max(1, Math.min(numDrafts, DRAFTS)),
+                    temperature, topp);
+        }
+        return accepted;
+    }
+
+    /** One round for one request: draft, verify, keep what the target agrees with. */
+    private int[] speculate(Mistral5Model.Session[] s, int token, int depth, double temperature, double topp) {
+        if (s[0].length() + depth + 1 > maxSeqLen) {
+            depth = (int) Math.max(0, maxSeqLen - s[0].length() - 1);
+        }
+        int width = depth;
+        var barrier = group == null ? null : new CyclicBarrier(workers.length);
+        boolean graph = !graphsFailed && onEveryRank(barrier,
+                rank -> replicas[rank].prepareSpeculation(s[rank], width, barrier));
+        int[] drafts = onAllRanks(rank -> replicas[rank].draft(token, s[rank], width, graph)).get(0);
+        int[] tokens = new int[depth + 1];
+        tokens[0] = token;
+        System.arraycopy(drafts, 0, tokens, 1, depth);
+        // the target samples; a draft is kept while it is what was sampled, which leaves the distribution unchanged
+        int[] sampled;
+        try (Tensor logits = onRanks(rank -> replicas[rank].verify(tokens, s[rank], graph))) {
+            sampled = Sampling.sampleTokenIds(logits, temperature, topp);
+        }
+        int hits = 0;
+        while (hits < depth && sampled[hits] == drafts[hits]) {
+            hits++;
+        }
+        int kept = hits + 1;
+        onAllRanks(rank -> {
+            try {
+                replicas[rank].accept(tokens, kept, s[rank], graph);
+            } catch (Exception e) {
+                throw new IllegalStateException("could not take back the rejected drafts on rank " + rank, e);
+            }
+            return null;
+        });
+        return Arrays.copyOf(sampled, kept);
+    }
+
     /**
-     * Readies the decode graph of a batch on every rank. All ranks must take the same path, or the collectives of
-     * those that replay would wait for those that do not: one failure turns graphs off for this model.
+     * Readies the decode graph of a batch on every rank.
      */
     private boolean prepareGraph(Mistral5Model.Session[][] batch) {
         boolean empty = Arrays.stream(batch).anyMatch(s -> s[0].length() == 0);
@@ -419,22 +491,41 @@ public final class Mistral5 implements LanguageModel, ModelExecutor, AutoCloseab
             return false;
         }
         var barrier = group == null ? null : new CyclicBarrier(workers.length);
-        boolean failed = onAllRanks(rank -> {
+        return onEveryRank(barrier, rank -> {
+            Mistral5Model.Session[] mine = new Mistral5Model.Session[batch.length];
+            Arrays.setAll(mine, i -> batch[i][rank]);
+            replicas[rank].prepareGraph(mine, barrier);
+            return true;
+        });
+    }
+
+    /** Readies graphs on one rank; {@code false} if the step is not one that runs on graphs. */
+    private interface Preparation {
+        boolean prepare(int rank) throws Exception;
+    }
+
+    /**
+     * Runs a preparation of graphs on every rank. All ranks must take the same path, or the collectives of those that
+     * replay would wait for those that do not: one capture failure turns graphs off for this model.
+     */
+    private boolean onEveryRank(CyclicBarrier barrier, Preparation preparation) {
+        AtomicBoolean failed = new AtomicBoolean();
+        boolean ready = !onAllRanks(rank -> {
             try {
-                Mistral5Model.Session[] mine = new Mistral5Model.Session[batch.length];
-                Arrays.setAll(mine, i -> batch[i][rank]);
-                replicas[rank].prepareGraph(mine, barrier);
-                return true;
-            } catch (Mistral5DecodeGraph.CaptureFailure e) {
-                logger.warn("Mistral 5 decode graph capture failed on rank {}; decoding without graphs", rank, e);
+                return preparation.prepare(rank);
+            } catch (Mistral5Graph.CaptureFailure e) {
+                logger.warn("Mistral 5 graph capture failed on rank {}; decoding without graphs", rank, e);
+                failed.set(true);
                 return false;
             } catch (Exception e) {
                 breakBarrier(barrier);
-                throw new IllegalStateException("could not prepare the decode graph on rank " + rank, e);
+                throw new IllegalStateException("could not prepare the graphs on rank " + rank, e);
             }
         }).contains(false);
-        graphsFailed = failed;
-        return !failed;
+        if (failed.get()) {
+            graphsFailed = true;
+        }
+        return ready;
     }
 
     /** Breaks the barrier for good, so that no rank, waiting or still to come, waits for a failed one. */

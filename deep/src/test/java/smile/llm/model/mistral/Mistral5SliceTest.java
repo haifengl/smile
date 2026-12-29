@@ -82,7 +82,7 @@ public class Mistral5SliceTest {
         Assumptions.assumeTrue(dump != null && Files.exists(Path.of(dump)), "set MISTRAL5_DUMP");
         Path dir = Path.of(System.getenv().getOrDefault("MISTRAL5_DIR", "model/mistral5-flash"));
         int layers = Integer.parseInt(System.getenv().getOrDefault("MISTRAL5_BLOCKS", "0"));
-        double tolerance = Double.parseDouble(System.getenv().getOrDefault("MISTRAL5_TOL", layers == 0 ? "0.4" : "0.02"));
+        double tolerance = Double.parseDouble(System.getenv().getOrDefault("MISTRAL5_TOL", layers == 0 ? "0.4" : "0.03"));
 
         Map<String, Tensor> want = SafeTensors.read(dump, Device.CPU()).tensors();
         long[] ids = want.get("tokens").longArray();

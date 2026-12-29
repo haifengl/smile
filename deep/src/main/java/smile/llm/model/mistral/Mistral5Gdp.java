@@ -43,6 +43,15 @@ final class Mistral5Gdp {
         /** {@code [1, heads, key, value]} float32, the layout of the recurrent kernel. */
         private Tensor memory;
         private Tensor savedTail, savedMemory;
+        /** What {@link #rewind} needs of the last recorded window, in buffers of {@code windowRows} positions. */
+        private Tensor windowExtended, windowInput, windowRate, windowStep, windowMemory;
+        private long windowRows;
+        private boolean recording;
+
+        /** Records the next forward, so that a part of its positions can be taken back with {@code rewind}. */
+        void record() {
+            recording = true;
+        }
 
         /** Makes the state that of an empty sequence, keeping the buffers where they are. */
         void reset() {
@@ -67,8 +76,20 @@ final class Mistral5Gdp {
             savedMemory = null;
         }
 
+        private void releaseWindow() {
+            if (windowRows > 0) {
+                windowExtended.close();
+                windowInput.close();
+                windowRate.close();
+                windowStep.close();
+                windowMemory.close();
+                windowRows = 0;
+            }
+        }
+
         @Override
         public void close() {
+            releaseWindow();
             if (tail != null) {
                 tail.close();
                 memory.close();
@@ -83,7 +104,7 @@ final class Mistral5Gdp {
     private final Mistral5ModelArgs args;
     private final Tensor wq, wk, wv, wz, wo, wd, wb;
     private final Tensor conv;    // [qkv, kernel] float32
-    private final Tensor aLog, dtBias, oNorm;
+    private final Tensor aLog, aExp, dtBias, oNorm;
 
     private final Mistral5Parallel par;
 
@@ -101,6 +122,7 @@ final class Mistral5Gdp {
         conv = scoped(() -> f32(cat(0, par.chunk(ck.get(p + "q_conv1d.weight"), 0, device),
                 par.chunk(ck.get(p + "k_conv1d.weight"), 0, device), par.chunk(ck.get(p + "v_conv1d.weight"), 0, device))));
         aLog = scoped(() -> f32(par.chunk(ck.get(p + "decay.A_log"), 0, device)));
+        aExp = scoped(() -> o("aten::exp", aLog));
         dtBias = scoped(() -> f32(par.chunk(ck.get(p + "decay.dt_bias"), 0, device)));
         oNorm = par.shard(ck, p + "o_norm.weight", 0, device);
     }
@@ -138,16 +160,15 @@ final class Mistral5Gdp {
                 state.memory = keep(zeros(x.device(), 1, heads, keyDim, valueDim));
             }
         }
-        Tensor y;
+        long qWidth = (long) heads * keyDim;
+        long kWidth = qWidth * updates;
+        Tensor extended;                        // [batch, kernel - 1 + steps, qkv]
         Tensor memory;
         if (batch == 1) {
             State state = states[0];
-            Tensor extended = cat(0, state.tail, qkv);
-            y = mul(narrow(extended, 0, 0, t), select(conv, 1, 0).unsqueeze(0));
-            for (int i = 1; i < kernel; i++) {
-                y = add(y, mul(narrow(extended, 0, i, t), select(conv, 1, i).unsqueeze(0)));
-            }
-            Native.copy_(state.tail, narrow(extended, 0, extended.size(0) - (kernel - 1), kernel - 1));
+            Tensor joined = cat(0, state.tail, qkv);
+            Native.copy_(state.tail, narrow(joined, 0, joined.size(0) - (kernel - 1), kernel - 1));
+            extended = unsqueeze(joined, 0);
             memory = state.memory;
         } else {
             Tensor[] tails = new Tensor[batch];
@@ -156,35 +177,73 @@ final class Mistral5Gdp {
                 tails[b] = states[b].tail;
                 memories[b] = states[b].memory;
             }
-            Tensor extended = cat(1, stack(0, tails), unsqueeze(qkv, 1));     // [batch, kernel, qkv]
-            y = mul(select(extended, 1, 0), select(conv, 1, 0).unsqueeze(0));
-            for (int i = 1; i < kernel; i++) {
-                y = add(y, mul(select(extended, 1, i), select(conv, 1, i).unsqueeze(0)));
-            }
+            extended = cat(1, stack(0, tails), unsqueeze(qkv, 1));
             for (int b = 0; b < batch; b++) {
                 Native.copy_(states[b].tail, narrow(select(extended, 0, b), 0, 1, kernel - 1));
             }
             memory = cat(0, memories);
         }
-        y = f32(bf16(silu(y)));
+        // the convolution, SiLU and the normalization of the heads of q and k
+        Tensor y = FUSED ? Native.mistralGdpInput(extended, conv, qWidth + kWidth, keyDim) : null;
+        boolean normalized = y != null;
+        if (!normalized) {
+            y = mul(narrow(extended, 1, 0, steps), select(conv, 1, 0));
+            for (int i = 1; i < kernel; i++) {
+                y = add(y, mul(narrow(extended, 1, i, steps), select(conv, 1, i)));
+            }
+            y = f32(bf16(silu(reshape(o("aten::contiguous", y), t, qkv.size(1)))));
+        }
 
-        long qWidth = (long) heads * keyDim;
-        long kWidth = qWidth * updates;
         Tensor q = reshape(narrow(y, 1, 0, qWidth), t, heads, keyDim);
         Tensor k = reshape(narrow(y, 1, qWidth, kWidth), t, heads, updates, keyDim);
         Tensor v = reshape(narrow(y, 1, qWidth + kWidth, y.size(1) - qWidth - kWidth), t, heads, updates, valueDim);
+        if (!normalized) {
+            q = mul(q, l2Inverse(q));
+            k = mul(k, l2Inverse(k));
+        }
 
-        Tensor d = add(f32(linear(x, wd)), dtBias);
-        Tensor softplus = o("aten::where.self", o("aten::le.Scalar", d, 20.0), o("aten::log1p", o("aten::exp", d)), d);
-        // the logarithm of the decay
-        Tensor rate = o("aten::clamp_min", mul(mul(o("aten::exp", aLog), softplus), -1.0), args.gdpDecayLowerBound());
-        Tensor beta = reshape(sigmoid(f32(linear(x, wb))), t, heads, updates);
+        boolean onKernel = !REFERENCE && x.device().isCUDA();
+        boolean record = batch == 1 && states[0].recording;
+        Tensor d = linear(x, wd);
+        Tensor betaLogit = linear(x, wb);
+        Tensor[] gates = FUSED && onKernel ? Native.mistralGdpGates(d, aExp, dtBias, betaLogit,
+                args.gdpDecayLowerBound(), updates) : null;
+        Tensor rate = null;
+        Tensor beta = null;
+        if (gates == null) {
+            Tensor bias = add(f32(d), dtBias);
+            Tensor softplus = o("aten::where.self", o("aten::le.Scalar", bias, 20.0),
+                    o("aten::log1p", o("aten::exp", bias)), bias);
+            // the logarithm of the decay
+            rate = o("aten::clamp_min", mul(mul(aExp, softplus), -1.0), args.gdpDecayLowerBound());
+            beta = reshape(sigmoid(f32(betaLogit)), t, heads, updates);
+        }
 
-        q = mul(q, l2Inverse(q));
-        k = mul(k, l2Inverse(k));
-
-        Tensor o = REFERENCE || !x.device().isCUDA() ? null : kernel(q, k, v, rate, beta, memory, batch);
+        if (record && !onKernel) {
+            throw new IllegalStateException("speculative decoding needs the recurrent kernel");
+        }
+        Tensor o = null;
+        if (onKernel) {
+            if (gates == null) {
+                Tensor[] rates = new Tensor[updates];
+                rates[0] = rate;
+                for (int j = 1; j < updates; j++) {
+                    rates[j] = o("aten::zeros_like", rate);
+                }
+                gates = new Tensor[]{o("aten::contiguous", stack(1, rates)),
+                        o("aten::contiguous", beta.permute(0, 2, 1))};
+            }
+            if (record) {
+                Tensor input = normalized ? y : cat(1, reshape(q, t, qWidth), reshape(k, t, kWidth),
+                        narrow(y, 1, qWidth + kWidth, y.size(1) - qWidth - kWidth));
+                save(states[0], extended, input, gates[0], gates[1], memory);
+            }
+            o = kernel(q, k, v, gates[0], gates[1], memory, batch);
+        }
         if (o == null) {
+            if (rate == null) {
+                throw new IllegalStateException("the recurrent kernel is not available");
+            }
             Tensor scaled = mul(q, 1.0 / Math.sqrt(keyDim));
             Tensor decay = o("aten::exp", rate);
             Tensor[] rows = new Tensor[batch];
@@ -200,19 +259,70 @@ final class Mistral5Gdp {
                 Native.copy_(states[b].memory, narrow(memory, 0, b, 1));
             }
         }
-        o = bf16(o);
-        Tensor z = reshape(linear(x, wz), t, heads, valueDim);
-        o = mul(o, bf16(silu(f32(z))));
-        o = rms(o, reshape(oNorm, heads, valueDim), args.normEps());
+        Tensor z = linear(x, wz);
+        Tensor out = FUSED ? Native.mistralGdpOutput(o("aten::contiguous", o), z, oNorm, args.normEps()) : null;
+        if (out == null) {
+            Tensor gated = mul(bf16(o), bf16(silu(f32(reshape(z, t, heads, valueDim)))));
+            out = reshape(rms(gated, reshape(oNorm, heads, valueDim), args.normEps()), t, (long) heads * valueDim);
+        }
 
-        return par.columnLinear(reshape(o, t, (long) heads * valueDim), wo);
+        return par.columnLinear(out, wo);
+    }
+
+    /** Keeps what a rewind needs: the state before the window and the inputs of the recurrence. */
+    private void save(State state, Tensor extended, Tensor input, Tensor g, Tensor b, Tensor memory) {
+        long rows = input.size(0);
+        if (state.windowRows == 0) {
+            // room for the longest window from the start: a captured graph keeps the buffers' addresses
+            int most = Mistral5.DRAFTS + 1;
+            state.windowExtended = longest(extended, 1, args.gdpConvKernel() - 1 + most);
+            state.windowInput = longest(input, 0, most);
+            state.windowRate = longest(g, 0, most);
+            state.windowStep = longest(b, 0, most);
+            state.windowMemory = keep(o("aten::new_empty", memory, memory.shape()));
+            state.windowRows = most;
+        }
+        Native.copy_(narrow(state.windowExtended, 1, 0, extended.size(1)), extended);
+        Native.copy_(narrow(state.windowInput, 0, 0, rows), input);
+        Native.copy_(narrow(state.windowRate, 0, 0, rows), g);
+        Native.copy_(narrow(state.windowStep, 0, 0, rows), b);
+        Native.copy_(state.windowMemory, memory);
+        state.recording = false;
+    }
+
+    private static Tensor longest(Tensor like, int dim, long size) {
+        long[] shape = like.shape().clone();
+        shape[dim] = size;
+        return keep(o("aten::new_empty", like, shape));
+    }
+
+    /**
+     * Takes back the positions of the recorded window after the first {@code keep}: the state becomes that of a forward
+     * over those alone. The recurrence cannot run backwards, so it runs again from the state before the window.
+     */
+    void rewind(State state, int keep) {
+        int heads = par.share(args.gdpKeyHeads());
+        int keyDim = args.gdpKeyDim();
+        int valueDim = args.gdpValueDim();
+        int updates = args.gdpHouseholders();
+        long qWidth = (long) heads * keyDim;
+        long kWidth = qWidth * updates;
+        Tensor y = narrow(state.windowInput, 0, 0, keep);
+        Tensor q = reshape(narrow(y, 1, 0, qWidth), keep, heads, keyDim);
+        Tensor k = reshape(narrow(y, 1, qWidth, kWidth), keep, heads, updates, keyDim);
+        Tensor v = reshape(narrow(y, 1, qWidth + kWidth, y.size(1) - qWidth - kWidth), keep, heads, updates, valueDim);
+        Native.copy_(state.memory, state.windowMemory);
+        kernel(q, k, v, narrow(state.windowRate, 0, 0, keep), narrow(state.windowStep, 0, 0, keep), state.memory, 1);
+        Native.copy_(state.tail, narrow(select(state.windowExtended, 0, 0), 0, keep, args.gdpConvKernel() - 1));
     }
 
     /**
      * The recurrence on the fused kernel, updating {@code memory} in place; {@code null} if there is no kernel.
-     * The {@code T} rows are {@code batch} sequences of equal length. Returns {@code [T, heads, value]} float32.
+     * The {@code T} rows are {@code batch} sequences of equal length. {@code g} and {@code b}, both
+     * {@code [T, updates, heads]}, are the logarithm of the decay and the step size of each update. Returns
+     * {@code [T, heads, value]} float32.
      */
-    private Tensor kernel(Tensor q, Tensor k, Tensor v, Tensor rate, Tensor beta, Tensor memory, int batch) {
+    private Tensor kernel(Tensor q, Tensor k, Tensor v, Tensor g, Tensor b, Tensor memory, int batch) {
         long t = q.size(0);
         long heads = q.size(1);
         long updates = k.size(2);
@@ -221,18 +331,10 @@ final class Mistral5Gdp {
         Tensor qs = o("aten::repeat_interleave.self_int", q, updates, 0L);
         Tensor ks = o("aten::contiguous", k.permute(0, 2, 1, 3));
         Tensor vs = o("aten::contiguous", v.permute(0, 2, 1, 3));
-        Tensor[] rates = new Tensor[(int) updates];
-        rates[0] = rate;
-        for (int j = 1; j < updates; j++) {
-            rates[j] = o("aten::zeros_like", rate);
-        }
-        Tensor g = o("aten::contiguous", stack(1, rates));
-        Tensor b = o("aten::contiguous", beta.permute(0, 2, 1));
         Tensor out = Native.recurrentGatedDeltaRule(
                 reshape(qs, batch, steps, heads, q.size(2)), reshape(ks, batch, steps, heads, k.size(3)),
                 reshape(vs, batch, steps, heads, v.size(3)), reshape(g, batch, steps, heads),
-                reshape(b, batch, steps, heads),
-                memory, false);
+                reshape(b, batch, steps, heads), memory, false);
         return out == null ? null : select(reshape(out, t, updates, heads, v.size(3)), 1, updates - 1);
     }
 

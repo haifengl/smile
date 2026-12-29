@@ -79,9 +79,9 @@ SMILE Serve (`serve/`) is a **pure stateless inference engine** with zero databa
 
 Point `smile.chat.model` at a directory with the Mistral-format checkpoint and give it 8 GPUs of 80 GB
 (`smile.chat.devices=0,1,2,3,4,5,6,7`). Reasoning effort (`low`, `high`, `max`), streaming and tool calls work;
-there is no prefix reuse, speculation or image input yet. Decode is about 30 tok/s for one request; concurrent
-requests are batched (4 total about 70 tok/s, 8 with `smile.chat.max-batch-size=8` about 110). Use is limited by the Mistral 5
-licence; see `deep/LLM.md`.
+there is no prefix reuse or image input yet. A lone request is decoded speculatively with the checkpoint's multi-token
+predictor (`smile.chat.speculative=false` turns it off) at 48-77 tok/s; concurrent requests are batched (4 total
+85-95 tok/s). Use is limited by the Mistral 5 licence; see `deep/LLM.md`.
 
 ## Speech to Text
 

@@ -50,7 +50,7 @@ public class Mistral5ChatTest {
                 {"Write a Python function fib(n) returning the n-th Fibonacci number.", "def fib"},
                 {needle, "heliotrope"},
         };
-        try (Mistral5 model = Mistral5.build(dir.toString(), 0, 16384, devices, 4)) {
+        try (Mistral5 model = Mistral5.build(dir.toString(), 0, 16384, devices, 4, false)) {
             for (String[] c : cases) {
                 int[] prompt = model.encodeChat(new Message[]{new Message(Role.user, c[0])},
                         new ChatOptions(null, null, false, null, "low", null));
@@ -73,7 +73,7 @@ public class Mistral5ChatTest {
         Assumptions.assumeTrue(sizes != null, "set MISTRAL5_NEEDLE");
         Path dir = Path.of(System.getenv().getOrDefault("MISTRAL5_DIR", "model/mistral5-flash"));
         byte[] devices = {0, 1, 2, 3, 4, 5, 6, 7};
-        try (Mistral5 model = Mistral5.build(dir.toString(), 0, 0, devices, 1)) {
+        try (Mistral5 model = Mistral5.build(dir.toString(), 0, 0, devices, 1, false)) {
             for (String size : sizes.split(",")) {
                 int target = Integer.parseInt(size.trim());
                 int[] prompt = needlePrompt(model, target, 2000);

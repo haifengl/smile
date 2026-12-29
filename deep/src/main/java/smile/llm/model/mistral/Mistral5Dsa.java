@@ -94,6 +94,16 @@ final class Mistral5Dsa {
             return t;
         }
 
+        /** The number of positions held. */
+        long length() {
+            return length;
+        }
+
+        /** Forgets the positions from {@code count} on. */
+        void truncate(long count) {
+            length = count;
+        }
+
         /** Counts positions written by a replayed graph. */
         void advance(long count) {
             length += count;

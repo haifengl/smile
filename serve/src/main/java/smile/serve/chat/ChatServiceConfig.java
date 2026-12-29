@@ -276,6 +276,7 @@ public interface ChatServiceConfig {
      * <caption>Default limits</caption>
      * <tr><th>Model<th>Limit<th>Measured
      * <tr><td>Qwen4<td>1<td>x1.35 for one request; the batched decode graph is faster for two or more
+     * <tr><td>Mistral 5<td>1<td>x1.3 to x2 for one request; a fixed speculating request costs 4 about a fifth
      * <tr><td>MiniMax-M3.x<td>4<td>DSpark drafts one request at a time (about 6 ms each)
      * <tr><td>Inkling-2<td>4 (sharded: 8)<td>x1.2 at 4 requests; the sharded graphs are captured for up to 8
      * <tr><td>DeepSeek-V4.1, GLM<td>32<td>2.1x for one request, 1.25x at 8, 1.05x at 32
@@ -289,7 +290,7 @@ public interface ChatServiceConfig {
      * <li><b>slot mode</b>: the first N requests to reach decode hold a speculation slot for their whole life (a plain step
      *     would lose their draft history); later arrivals decode plainly, and a slot goes to the next request when its holder
      *     finishes;
-     * <li><b>threshold mode</b> (Qwen4, GLM): at every step the requests speculate if at most N are decoding, otherwise all of
+     * <li><b>threshold mode</b> (Qwen4, GLM, Mistral 5): at every step the requests speculate if at most N are decoding, otherwise all of
      *     them decode plainly together; a request that decoded plainly may not be able to speculate again (Qwen4: it takes
      *     one plain token per round).
      * </ul>

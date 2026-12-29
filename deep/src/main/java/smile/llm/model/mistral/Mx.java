@@ -17,6 +17,7 @@
 package smile.llm.model.mistral;
 
 import java.util.function.Supplier;
+import smile.torch.Native;
 import smile.deep.tensor.Device;
 import smile.deep.tensor.ScalarType;
 import smile.deep.tensor.Tensor;
@@ -141,6 +142,12 @@ final class Mx {
 
     /** {@code relu(16 tanh(x / 16))^2} in float32, returned in bfloat16. */
     static Tensor activation(Tensor x, double clamp) {
+        if (FUSED) {
+            Tensor fused = Native.mistralActivation(x, clamp);
+            if (fused != null) {
+                return fused;
+            }
+        }
         Tensor y = mul(o("aten::tanh", mul(f32(x), 1.0 / clamp)), clamp);
         y = o("aten::relu", y);
         return bf16(mul(y, y));
@@ -152,6 +159,12 @@ final class Mx {
      * @return the float32 quantized values (same shape as {@code x}) and the scales {@code [..., groups]}.
      */
     static Tensor[] fp8(Tensor x, long group) {
+        if (FUSED) {
+            Tensor[] fused = Native.mistralFp8(x, (int) group, true);
+            if (fused != null) {
+                return fused;
+            }
+        }
         long[] shape = x.shape();
         long[] grouped = java.util.Arrays.copyOf(shape, shape.length + 1);
         grouped[shape.length - 1] = shape[shape.length - 1] / group;
@@ -170,6 +183,12 @@ final class Mx {
 
     /** {@link #fp8} followed by dequantization. */
     static Tensor fp8RoundTrip(Tensor x, long group) {
+        if (FUSED) {
+            Tensor[] fused = Native.mistralFp8(x, (int) group, false);
+            if (fused != null) {
+                return fused[0];        // in bfloat16, which holds fp8 values exactly
+            }
+        }
         Tensor[] q = fp8(x, group);
         long[] shape = x.shape();
         long[] grouped = java.util.Arrays.copyOf(shape, shape.length + 1);
@@ -177,6 +196,9 @@ final class Mx {
         grouped[shape.length] = group;
         return reshape(mul(reshape(q[0], grouped), unsqueeze(q[1], -1)), shape);
     }
+
+    /** Whether chains of small operations run on fused kernels; {@code SMILE_MISTRAL_REFERENCE_OPS=1} disables it. */
+    static final boolean FUSED = !"1".equals(System.getenv("SMILE_MISTRAL_REFERENCE_OPS"));
 
     /** Collects the tensors kept while a model loads on this thread, which the model has to close. */
     static final ThreadLocal<java.util.List<Tensor>> OWNED = new ThreadLocal<>();
