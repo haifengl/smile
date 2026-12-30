@@ -97,7 +97,7 @@ jobs:
       # ----------------------------------------------------------------
       - name: Cache libtorch archive
         id: cache-libtorch
-        uses: actions/cache@v5
+        uses: actions/cache@v6
         with:
           path: ${{ matrix.archive-name }}
           key: libtorch-${{ matrix.os-label }}-${{ env.TORCH_VERSION }}
