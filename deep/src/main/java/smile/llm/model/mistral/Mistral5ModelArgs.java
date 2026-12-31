@@ -42,6 +42,36 @@ public record Mistral5ModelArgs(
         int experts, int expertsPerToken, int sharedExperts, int expertDim, int latentDim, double routedScale,
         int denseDim, double activationClamp) {
 
+    /**
+     * The vision encoder of {@code params.json}.
+     *
+     * @param patchSize    the pixels of a patch side.
+     * @param mergeSize    the patches of a token side.
+     * @param maxImageSize the longest side of a resized image.
+     * @param layers       the transformer layers.
+     * @param heads        the attention heads.
+     * @param ropeTheta    the base of the rotary frequencies.
+     */
+    public record Vision(int patchSize, int mergeSize, int maxImageSize, int layers, int heads, double ropeTheta) {
+        /**
+         * Reads the {@code vision_encoder} object.
+         *
+         * @param dir the checkpoint directory.
+         * @return the parameters, or {@code null} for a text-only checkpoint.
+         * @throws IOException if the file cannot be read.
+         */
+        public static Vision from(Path dir) throws IOException {
+            JsonNode v = new ObjectMapper().readTree(dir.resolve("params.json").toFile()).get("vision_encoder");
+            if (v == null || v.isNull()) {
+                return null;
+            }
+            expect(v, "mm_projector_id", "patch_merge");
+            return new Vision(need(v, "patch_size").asInt(), need(v, "spatial_merge_size").asInt(),
+                    need(v, "max_image_size").asInt(), need(v, "num_hidden_layers").asInt(),
+                    need(v, "num_attention_heads").asInt(), need(v, "rope_theta").asDouble());
+        }
+    }
+
     /** The token mixer of a block. */
     public enum Mixer { GDP, DSA }
 

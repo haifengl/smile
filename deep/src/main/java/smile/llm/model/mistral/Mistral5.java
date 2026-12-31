@@ -30,7 +30,9 @@ import smile.deep.tensor.Tensor;
 import smile.llm.*;
 import smile.llm.cache.KvCachePool;
 import smile.llm.engine.ModelExecutor;
+import smile.llm.engine.MultimodalPrompt;
 import smile.llm.engine.Sampling;
+import smile.llm.model.minimax.MiniMaxMedia;
 import smile.llm.parallel.ParallelConfig;
 import smile.llm.parallel.TensorParallelGroup;
 import smile.llm.template.MistralChatEncoder;
@@ -40,7 +42,7 @@ import smile.torch.Aten;
  * Mistral 5 Flash behind the chat and engine interfaces: text in, text out, tensor and expert parallel over the given
  * GPUs with one thread per GPU. The requests of a decode step run as one batch; a request that decodes alone can be
  * speculated with the bundled multi-token predictor. A request that starts with an earlier one's prompt goes on from there.
- * There is no image input yet.
+ * Images of user messages are encoded by the Pixtral tower on the first GPU.
  *
  * @author Haifeng Li
  */
@@ -74,6 +76,9 @@ public final class Mistral5 implements LanguageModel, ModelExecutor, AutoCloseab
     final Mistral5Model[] replicas;
     final Map<Integer, Mistral5Model.Session[]> sessions = new ConcurrentHashMap<>();
     private volatile boolean graphsFailed;
+    /** The vision encoder and its preprocessing; {@code null} for a text-only checkpoint. */
+    private volatile Mistral5Vision vision;
+    private final Mistral5ImageProcessor imageProcessor;
     /** The sessions of the last decode step, and for how many steps in a row they have been the same. */
     private Set<Mistral5Model.Session> composition = Set.of();
     private int repeats;
@@ -101,11 +106,18 @@ public final class Mistral5 implements LanguageModel, ModelExecutor, AutoCloseab
                 return t;
             });
         }
+        Mistral5ModelArgs.Vision eyes = Mistral5ModelArgs.Vision.from(dir);
+        this.imageProcessor = eyes == null ? null
+                : new Mistral5ImageProcessor(eyes.patchSize(), eyes.mergeSize(), eyes.maxImageSize());
         onAllRanks(rank -> {
             try {
                 replicas[rank] = group == null
                         ? new Mistral5Model(dir, layers, speculative, Mistral5Parallel.SINGLE, Device.CUDA(devices[0]))
                         : new Mistral5Model(dir, layers, group, rank, speculative);
+                if (rank == 0 && eyes != null) {
+                    // the features are copied to the other ranks
+                    vision = new Mistral5Vision(dir, eyes, replicas[0].device());
+                }
             } catch (IOException e) {
                 throw new java.io.UncheckedIOException(e);
             }
@@ -249,6 +261,68 @@ public final class Mistral5 implements LanguageModel, ModelExecutor, AutoCloseab
     @Override
     public int[] encodeChat(Message[] dialog, ChatOptions options) {
         return encoder.encodeIds(Arrays.asList(dialog), options, tokenizer::specialId, tokenizer::encode);
+    }
+
+    /** Whether {@link #processMultimodal} accepts images. */
+    public boolean isMultimodal() {
+        return vision != null;
+    }
+
+    /**
+     * Applies the chat template to a dialog with images, preprocesses them and expands every image to its tokens.
+     *
+     * @param dialog  the messages; images are parts of user messages, as data, http(s) or file URLs.
+     * @param options chat options; may be {@code null}.
+     * @return the prompt for {@link #prefillMultimodal}.
+     * @throws IOException              if an image cannot be read or decoded.
+     * @throws IllegalArgumentException if the request is malformed.
+     */
+    public Mistral5Multimodal processMultimodal(Message[] dialog, ChatOptions options) throws IOException {
+        if (vision == null) {
+            throw new IllegalArgumentException("this checkpoint has no vision weights");
+        }
+        List<Mistral5ImageProcessor.Pixels> images = new ArrayList<>();
+        List<int[]> grids = new ArrayList<>();
+        for (Message message : dialog) {
+            if (message.role() != Role.user) {
+                continue;       // the encoder refuses images elsewhere
+            }
+            for (var part : message.parts()) {
+                if (part instanceof ImageUrlPart image) {
+                    var pixels = imageProcessor.process(MiniMaxMedia.image(image.url()));
+                    images.add(pixels);
+                    grids.add(new int[]{pixels.gridWidth(), pixels.gridHeight()});
+                }
+            }
+        }
+        int[] ids = encoder.encodeIds(Arrays.asList(dialog), options, grids, tokenizer::specialId, tokenizer::encode);
+        return Mistral5Multimodal.of(ids, tokenizer.specialId("[IMG]"), images);
+    }
+
+    @Override
+    public boolean supportsMultimodalPrefixReuse() {
+        return prefixReuse;
+    }
+
+    @Override
+    public Tensor prefillMultimodal(int requestId, MultimodalPrompt multimodal, int from, int to) {
+        if (!(multimodal instanceof Mistral5Multimodal prompt)) {
+            throw new IllegalArgumentException("not a Mistral 5 prompt");
+        }
+        int image = tokenizer.specialId("[IMG]");
+        int[] ids = prompt.inputIds();
+        boolean needed = false;
+        for (int i = from; i < to && !needed; i++) {
+            needed = ids[i] == image;
+        }
+        if (!needed) {
+            return prefill(requestId, ids, prompt.cacheKey(), from, to, null, image);
+        }
+        Tensor features = Mx.scopedAll(() -> new Tensor[]{
+                Mx.cat(0, prompt.images().stream().map(vision::encode).toArray(Tensor[]::new))})[0];
+        try (features) {
+            return prefill(requestId, ids, prompt.cacheKey(), from, to, features, image);
+        }
     }
 
     @Override
@@ -397,32 +471,77 @@ public final class Mistral5 implements LanguageModel, ModelExecutor, AutoCloseab
 
     @Override
     public Tensor prefillChunk(int requestId, int[] prompt, int from, int to) {
+        return prefill(requestId, prompt, prompt, from, to, null, -1);
+    }
+
+    /**
+     * Prefills {@code [from, to)} of a prompt.
+     *
+     * @param key      the ids the snapshot is remembered by.
+     * @param features the features of all the prompt's image tokens, in order, or {@code null}.
+     * @param image    the id of an image token.
+     */
+    private Tensor prefill(int requestId, int[] prompt, int[] key, int from, int to, Tensor features, int image) {
         Mistral5Model.Session[] s = session(requestId);
         if (s[0].length() != from) {
             throw new IllegalStateException("request " + requestId + " is at position " + s[0].length() + ", not " + from);
         }
         int mark = prompt.length - SNAPSHOT_GAP;
-        return onRanks(rank -> {
-            Tensor logits = null;
-            for (int start = from; start < to; ) {
-                int end = Math.min(to, start + CHUNK);
-                if (start < mark && mark < end) {
-                    end = mark;
-                }
-                try (Tensor hidden = replicas[rank].prefill(Arrays.copyOfRange(prompt, start, end), s[rank])) {
-                    if (end == prompt.length) {
-                        try (Tensor last = Aten.one("aten::narrow", hidden, 0L, hidden.size(0) - 1, 1L)) {
-                            logits = replicas[rank].logits(last);
+        // The copies to the other devices are made here, while no rank is in a collective. Made by the ranks, a copy
+        // waits for the source device, which may be held by a rank already waiting for the copying one.
+        Tensor[] copies = features == null ? null
+                : Arrays.stream(replicas).map(replica -> features.to(replica.device())).toArray(Tensor[]::new);
+        try {
+            return onRanks(rank -> {
+                Tensor mine = copies == null ? null : copies[rank];
+                Tensor logits = null;
+                for (int start = from; start < to; ) {
+                    int end = Math.min(to, start + CHUNK);
+                    if (start < mark && mark < end) {
+                        end = mark;
+                    }
+                    int[] tokens = Arrays.copyOfRange(prompt, start, end);
+                    try (Tensor hidden = mine == null ? replicas[rank].prefill(tokens, s[rank])
+                            : withImages(replicas[rank], s[rank], prompt, start, tokens, mine, image)) {
+                        if (end == prompt.length) {
+                            try (Tensor last = Aten.one("aten::narrow", hidden, 0L, hidden.size(0) - 1, 1L)) {
+                                logits = replicas[rank].logits(last);
+                            }
                         }
                     }
+                    if (end == mark && prefixReuse) {
+                        replicas[rank].snapshot(s[rank], Arrays.copyOf(key, mark));
+                    }
+                    start = end;
                 }
-                if (end == mark && prefixReuse) {
-                    replicas[rank].snapshot(s[rank], Arrays.copyOf(prompt, mark));
+                return logits;
+            });
+        } finally {
+            if (copies != null) {
+                for (Tensor copy : copies) {
+                    if (copy != features) {
+                        copy.close();
+                    }
                 }
-                start = end;
             }
-            return logits;
-        });
+        }
+    }
+
+    /** Prefills the tokens at {@code start} of a prompt, with the features of the image tokens among them. */
+    private static Tensor withImages(Mistral5Model replica, Mistral5Model.Session session, int[] prompt, int start,
+                                     int[] tokens, Tensor features, int image) {
+        int before = 0;
+        for (int i = 0; i < start; i++) {
+            before += prompt[i] == image ? 1 : 0;
+        }
+        long[] where = java.util.stream.IntStream.range(0, tokens.length)
+                .filter(i -> tokens[i] == image).asLongStream().toArray();
+        if (where.length == 0) {
+            return replica.prefill(tokens, session);
+        }
+        try (Tensor rows = Aten.one("aten::narrow", features, 0L, (long) before, (long) where.length)) {
+            return replica.prefill(tokens, session, rows, where);
+        }
     }
 
     @Override
@@ -620,6 +739,9 @@ public final class Mistral5 implements LanguageModel, ModelExecutor, AutoCloseab
         }
         // stuck rank threads would never run this; their memory goes with the process
         runOnAllRanks(rank -> {
+            if (rank == 0 && vision != null) {
+                vision.close();
+            }
             try {
                 replicas[rank].close();
             } catch (IOException e) {

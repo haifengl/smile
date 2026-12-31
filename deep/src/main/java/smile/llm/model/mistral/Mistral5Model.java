@@ -464,7 +464,7 @@ public final class Mistral5Model implements AutoCloseable {
     public Tensor forward(int[] tokens, Session session, Map<String, Tensor> trace) {
         return scopedAll(() -> {
             Tensor ids = Tensor.of(tokens, tokens.length).to(embed.device());
-            Tensor hidden = run(ids, new Session[]{session}, null, trace);
+            Tensor hidden = run(embeddings(ids), new Session[]{session}, null, trace);
             session.length += tokens.length;
             return new Tensor[]{hidden};
         })[0];
@@ -483,7 +483,7 @@ public final class Mistral5Model implements AutoCloseable {
         }
         return scopedAll(() -> {
             Tensor ids = Tensor.of(tokens, tokens.length).to(embed.device());
-            Tensor hidden = run(ids, batch, null, null);
+            Tensor hidden = run(embeddings(ids), batch, null, null);
             for (Session session : batch) {
                 session.length++;
             }
@@ -494,9 +494,18 @@ public final class Mistral5Model implements AutoCloseable {
         })[0];
     }
 
+    /** The embeddings of tokens. */
+    private Tensor embeddings(Tensor ids) {
+        return o("aten::index_select", embed, 0L, ids);
+    }
+
+    /** Where the sequences start: the device of the embeddings. */
+    Device device() {
+        return embed.device();
+    }
+
     /** The blocks and the readout; the scope of the caller owns the result. */
-    private Tensor run(Tensor ids, Session[] batch, Tensor at, Map<String, Tensor> trace) {
-        Tensor e = o("aten::index_select", embed, 0L, ids);
+    private Tensor run(Tensor e, Session[] batch, Tensor at, Map<String, Tensor> trace) {
         Tensor streams = o("aten::repeat", e, new long[]{1, args.streams()});
         for (int i = 0; i < blocks.length; i++) {
             Block block = blocks[i];
@@ -669,7 +678,7 @@ public final class Mistral5Model implements AutoCloseable {
     /** The step a graph captures: {@code {hidden, logits}} of the tokens in {@code ids} at the positions {@code at}. */
     Tensor[] step(Tensor ids, Tensor at, Session[] batch) {
         return scopedAll(() -> {
-            Tensor hidden = run(ids, batch, at, null);
+            Tensor hidden = run(embeddings(ids), batch, at, null);
             return new Tensor[]{hidden, logits(hidden)};
         });
     }
@@ -723,14 +732,34 @@ public final class Mistral5Model implements AutoCloseable {
      * be speculated.
      */
     Tensor prefill(int[] tokens, Session session) {
-        Tensor hidden = forward(tokens, session, null);
-        if (drafter != null) {
-            scopedAll(() -> {
-                absorb(tokens, hidden.to(embed.device()), session);
-                return new Tensor[0];
-            });
-        }
-        return hidden;
+        return prefill(tokens, session, null, null);
+    }
+
+    /**
+     * {@link #prefill(int[], Session)} for tokens some of which stand for image features.
+     *
+     * @param features {@code [k, dim]} the features that replace embeddings, or {@code null}.
+     * @param where    the {@code k} indices into {@code tokens} they replace.
+     */
+    Tensor prefill(int[] tokens, Session session, Tensor features, long[] where) {
+        return scopedAll(() -> {
+            Tensor ids = Tensor.of(tokens, tokens.length).to(embed.device());
+            Tensor e = embeddings(ids);
+            if (features != null) {
+                Tensor index = Tensor.of(where, where.length).to(embed.device());
+                e = o("aten::index_copy", e, 0L, index, bf16(features));
+            }
+            Tensor hidden = run(e, new Session[]{session}, null, null);
+            session.length += tokens.length;
+            if (drafter != null) {
+                Tensor inputs = e;
+                scopedAll(() -> {
+                    absorb(tokens, inputs, hidden.to(embed.device()), session);
+                    return new Tensor[0];
+                });
+            }
+            return new Tensor[]{hidden};
+        })[0];
     }
 
     /**
@@ -738,9 +767,10 @@ public final class Mistral5Model implements AutoCloseable {
      * but the last new position, which waits for the next token.
      *
      * @param tokens the tokens at the new positions.
+     * @param inputs {@code [T, dim]} their embeddings.
      * @param hidden {@code [T, dim]} their hidden states.
      */
-    private void absorb(int[] tokens, Tensor hidden, Session session) {
+    private void absorb(int[] tokens, Tensor inputs, Tensor hidden, Session session) {
         int t = tokens.length;
         boolean first = session.length == t;
         if (!first && (session.unwritten == null || session.unwritten.length != 0)) {
@@ -751,12 +781,10 @@ public final class Mistral5Model implements AutoCloseable {
         }
         int from = first ? 1 : 0;
         if (t > from) {
-            int[] next = Arrays.copyOfRange(tokens, from, t);
             Tensor states = first ? narrow(hidden, 0, 0, t - 1)
                     : t == 1 ? narrow(session.window, 0, 0, 1)
                     : cat(0, narrow(session.window, 0, 0, 1), narrow(hidden, 0, 0, t - 1));
-            Tensor ids = Tensor.of(next, next.length).to(embed.device());
-            drafter.forward(o("aten::index_select", embed, 0L, ids), states, session.draft, null);
+            drafter.forward(narrow(inputs, 0, from, t - from), states, session.draft, null);
         }
         smile.torch.Native.copy_(narrow(session.window, 0, 0, 1), narrow(hidden, 0, t - 1, 1));
         session.unwritten = new int[0];
@@ -946,7 +974,7 @@ public final class Mistral5Model implements AutoCloseable {
             }
         }
         return scopedAll(() -> {
-            Tensor hidden = run(ids, new Session[]{session}, at, null);
+            Tensor hidden = run(embeddings(ids), new Session[]{session}, at, null);
             smile.torch.Native.copy_(narrow(session.window, 0, 0, hidden.size(0)), hidden);
             return new Tensor[]{logits(hidden)};
         });

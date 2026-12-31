@@ -854,7 +854,11 @@ agreement with Mistral for production use by larger organisations. Plan, design 
   caches take 15 KB per position and GPU, 16 GB at 1M. At 1M the GPUs' 80 GB were nearly all allocated with one request
   and speculation off; several long requests at once, speculation and decoding long replies there are untested.
 - **Sampling:** Mistral recommends temperature 1.0 and `min_p` 0.005; `min_p` is off unless a request sets it.
-- **Not yet:** image input.
+- **Images** (parts of user messages): prepared as `mistral-common` does (bit for bit), encoded by the 30-layer Pixtral
+  tower on the first GPU and copied to the other ranks. The tower computes in float32: in bfloat16 its features are 4-9%
+  off on large images, in the PyTorch reference too. Prefix reuse keys image positions by the image's content.
+  `Mistral5VisionTest` compares pixels, features (0.17% off, the bfloat16 rounding of the result) and prompt ids with
+  `deep/tools/mistral5_vision_oracle.py`. Video and audio are not supported.
 
 ## EmbeddingGemma 2 (`smile.embedding.model.gemma`)
 

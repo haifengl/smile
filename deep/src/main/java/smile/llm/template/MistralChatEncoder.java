@@ -24,6 +24,7 @@ import java.util.function.Function;
 import java.util.function.ToIntFunction;
 import smile.llm.ChatOptions;
 import smile.llm.ContentPart;
+import smile.llm.ImageUrlPart;
 import smile.llm.Message;
 import smile.llm.Role;
 import smile.llm.TextPart;
@@ -45,7 +46,11 @@ import tools.jackson.databind.ObjectMapper;
  *
  * <p>The model has three reasoning efforts: {@code none}, {@code off}, {@code minimal} and {@code low} map to
  * {@code low}, {@code medium} and {@code high} to {@code high} (the default), {@code xhigh} and {@code max} to
- * {@code max}. Images are not encoded yet.
+ * {@code max}.
+ *
+ * <p>An image of a user turn is {@code ([IMG] x width [IMG_BREAK]) x height} with the last break replaced by
+ * {@code [IMG_END]}; only the {@code [IMG]} positions take image features. Images need the grid of each, from the
+ * image processor.
  *
  * @author Haifeng Li
  */
@@ -89,8 +94,23 @@ public final class MistralChatEncoder {
      */
     public int[] encodeIds(List<Message> dialog, ChatOptions options,
                            ToIntFunction<String> special, Function<String, int[]> text) {
+        return encodeIds(dialog, options, List.of(), special, text);
+    }
+
+    /**
+     * Encodes a dialog with images to token ids.
+     *
+     * @param dialog  the conversation.
+     * @param options chat options; may be {@code null}.
+     * @param grids   the token grid {@code (width, height)} of every image, in order.
+     * @param special the id of a control token.
+     * @param text    the ids of message text.
+     * @return the prompt ids.
+     */
+    public int[] encodeIds(List<Message> dialog, ChatOptions options, List<int[]> grids,
+                           ToIntFunction<String> special, Function<String, int[]> text) {
         IntArrayList ids = new IntArrayList(1024);
-        for (Segment s : encode(dialog, options)) {
+        for (Segment s : encode(dialog, options, grids)) {
             if (s.control()) {
                 ids.add(special.applyAsInt(s.text()));
             } else {
@@ -110,6 +130,18 @@ public final class MistralChatEncoder {
      * @return the prompt.
      */
     public List<Segment> encode(List<Message> dialog, ChatOptions options) {
+        return encode(dialog, options, List.of());
+    }
+
+    /**
+     * Encodes a dialog with images to segments.
+     *
+     * @param dialog  the conversation.
+     * @param options chat options; may be {@code null}.
+     * @param grids   the token grid {@code (width, height)} of every image of the dialog's user turns, in order.
+     * @return the prompt.
+     */
+    public List<Segment> encode(List<Message> dialog, ChatOptions options, List<int[]> grids) {
         if (dialog == null || dialog.isEmpty()) {
             throw new IllegalArgumentException("No messages provided.");
         }
@@ -126,6 +158,7 @@ public final class MistralChatEncoder {
         control(out, "<s>");
         boolean firstUser = true;
         List<String> callIds = new ArrayList<>();
+        var images = grids.iterator();
         for (int from = 0, to; from < dialog.size(); from = to) {
             Role role = dialog.get(from).role();
             for (to = from + 1; to < dialog.size() && dialog.get(to).role() == role; to++) {
@@ -145,17 +178,76 @@ public final class MistralChatEncoder {
                                 "[/MODEL_SETTINGS]");
                         firstUser = false;
                     }
-                    StringBuilder joined = new StringBuilder();
-                    for (Message m : run) {
-                        append(joined, text(m));
+                    control(out, "[INST]");
+                    for (Object chunk : chunks(run)) {
+                        if (chunk instanceof String piece) {
+                            plain(out, piece);
+                        } else {
+                            if (!images.hasNext()) {
+                                throw new IllegalArgumentException("images are not supported here");
+                            }
+                            image(out, images.next());
+                        }
                     }
-                    wrap(out, "[INST]", joined.toString(), "[/INST]");
+                    control(out, "[/INST]");
                 }
                 case assistant -> callIds = assistant(out, run, !dropHistoryReasoning || from > lastUser);
                 case tool -> results(out, run, callIds);
             }
         }
+        if (images.hasNext()) {
+            throw new IllegalArgumentException("more image grids than images");
+        }
         return out;
+    }
+
+    /**
+     * The texts and images of a run of user turns, as {@code mistral-common} merges them: texts that touch are one,
+     * with a blank line between those of different messages; a lone text followed by a lone image changes places.
+     * An image is the {@link ImageUrlPart} itself.
+     */
+    private static List<Object> chunks(List<Message> run) {
+        List<Object> chunks = new ArrayList<>();
+        StringBuilder pending = new StringBuilder();
+        for (Message m : run) {
+            boolean separate = !pending.isEmpty();
+            for (ContentPart part : m.parts()) {
+                if (part instanceof TextPart t) {
+                    if (t.text().isEmpty()) {
+                        continue;
+                    }
+                    if (separate && !pending.isEmpty()) {
+                        pending.append("\n\n");
+                        separate = false;
+                    }
+                    pending.append(t.text());
+                } else if (part instanceof ImageUrlPart image) {
+                    if (!pending.isEmpty()) {
+                        chunks.add(pending.toString());
+                        pending.setLength(0);
+                    }
+                    chunks.add(image);
+                } else {
+                    throw new IllegalArgumentException("audio and video are not supported");
+                }
+            }
+        }
+        if (!pending.isEmpty()) {
+            chunks.add(pending.toString());
+        }
+        if (chunks.size() == 2 && chunks.get(0) instanceof String && chunks.get(1) instanceof ImageUrlPart) {
+            java.util.Collections.swap(chunks, 0, 1);
+        }
+        return chunks;
+    }
+
+    private static void image(List<Segment> out, int[] grid) {
+        for (int row = 0; row < grid[1]; row++) {
+            for (int column = 0; column < grid[0]; column++) {
+                control(out, "[IMG]");
+            }
+            control(out, row + 1 < grid[1] ? "[IMG_BREAK]" : "[IMG_END]");
+        }
     }
 
     private static void control(List<Segment> out, String name) {
@@ -189,7 +281,7 @@ public final class MistralChatEncoder {
             if (part instanceof TextPart t) {
                 sb.append(t.text());
             } else {
-                throw new IllegalArgumentException("images, audio and video are not supported yet");
+                throw new IllegalArgumentException("only user messages may carry images");
             }
         }
         return sb.toString();
