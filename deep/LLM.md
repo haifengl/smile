@@ -332,7 +332,7 @@ The latent KV cache is bf16, and fp8 above 262144 tokens of context (`SMILE_GLM_
 
 ## Qwen4-35B-A3B (`smile.llm.model.qwen4`)
 
-`Qwen4` serves `Qwen/Qwen4-35B-A3B-FP8` on one GPU. The design is in `halo/docs/design/llm/QWEN4.md`; in short, every decoder layer is
+`Qwen4` serves `Qwen/Qwen4-35B-A3B-FP8` on one GPU. In short, every decoder layer is
 `x = x + block(mix(x))` over 4 hyper-connection branches (`Qwen4Hc`: a per-branch Gemma RMS norm, a low-rank sigmoid gate, a learned per-branch injection), the block being a Gated DeltaNet
 (`Qwen4Gdn`, the Qwen3.5 layer; the output gate is `sigmoid(z)`) or the sparse attention (`Qwen4Attention`: a gated GQA attention over the 2048 tokens chosen by a
 4-head indexer that scores mean-pooled groups of 4 raw keys with `sum(relu(q . k))`, plus the open group's tokens) followed by the MoE (`Qwen4Moe`: softmax top 8 of 256, renormalised,
@@ -800,8 +800,7 @@ llama.generate(prompt, 200, 0.8, 0.95, false, 0L, listener);
 ## Mistral 5 Flash (`smile.llm.model.mistral`)
 
 Research and testing only: the model is under the Mistral 5 Ecosystem Open-Weight licence, which needs a separate
-agreement with Mistral for production use by larger organisations. Plan, design and measurements:
-`halo/docs/design/llm/MISTRAL5.md`.
+agreement with Mistral for production use by larger organisations.
 
 - **Checkpoint:** Mistral's own layout (`params.json`, `tekken.json`, `consolidated-*.safetensors`); there is no `config.json`.
 - **Architecture:** 52 blocks on 3 wide residual streams; 40 linear-attention ("GDP") and 12 sparse-attention ("DSA")
