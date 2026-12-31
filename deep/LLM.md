@@ -850,6 +850,9 @@ agreement with Mistral for production use by larger organisations. Plan, design 
   CUDA graphs. 2 concurrent requests total about 55 tok/s, 4 total 85-95, 8
   (`smile.chat.max-batch-size=8`) 125-130, 32 (`max-batch-size=32`, long replies) about 200.
 - **Memory** (`max-seq-len=32768`): about 39 GB per GPU serving with 4 slots, 48 GB at most with 32 and 64 requests queued.
+- **Long context:** needle tests pass at 126k (70 s), 530k (9 min) and 1.03M tokens (26 min). The sparse-attention
+  caches take 15 KB per position and GPU, 16 GB at 1M. At 1M the GPUs' 80 GB were nearly all allocated with one request
+  and speculation off; several long requests at once, speculation and decoding long replies there are untested.
 - **Sampling:** Mistral recommends temperature 1.0 and `min_p` 0.005; `min_p` is off unless a request sets it.
 - **Not yet:** image input.
 

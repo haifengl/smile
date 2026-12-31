@@ -18,6 +18,10 @@ package smile.llm.model.mistral;
 
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.ArrayList;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
 import org.junit.jupiter.api.Assumptions;
 import org.junit.jupiter.api.Test;
 import smile.llm.ChatOptions;
@@ -60,6 +64,38 @@ public class Mistral5ChatTest {
                         reply.completionTokens().length, (System.nanoTime() - start) / 1e9, reply.reason(), reply.content());
                 assertTrue(reply.content().contains(c[1]), "no '" + c[1] + "' in " + reply.content());
             }
+        }
+    }
+
+    /**
+     * Threads that generate at the same time share the ranks. Their work has to reach every rank in the same order:
+     * ranks that disagree wait for each other in different collectives for ever. Opt-in like the test above.
+     */
+    @Test
+    public void testGivenConcurrentCallersThenEveryRequestIsAnswered() throws Exception {
+        int gpus = Integer.parseInt(System.getenv().getOrDefault("MISTRAL5_CHAT", "0"));
+        Assumptions.assumeTrue(gpus > 0, "set MISTRAL5_CHAT");
+        Path dir = Path.of(System.getenv().getOrDefault("MISTRAL5_DIR", "model/mistral5-flash"));
+        byte[] devices = new byte[gpus];
+        for (int i = 0; i < gpus; i++) {
+            devices[i] = (byte) i;
+        }
+        int callers = 4;
+        var pool = Executors.newFixedThreadPool(callers);
+        try (Mistral5 model = Mistral5.build(dir.toString(), 0, 4096, devices, callers, false)) {
+            var replies = new ArrayList<Future<String>>();
+            for (int i = 0; i < 3 * callers; i++) {
+                int a = 100 + 37 * i;
+                int[] prompt = encode(model, "What is " + a + " + 1000? Answer with the number only.");
+                replies.add(pool.submit(() -> model.generate(prompt, 200, 0.0, 1.0, false, 0, null, null).content()));
+            }
+            for (int i = 0; i < replies.size(); i++) {
+                String expected = String.valueOf(1100 + 37 * i);
+                String reply = replies.get(i).get(5, TimeUnit.MINUTES);
+                assertTrue(reply.replace(",", "").contains(expected), "no '" + expected + "' in " + reply);
+            }
+        } finally {
+            pool.shutdownNow();
         }
     }
 
