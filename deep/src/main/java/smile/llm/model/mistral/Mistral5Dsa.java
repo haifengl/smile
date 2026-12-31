@@ -39,6 +39,9 @@ final class Mistral5Dsa {
     private static final int SCORE_CHUNK = 64;
     /** Positions that attend together; each gathers {@code topk} keys and values. */
     private static final int ATTEND_CHUNK = 32;
+    /** A batch takes up to this many positions while their scores stay within {@link #SCORES_PER_BATCH}. */
+    private static final int ATTEND_CHUNK_MAX = 128;
+    private static final long SCORES_PER_BATCH = 4L << 20;
     private static final boolean REFERENCE = "1".equals(System.getenv("SMILE_MISTRAL_REFERENCE_DSA"));
 
     /** Positions a cache holds at first; it doubles when full. */
@@ -287,10 +290,12 @@ final class Mistral5Dsa {
         long indexHeads = indexQuery.size(1);
         long n = key.size(0);
         long k = Math.min(args.indexTopk(), n);
-        Tensor[] chunks = new Tensor[(int) ((t + ATTEND_CHUNK - 1) / ATTEND_CHUNK)];
+        // larger batches are faster; a long cache takes smaller ones, which bound the memory of the scores
+        long size = Math.max(ATTEND_CHUNK, Math.min(ATTEND_CHUNK_MAX, SCORES_PER_BATCH / n));
+        Tensor[] chunks = new Tensor[(int) ((t + size - 1) / size)];
         for (int c = 0; c < chunks.length; c++) {
-            long from = (long) c * ATTEND_CHUNK;
-            long count = Math.min(t - from, ATTEND_CHUNK);
+            long from = c * size;
+            long count = Math.min(t - from, size);
             chunks[c] = scopedAll(() -> {
                 // the codes and keys are exact in bfloat16; the products are summed in float32
                 Tensor queries = bf16(reshape(narrow(indexQuery, 0, from, count), count * indexHeads, -1));
