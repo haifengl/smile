@@ -612,6 +612,14 @@ public final class Mistral5Model implements AutoCloseable {
         }
     }
 
+    /**
+     * Whether this set of sessions has a decode graph, possibly one that has to be captured again. Changes nothing, so
+     * that asking one rank leaves the caches of all ranks alike.
+     */
+    boolean hasGraph(Session[] batch) {
+        return graphs.containsKey(ordered(batch));
+    }
+
     Tensor replay(int token, Session session) {
         return replay(new int[]{token}, new Session[]{session});
     }

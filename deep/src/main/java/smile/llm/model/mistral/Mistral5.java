@@ -53,6 +53,11 @@ public final class Mistral5 implements LanguageModel, ModelExecutor, AutoCloseab
      * turn of a chat starts with this prompt but may render its last tokens differently.
      */
     private static final int SNAPSHOT_GAP = 32;
+    /**
+     * The steps a batch of several requests decodes eagerly before its graph is captured. A capture costs about as much
+     * as ten eager steps, and while requests start and finish most sets of them last only a few.
+     */
+    private static final int CAPTURE_AFTER = 8;
     /** The drafts per round the predictor was made for. */
     static final int DRAFTS = 3;
     /** Longest prefill piece run at once, which bounds the memory of activations. */
@@ -69,6 +74,9 @@ public final class Mistral5 implements LanguageModel, ModelExecutor, AutoCloseab
     final Mistral5Model[] replicas;
     final Map<Integer, Mistral5Model.Session[]> sessions = new ConcurrentHashMap<>();
     private volatile boolean graphsFailed;
+    /** The sessions of the last decode step, and for how many steps in a row they have been the same. */
+    private Set<Mistral5Model.Session> composition = Set.of();
+    private int repeats;
     private volatile boolean prefixReuse = true;
     /** The failure that left the ranks out of step, if any. */
     private volatile Throwable broken;
@@ -525,7 +533,7 @@ public final class Mistral5 implements LanguageModel, ModelExecutor, AutoCloseab
      */
     private boolean prepareGraph(Mistral5Model.Session[][] batch) {
         boolean empty = Arrays.stream(batch).anyMatch(s -> s[0].length() == 0);
-        if (graphsFailed || empty || !replicas[0].supportsGraph()) {
+        if (graphsFailed || empty || !replicas[0].supportsGraph() || !worthCapturing(batch)) {
             return false;
         }
         var barrier = group == null ? null : new CyclicBarrier(workers.length);
@@ -535,6 +543,15 @@ public final class Mistral5 implements LanguageModel, ModelExecutor, AutoCloseab
             replicas[rank].prepareGraph(mine, barrier);
             return true;
         });
+    }
+
+    /** Whether the batch has a graph already, or should get one now. All ranks share the answer. */
+    private boolean worthCapturing(Mistral5Model.Session[][] batch) {
+        Mistral5Model.Session[] first = Arrays.stream(batch).map(s -> s[0]).toArray(Mistral5Model.Session[]::new);
+        Set<Mistral5Model.Session> sessions = Set.of(first);
+        repeats = sessions.equals(composition) ? repeats + 1 : 1;
+        composition = sessions;
+        return batch.length == 1 || repeats >= CAPTURE_AFTER || replicas[0].hasGraph(first);
     }
 
     /** Readies graphs on one rank; {@code false} if the step is not one that runs on graphs. */

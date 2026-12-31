@@ -836,7 +836,9 @@ agreement with Mistral for production use by larger organisations. Plan, design 
   with, decoding it alone: the products round differently for another number of rows.
 - **Decode CUDA graphs** (on by default, `SMILE_DECODE_CUDA_GRAPH=0` disables): the single-token step of each set of
   requests that decode together is one graph per rank (at most 16 are kept), captured when the set first appears and
-  again when its sparse-attention caches double (from 4,096 positions). The caches are preallocated in bfloat16, which
+  again when its sparse-attention caches double (from 4,096 positions). A batch of several requests decodes eagerly
+  until the same requests have run 8 steps in a row: while requests come and go, most sets are too short-lived to pay
+  for a capture. The caches are preallocated in bfloat16, which
   holds the fp8 values exactly; closed sessions are reused with their graphs. The model
   warms up at load, because the first replay in a process takes about 14 s. A replay is bit-identical to eager decoding.
   That needs the sparse layers to attend to the selected positions in position order: the last bits of a score depend
@@ -846,7 +848,8 @@ agreement with Mistral for production use by larger organisations. Plan, design 
   itself may never return; its thread is left behind.
 - **Speed** (8 x A100-80GB, over HTTP, 3 drafts): one request 48-77 tok/s, 38-40 without speculation, under 4 without
   CUDA graphs. 2 concurrent requests total about 55 tok/s, 4 total 85-95, 8
-  (`smile.chat.max-batch-size=8`) 125-130.
+  (`smile.chat.max-batch-size=8`) 125-130, 32 (`max-batch-size=32`, long replies) about 200.
+- **Memory** (`max-seq-len=32768`): about 39 GB per GPU serving with 4 slots, 48 GB at most with 32 and 64 requests queued.
 - **Sampling:** Mistral recommends temperature 1.0 and `min_p` 0.005; `min_p` is off unless a request sets it.
 - **Not yet:** image input.
 
