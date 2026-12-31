@@ -27,8 +27,7 @@ import tools.jackson.databind.ObjectMapper;
  * <p>The model is a stack of blocks, each one token mixer (linear attention, "GDP", or sparse attention, "DSA")
  * and at most one feed-forward (a dense clamped squared-ReLU network or a mixture of experts). The residual is
  * carried in several wide streams. {@code hybrid_layer_pattern} has one character per <em>sublayer</em>:
- * {@code M} linear attention, {@code *} sparse attention, {@code -} dense, {@code E} experts. See
- * {@code halo/docs/design/llm/MISTRAL5.md}.
+ * {@code M} linear attention, {@code *} sparse attention, {@code -} dense, {@code E} experts.
  *
  * @author Haifeng Li
  */

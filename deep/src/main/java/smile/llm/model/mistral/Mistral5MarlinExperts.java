@@ -31,8 +31,7 @@ import static smile.llm.model.mistral.Mx.*;
  * <p>NVFP4 scales are E4M3 numbers, one per 16 inputs, with one float global scale per matrix. Only normal E4M3
  * powers of two are produced, which span 15 powers: each matrix's largest E8M0 scale maps to 2^8 and scales more
  * than 14 powers of two below it become zero. Some matrices span far more; the flushed weights are below 2^-15 of
- * the largest scale and the model's output stays within its own bf16 rounding noise (measured, see
- * {@code halo/docs/design/llm/MISTRAL5.md}).
+ * the largest scale and the model's output stays within its own bf16 rounding noise (measured).
  *
  * @author Haifeng Li
  */

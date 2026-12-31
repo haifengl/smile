@@ -3,7 +3,7 @@
 
 Transcribed from Mistral's vLLM fork (Mistral5-NemoChonk-Preview, commit 16916ca8d880, mistral_large5/nvidia), which
 cannot run on A100. No compiled vLLM code. The blocks are spread over all visible GPUs (experts stay 4-bit and are
-dequantised per use), and decoding is incremental. See halo/docs/design/llm/MISTRAL5.md.
+dequantised per use), and decoding is incremental.
 
   mistral5_oracle.py CKPT chat "What is the capital of France?"       greedy reply
   mistral5_oracle.py CKPT dump OUT.safetensors --tokens ids.json     per-block streams and logits of one prompt

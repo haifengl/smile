@@ -119,4 +119,4 @@ root [README.md](./README.md) holds the module map, installation, and quick star
 | Spark pipelines | [spark/README.md](./spark/README.md) |
 | The inference server (REST, ONNX, LLM chat) | [serve/README.md](./serve/README.md) |
 | Studio UI, notebooks, kernels, agent panel; `smile` CLI subcommands and flags | [studio/README.md](./studio/README.md), [studio/CLI.md](./studio/CLI.md) |
-| Agent skills (this file's format), slash commands, Studio's AI harness, LLM clients, MCP — or product strategy | [.smile/SMILE.md](./.smile/SMILE.md) → `../ioa/agent/src`, `../halo` (closed source) |
+| Agent skills (this file's format), slash commands, Studio's AI harness, LLM clients, MCP — or product strategy | [.smile/SMILE.md](./.smile/SMILE.md) → `../ioa/agent/src` |
