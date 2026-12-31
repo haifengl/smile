@@ -654,6 +654,7 @@ public class ChatService implements OpenAiModelContributor {
         switch (model) {
             case Llama llama -> llama.setPrefixReuseEnabled(enabled);
             case MiniMax minimax -> minimax.setPrefixReuseEnabled(enabled);
+            case smile.llm.model.mistral.Mistral5 mistral -> mistral.setPrefixReuseEnabled(enabled);
             case smile.llm.model.deepseek.DeepSeek deepseek -> deepseek.setPrefixReuseEnabled(enabled);
             case smile.llm.model.inkling.Inkling inkling -> inkling.setPrefixReuseEnabled(enabled);
             case smile.llm.model.inkling.InklingTp tp -> tp.setPrefixReuseEnabled(enabled);

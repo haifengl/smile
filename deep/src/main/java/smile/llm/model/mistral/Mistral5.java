@@ -39,7 +39,8 @@ import smile.torch.Aten;
 /**
  * Mistral 5 Flash behind the chat and engine interfaces: text in, text out, tensor and expert parallel over the given
  * GPUs with one thread per GPU. The requests of a decode step run as one batch; a request that decodes alone can be
- * speculated with the bundled multi-token predictor. There is no prefix reuse or image input yet.
+ * speculated with the bundled multi-token predictor. A request that starts with an earlier one's prompt goes on from there.
+ * There is no image input yet.
  *
  * @author Haifeng Li
  */
@@ -47,6 +48,11 @@ public final class Mistral5 implements LanguageModel, ModelExecutor, AutoCloseab
     private static final org.slf4j.Logger logger = org.slf4j.LoggerFactory.getLogger(Mistral5.class);
     /** How long the other ranks get to finish once one has failed. */
     private static final long RANK_GRACE_NANOS = TimeUnit.SECONDS.toNanos(10);
+    /**
+     * Where prefill takes the snapshot that later requests start from, counted from the end of the prompt: the next
+     * turn of a chat starts with this prompt but may render its last tokens differently.
+     */
+    private static final int SNAPSHOT_GAP = 32;
     /** The drafts per round the predictor was made for. */
     static final int DRAFTS = 3;
     /** Longest prefill piece run at once, which bounds the memory of activations. */
@@ -63,6 +69,7 @@ public final class Mistral5 implements LanguageModel, ModelExecutor, AutoCloseab
     final Mistral5Model[] replicas;
     final Map<Integer, Mistral5Model.Session[]> sessions = new ConcurrentHashMap<>();
     private volatile boolean graphsFailed;
+    private volatile boolean prefixReuse = true;
     /** The failure that left the ranks out of step, if any. */
     private volatile Throwable broken;
     private final AtomicInteger nextId = new AtomicInteger(1);
@@ -260,10 +267,10 @@ public final class Mistral5 implements LanguageModel, ModelExecutor, AutoCloseab
         try {
             if (listener != null) {
                 listener.onInputTokens(prompt.length);
-                listener.onCachedInputTokens(0);
+                listener.onCachedInputTokens(prefixLen(id));
             }
             if (maxGen > 0) {
-                int next = sample(prefill(id, prompt, 0), temperature, topp);
+                int next = sample(prefill(id, prompt, prefixLen(id)), temperature, topp);
                 int position = prompt.length;
                 while (true) {
                     if (cancelRequested != null && cancelRequested.getAsBoolean()) {
@@ -355,13 +362,24 @@ public final class Mistral5 implements LanguageModel, ModelExecutor, AutoCloseab
             throw new IllegalStateException("all " + maxSessions + " request slots are in use");
         }
         int id = nextId.getAndIncrement();
-        sessions.put(id, onAllRanks(rank -> replicas[rank].newSession()).toArray(Mistral5Model.Session[]::new));
+        boolean reuse = prefixReuse;
+        sessions.put(id, onAllRanks(rank -> reuse ? replicas[rank].newSession(prompt, maxSessions)
+                : replicas[rank].newSession()).toArray(Mistral5Model.Session[]::new));
         return id;
+    }
+
+    /**
+     * Sets whether a request goes on from the state of an earlier one whose prompt it starts with.
+     *
+     * @param enabled {@code true}, the default, to reuse.
+     */
+    public void setPrefixReuseEnabled(boolean enabled) {
+        prefixReuse = enabled;
     }
 
     @Override
     public int prefixLen(int requestId) {
-        return 0;
+        return (int) session(requestId)[0].length();
     }
 
     @Override
@@ -375,10 +393,14 @@ public final class Mistral5 implements LanguageModel, ModelExecutor, AutoCloseab
         if (s[0].length() != from) {
             throw new IllegalStateException("request " + requestId + " is at position " + s[0].length() + ", not " + from);
         }
+        int mark = prompt.length - SNAPSHOT_GAP;
         return onRanks(rank -> {
             Tensor logits = null;
-            for (int start = from; start < to; start += CHUNK) {
+            for (int start = from; start < to; ) {
                 int end = Math.min(to, start + CHUNK);
+                if (start < mark && mark < end) {
+                    end = mark;
+                }
                 try (Tensor hidden = replicas[rank].prefill(Arrays.copyOfRange(prompt, start, end), s[rank])) {
                     if (end == prompt.length) {
                         try (Tensor last = Aten.one("aten::narrow", hidden, 0L, hidden.size(0) - 1, 1L)) {
@@ -386,6 +408,10 @@ public final class Mistral5 implements LanguageModel, ModelExecutor, AutoCloseab
                         }
                     }
                 }
+                if (end == mark && prefixReuse) {
+                    replicas[rank].snapshot(s[rank], Arrays.copyOf(prompt, mark));
+                }
+                start = end;
             }
             return logits;
         });

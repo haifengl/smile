@@ -146,6 +146,8 @@ public final class Mistral5Model implements AutoCloseable {
         private Tensor window;
         /** The tokens at the positions of {@code window}'s rows but the first; {@code null} if drafting is off. */
         private int[] unwritten;
+        /** The state a later request with the same first tokens can start from; {@code null} if there is none. */
+        private Snapshot snapshot;
         /** The graph of a verify of a full window, and those of a round of drafts by the number of unwritten rows. */
         private Captured verifyGraph;
         private final Captured[] draftGraphs = new Captured[Mistral5.DRAFTS + 2];
@@ -181,10 +183,18 @@ public final class Mistral5Model implements AutoCloseable {
                 draft.reset();
             }
             unwritten = null;
-            idle.push(this);
+            idle.add(this);
+        }
+
+        private void dropSnapshot() {
+            if (snapshot != null) {
+                snapshot.close();
+                snapshot = null;
+            }
         }
 
         private void free() {
+            dropSnapshot();
             graphs.entrySet().removeIf(e -> {
                 boolean mine = e.getKey().contains(this);
                 if (mine) {
@@ -221,6 +231,21 @@ public final class Mistral5Model implements AutoCloseable {
         }
     }
 
+    /** The recurrent states of a sequence after its first {@code tokens}, and the hidden state of the last of them. */
+    private record Snapshot(int[] tokens, Tensor[] tails, Tensor[] memories, Tensor hidden) {
+        void close() {
+            for (int i = 0; i < tails.length; i++) {
+                if (tails[i] != null) {
+                    tails[i].close();
+                    memories[i].close();
+                }
+            }
+            if (hidden != null) {
+                hidden.close();
+            }
+        }
+    }
+
     /** A graph, valid while the caches it addresses keep these capacities. */
     private record Captured(Mistral5Graph graph, long[] capacities) {
     }
@@ -239,7 +264,8 @@ public final class Mistral5Model implements AutoCloseable {
 
     /** Every weight this model loaded. */
     private final java.util.List<Tensor> weights = new java.util.ArrayList<>();
-    private final java.util.ArrayDeque<Session> idle = new java.util.ArrayDeque<>();
+    /** The closed sessions, the longest closed first. */
+    private final java.util.ArrayList<Session> idle = new java.util.ArrayList<>();
     private final java.util.List<Session> all = new java.util.ArrayList<>();
     private static final boolean GRAPHS = !"0".equals(System.getenv("SMILE_DECODE_CUDA_GRAPH"));
 
@@ -315,16 +341,108 @@ public final class Mistral5Model implements AutoCloseable {
      * @return the session.
      */
     public Session newSession() {
-        Session session = idle.poll();
-        if (session == null) {
-            AutoCloseable[] states = new AutoCloseable[blocks.length];
-            for (int i = 0; i < blocks.length; i++) {
-                states[i] = blocks[i].gdp != null ? new Mistral5Gdp.State() : new Mistral5Dsa.State();
-            }
-            session = new Session(states, created++);
-            all.add(session);
-        }
+        Session session = idle.isEmpty() ? create() : idle.removeLast();
+        session.dropSnapshot();
         return session;
+    }
+
+    /**
+     * The state for a request: a closed session whose snapshot is a prefix of the prompt, restored, and else a new
+     * one, or the longest closed one once there are {@code most}. {@link Session#length} tells what was restored. The
+     * ranks of a group make the same calls, so they choose the same session.
+     *
+     * @param prompt the tokens of the request.
+     * @param most   the sessions to keep.
+     */
+    Session newSession(int[] prompt, int most) {
+        Session best = null;
+        for (Session s : idle) {
+            Snapshot snapshot = s.snapshot;
+            // at least the last token of the prompt has to run, for the logits
+            if (snapshot != null && snapshot.tokens().length < prompt.length
+                    && (best == null || snapshot.tokens().length > best.snapshot.tokens().length)
+                    && Arrays.equals(snapshot.tokens(), 0, snapshot.tokens().length,
+                            prompt, 0, snapshot.tokens().length)) {
+                best = s;
+            }
+        }
+        if (best != null) {
+            idle.remove(best);
+            restoreSnapshot(best);
+            return best;
+        }
+        Session session = idle.isEmpty() || all.size() < most ? create() : idle.removeFirst();
+        session.dropSnapshot();
+        return session;
+    }
+
+    private Session create() {
+        AutoCloseable[] states = new AutoCloseable[blocks.length];
+        for (int i = 0; i < blocks.length; i++) {
+            states[i] = blocks[i].gdp != null ? new Mistral5Gdp.State() : new Mistral5Dsa.State();
+        }
+        Session session = new Session(states, created++);
+        all.add(session);
+        return session;
+    }
+
+    /**
+     * Remembers the state of a sequence so that a later request that starts with the same tokens can go on from here,
+     * after the sequence itself is closed. A sequence keeps one snapshot, the last taken.
+     *
+     * @param tokens the tokens of the sequence so far.
+     */
+    void snapshot(Session session, int[] tokens) {
+        if (tokens.length != session.length) {
+            throw new IllegalArgumentException("a snapshot takes the tokens of the sequence");
+        }
+        Snapshot old = session.snapshot;
+        Tensor[] tails = old != null ? old.tails() : new Tensor[blocks.length];
+        Tensor[] memories = old != null ? old.memories() : new Tensor[blocks.length];
+        Tensor hidden = old != null ? old.hidden() : null;
+        for (int i = 0; i < blocks.length; i++) {
+            if (session.states[i] instanceof Mistral5Gdp.State gdp) {
+                if (tails[i] == null) {
+                    tails[i] = keep(o("aten::clone", gdp.tail()));
+                    memories[i] = keep(o("aten::clone", gdp.memory()));
+                } else {
+                    smile.torch.Native.copy_(tails[i], gdp.tail());
+                    smile.torch.Native.copy_(memories[i], gdp.memory());
+                }
+            }
+        }
+        // the draft entry of the last position is not written yet: it needs the hidden state
+        if (session.unwritten != null && session.unwritten.length == 0) {
+            try (Tensor row = narrow(session.window, 0, 0, 1)) {
+                if (hidden == null) {
+                    hidden = keep(o("aten::clone", row));
+                } else {
+                    smile.torch.Native.copy_(hidden, row);
+                }
+            }
+        }
+        session.snapshot = new Snapshot(tokens.clone(), tails, memories, hidden);
+    }
+
+    private void restoreSnapshot(Session session) {
+        Snapshot snapshot = session.snapshot;
+        int length = snapshot.tokens().length;
+        // the caches still hold the rows of these positions; later rows are simply overwritten
+        for (int i = 0; i < blocks.length; i++) {
+            if (session.states[i] instanceof Mistral5Gdp.State gdp) {
+                gdp.load(snapshot.tails()[i], snapshot.memories()[i]);
+            } else {
+                ((Mistral5Dsa.State) session.states[i]).truncate(length);
+            }
+        }
+        session.length = length;
+        if (drafter != null && snapshot.hidden() != null) {
+            session.draft.truncate(length - 1);
+            try (Tensor row = narrow(session.window, 0, 0, 1)) {
+                smile.torch.Native.copy_(row, snapshot.hidden());
+            }
+            session.unwritten = new int[0];
+        }
     }
 
     /** Frees the closed sessions, so that the next ones start with fresh caches. */

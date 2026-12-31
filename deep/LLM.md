@@ -823,6 +823,11 @@ agreement with Mistral for production use by larger organisations. Plan, design 
   request decodes; others join the batched decode graph, and a request keeps the hidden states of up to 1,023 plain
   steps so that it can draft again afterwards. Per round 1.3 to 2.8 drafts were accepted on the test prompts.
   `Mistral5SpeculationTest` checks a speculating request against plain decoding.
+- **Prefix reuse** (`smile.chat.kv-cache.prefix-reuse`, on by default): linear-attention state cannot be cut back to
+  an arbitrary position, so prefill snapshots it 32 tokens before the end of each prompt. A closed session keeps its
+  caches and snapshot; a later prompt that starts with the same tokens restores it and prefills only the rest, which is
+  bit-identical to a cold prefill cut at the same position. Each of the `max-batch-size` sessions holds one snapshot;
+  nothing is shared between requests that run at the same time. `Mistral5PrefixReuseTest` checks it.
 - **Accuracy:** against a PyTorch transcription of Mistral's implementation (`deep/tools/mistral5_oracle.py`), top-1
   agreement 98.7-99.0 % on 2,901 positions of raw text, which is the agreement of the reference with itself when only
   the prefill length changes. Compare on raw text or assistant turns: inside a user turn the model amplifies single
@@ -842,7 +847,7 @@ agreement with Mistral for production use by larger organisations. Plan, design 
 - **Speed** (8 x A100-80GB, over HTTP, 3 drafts): one request 48-77 tok/s, 38-40 without speculation, under 4 without
   CUDA graphs. 2 concurrent requests total about 55 tok/s, 4 total 85-95, 8
   (`smile.chat.max-batch-size=8`) 125-130.
-- **Not yet:** prefix reuse, image input, `min_p`.
+- **Not yet:** image input, `min_p`.
 
 ## EmbeddingGemma 2 (`smile.embedding.model.gemma`)
 

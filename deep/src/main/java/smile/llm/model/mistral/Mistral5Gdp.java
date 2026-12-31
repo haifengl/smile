@@ -53,6 +53,22 @@ final class Mistral5Gdp {
             recording = true;
         }
 
+        /** The convolution's last inputs, for a snapshot; {@code null} before the first token. */
+        Tensor tail() {
+            return tail;
+        }
+
+        /** The recurrent state, for a snapshot. */
+        Tensor memory() {
+            return memory;
+        }
+
+        /** Sets the state to a snapshot of it. */
+        void load(Tensor savedTail, Tensor savedMemory) {
+            Native.copy_(tail, savedTail);
+            Native.copy_(memory, savedMemory);
+        }
+
         /** Makes the state that of an empty sequence, keeping the buffers where they are. */
         void reset() {
             if (tail != null) {
