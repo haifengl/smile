@@ -1658,6 +1658,14 @@ public final class Native {
     }
 
 
+    /** @return {@code true} when the fused Mistral 5 kernels are compiled in (a CUDA build with Marlin). */
+    public static boolean mistralOpsAvailable() {
+        return Bindings.MISTRAL_STREAM_READ != null && Bindings.MISTRAL_STREAM_WRITE != null
+                && Bindings.MISTRAL_ACTIVATION != null && Bindings.MISTRAL_GDP_INPUT != null
+                && Bindings.MISTRAL_GDP_GATES != null && Bindings.MISTRAL_GDP_OUTPUT != null
+                && Bindings.MISTRAL_FP8 != null;
+    }
+
     /** @return {@code true} when the NVFP4 Marlin MoE kernels and repack functions are compiled in. */
     public static boolean marlinMoeNvfp4Available() {
         return Bindings.MOE_ALIGN != null && Bindings.MARLIN_MOE_NVFP4_GEMM != null

@@ -197,8 +197,12 @@ final class Mx {
         return reshape(mul(reshape(q[0], grouped), unsqueeze(q[1], -1)), shape);
     }
 
-    /** Whether chains of small operations run on fused kernels; {@code SMILE_MISTRAL_REFERENCE_OPS=1} disables it. */
-    static final boolean FUSED = !"1".equals(System.getenv("SMILE_MISTRAL_REFERENCE_OPS"));
+    /**
+     * Whether chains of small operations run on fused kernels: where the native library has them, unless
+     * {@code SMILE_MISTRAL_REFERENCE_OPS=1}.
+     */
+    static final boolean FUSED = !"1".equals(System.getenv("SMILE_MISTRAL_REFERENCE_OPS"))
+            && smile.torch.Native.mistralOpsAvailable();
 
     /** Collects the tensors kept while a model loads on this thread, which the model has to close. */
     static final ThreadLocal<java.util.List<Tensor>> OWNED = new ThreadLocal<>();
