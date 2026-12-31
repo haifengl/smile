@@ -799,8 +799,9 @@ llama.generate(prompt, 200, 0.8, 0.95, false, 0L, listener);
 
 ## Mistral 5 Flash (`smile.llm.model.mistral`)
 
-Research and testing only: the model is under the Mistral 5 Ecosystem Open-Weight licence, which needs a separate
-agreement with Mistral for production use by larger organisations.
+The model is under the Mistral 5 Ecosystem Open-Weight licence (a modified MIT license).
+Organizations with more than $1 billion in annual revenue must obtain a separate
+commercial agreement with Mistral AI before self-hosting or deploying the models.
 
 - **Checkpoint:** Mistral's own layout (`params.json`, `tekken.json`, `consolidated-*.safetensors`); there is no `config.json`.
 - **Architecture:** 52 blocks on 3 wide residual streams; 40 linear-attention ("GDP") and 12 sparse-attention ("DSA")
