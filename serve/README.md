@@ -81,7 +81,7 @@ Point `smile.chat.model` at a directory with the Mistral-format checkpoint and g
 (`smile.chat.devices=0,1,2,3,4,5,6,7`). Reasoning effort (`low`, `high`, `max`), streaming and tool calls work;
 a follow-up turn prefills only what is new; there is no image input yet. A lone request is decoded speculatively with the checkpoint's multi-token
 predictor (`smile.chat.speculative=false` turns it off) at 48-77 tok/s; concurrent requests are batched (4 total
-85-95 tok/s). Use is limited by the Mistral 5 licence; see `deep/LLM.md`.
+85-95 tok/s). Mistral recommends temperature 1.0 with `min_p` 0.005. Use is limited by the Mistral 5 licence; see `deep/LLM.md`.
 
 ## Speech to Text
 
@@ -2334,6 +2334,7 @@ stopping peer in-flight generations.
 | `max_completion_tokens` | `int` | — | Alias for `max_tokens`; takes precedence when set |
 | `temperature` | `double` | server default | Sampling temperature (higher = more random). Omit it to use the server default: `smile.chat.temperature`, else `generation_config.json`, else `1.0` |
 | `top_p` | `double` | server default | Nucleus-sampling threshold; omit it for the server default (`smile.chat.top-p`, else `generation_config.json`, else `1.0`) |
+| `min_p` | `double` | `0` (off) | Tokens less likely than this times the most likely token are not sampled; local models only. Models other than Mistral 5 decode such a sampled request without speculation |
 | `logprobs` | `boolean` | `false` | Deliberately not supported: `true` is rejected with HTTP 400. OpenAI offers log-probabilities only on some non-reasoning models and Anthropic's API never has; all models served here are reasoning models, whose hidden reasoning tokens would make per-token log-probabilities misleading |
 | `seed` | `long` | `0` | Random seed (0 = non-deterministic) |
 | `stream` | `boolean` | `false` | `true` → SSE chunks; `false`/omitted → single `chat.completion` JSON |

@@ -257,6 +257,36 @@ public interface ModelExecutor {
     Tensor decodeStep(int[] requestIds, int[] lastTokens, int[] positions);
 
     /**
+     * Whether speculative rounds can apply a min-p threshold. The engine does not speculate a sampled request that
+     * sets one for an executor that cannot.
+     *
+     * @return {@code false} unless overridden.
+     */
+    default boolean speculatesMinP() {
+        return false;
+    }
+
+    /**
+     * A speculative round for requests that share a min-p threshold.
+     *
+     * @param requestIds  the requests.
+     * @param lastTokens  their last tokens.
+     * @param positions   the positions of those.
+     * @param numDrafts   drafts per request.
+     * @param temperature sampling temperature (verify).
+     * @param topp        nucleus top-p (verify).
+     * @param minp        min-p threshold (verify); {@code 0} is off.
+     * @return the accepted tokens of each request.
+     */
+    default int[][] speculateStep(int[] requestIds, int[] lastTokens, int[] positions,
+                                  int numDrafts, double temperature, double topp, double minp) {
+        if (minp > 0 && temperature > 0) {
+            throw new UnsupportedOperationException("speculation with min-p");
+        }
+        return speculateStep(requestIds, lastTokens, positions, numDrafts, temperature, topp);
+    }
+
+    /**
      * One speculative MTP round for a uniform draft depth.
      *
      * <p>Default throws; Qwen overrides when MTP weights are loaded.

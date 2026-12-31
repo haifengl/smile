@@ -1204,6 +1204,15 @@ public class ChatService implements OpenAiModelContributor {
             throw new jakarta.ws.rs.BadRequestException("This model's maximum context length is " + model.maxSeqLen()
                     + " tokens, but the prompt has " + promptLen + " tokens");
         }
+        if (genReq != null && request.minP != null) {
+            if (!(request.minP >= 0 && request.minP <= 1)) {
+                throw new jakarta.ws.rs.BadRequestException("min_p must be between 0 and 1");
+            }
+            if (request.minP > 0 && (engine == null || model instanceof GenAiChatModel)) {
+                throw new jakarta.ws.rs.BadRequestException("This model does not support min_p");
+            }
+            genReq = genReq.withMinP(request.minP);
+        }
         if (genReq == null) {
             throw new IllegalStateException("Failed to build generation request");
         }

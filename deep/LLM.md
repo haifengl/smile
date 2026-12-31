@@ -847,7 +847,8 @@ agreement with Mistral for production use by larger organisations. Plan, design 
 - **Speed** (8 x A100-80GB, over HTTP, 3 drafts): one request 48-77 tok/s, 38-40 without speculation, under 4 without
   CUDA graphs. 2 concurrent requests total about 55 tok/s, 4 total 85-95, 8
   (`smile.chat.max-batch-size=8`) 125-130.
-- **Not yet:** image input, `min_p`.
+- **Sampling:** Mistral recommends temperature 1.0 and `min_p` 0.005; `min_p` is off unless a request sets it.
+- **Not yet:** image input.
 
 ## EmbeddingGemma 2 (`smile.embedding.model.gemma`)
 

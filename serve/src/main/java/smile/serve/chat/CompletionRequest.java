@@ -75,6 +75,11 @@ public class CompletionRequest {
      * default applies (same sources as {@link #temperature}; {@code 1.0} = no truncation).
      */
     public Double topP;
+    /**
+     * Min-p threshold in {@code [0, 1]}: tokens less likely than this times the most likely token are not sampled.
+     * {@code null} or {@code 0} is off. Needs a local model served by the inference engine.
+     */
+    public Double minP;
     /** Whether to include log-probabilities in the response. Default: {@code false}. */
     public boolean logprobs = false;
     /** Random seed for reproducible generation ({@code 0} = non-deterministic). */

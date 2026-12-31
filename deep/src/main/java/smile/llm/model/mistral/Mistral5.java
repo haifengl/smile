@@ -452,8 +452,19 @@ public final class Mistral5 implements LanguageModel, ModelExecutor, AutoCloseab
     }
 
     @Override
+    public boolean speculatesMinP() {
+        return true;
+    }
+
+    @Override
     public int[][] speculateStep(int[] requestIds, int[] lastTokens, int[] positions, int numDrafts,
                                  double temperature, double topp) {
+        return speculateStep(requestIds, lastTokens, positions, numDrafts, temperature, topp, 0);
+    }
+
+    @Override
+    public int[][] speculateStep(int[] requestIds, int[] lastTokens, int[] positions, int numDrafts,
+                                 double temperature, double topp, double minp) {
         Mistral5Model.Session[][] batch = new Mistral5Model.Session[requestIds.length][];
         for (int i = 0; i < requestIds.length; i++) {
             batch[i] = session(requestIds[i]);
@@ -469,13 +480,14 @@ public final class Mistral5 implements LanguageModel, ModelExecutor, AutoCloseab
         int[][] accepted = new int[batch.length][];
         for (int i = 0; i < batch.length; i++) {
             accepted[i] = speculate(batch[i], lastTokens[i], Math.max(1, Math.min(numDrafts, DRAFTS)),
-                    temperature, topp);
+                    temperature, topp, minp);
         }
         return accepted;
     }
 
     /** One round for one request: draft, verify, keep what the target agrees with. */
-    private int[] speculate(Mistral5Model.Session[] s, int token, int depth, double temperature, double topp) {
+    private int[] speculate(Mistral5Model.Session[] s, int token, int depth, double temperature, double topp,
+                            double minp) {
         if (s[0].length() + depth + 1 > maxSeqLen) {
             depth = (int) Math.max(0, maxSeqLen - s[0].length() - 1);
         }
@@ -490,7 +502,7 @@ public final class Mistral5 implements LanguageModel, ModelExecutor, AutoCloseab
         // the target samples; a draft is kept while it is what was sampled, which leaves the distribution unchanged
         int[] sampled;
         try (Tensor logits = onRanks(rank -> replicas[rank].verify(tokens, s[rank], graph))) {
-            sampled = Sampling.sampleTokenIds(logits, temperature, topp);
+            sampled = Sampling.sampleTokenIds(logits, temperature, topp, minp);
         }
         int hits = 0;
         while (hits < depth && sampled[hits] == drafts[hits]) {

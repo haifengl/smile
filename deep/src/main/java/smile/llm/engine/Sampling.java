@@ -17,6 +17,7 @@
 package smile.llm.engine;
 
 import smile.deep.tensor.Tensor;
+import smile.torch.Aten;
 
 /**
  * Shared sampling helpers for greedy / temperature + nucleus decoding.
@@ -71,6 +72,41 @@ public final class Sampling {
         try (Tensor next = sampleNext(logits, temperature, topp);
              Tensor cpu = next.to(smile.deep.tensor.Device.CPU())) {
             return toIntIds(cpu.longArray());
+        }
+    }
+
+    /**
+     * The min-p filter: drops the tokens whose probability at {@code temperature} is below {@code minp} times that of
+     * the most likely one. In logits this is a distance of {@code temperature * ln(minp)} from the largest.
+     *
+     * @param logits      logits {@code [..., vocab]}; not closed by this method.
+     * @param temperature the sampling temperature that will be applied, positive.
+     * @param minp        the threshold in {@code (0, 1]}.
+     * @return the logits with the dropped tokens at negative infinity; the caller owns the tensor.
+     */
+    public static Tensor minP(Tensor logits, double temperature, double minp) {
+        try (Tensor max = Aten.one("aten::amax", logits, new long[]{-1}, true);
+             Tensor threshold = max.add(temperature * Math.log(minp));
+             Tensor dropped = Aten.one("aten::lt.Tensor", logits, threshold)) {
+            return Aten.one("aten::masked_fill.Scalar", logits, dropped, Double.NEGATIVE_INFINITY);
+        }
+    }
+
+    /**
+     * {@link #sampleTokenIds(Tensor, double, double)} with the min-p filter.
+     *
+     * @param logits      logits {@code [batch, vocab]}.
+     * @param temperature sampling temperature ({@code <= 0} is greedy, which the filter cannot change).
+     * @param topp        nucleus sampling threshold.
+     * @param minp        min-p threshold; {@code <= 0} is off.
+     * @return sampled token ids {@code [batch]}.
+     */
+    public static int[] sampleTokenIds(Tensor logits, double temperature, double topp, double minp) {
+        if (temperature <= 0 || minp <= 0) {
+            return sampleTokenIds(logits, temperature, topp);
+        }
+        try (Tensor kept = minP(logits, temperature, minp)) {
+            return sampleTokenIds(kept, temperature, topp);
         }
     }
 

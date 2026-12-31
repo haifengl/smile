@@ -181,6 +181,56 @@ public class InferenceEngineTest {
         }
     }
 
+    @Test
+    public void testGivenMinPOfOneWhenSamplingHotThenOnlyTheLikeliestTokenIsDrawn() throws Exception {
+        // at this temperature the 16 tokens are nearly equally likely, and one of them stops the reply
+        StepStub stub = new StepStub();
+        stub.nonStopDecodeCalls = 100;
+        try (var engine = new InferenceEngine(stub, 2, 2, 64, 5_000)) {
+            var request = GenerationRequest.ofTokens(new int[]{1, 2}, 16, 1e6, 1.0, false, 0, null).withMinP(1.0);
+            ChatCompletion c = engine.submit(request).future().get(10, TimeUnit.SECONDS);
+            assertEquals(FinishReason.length, c.reason());
+        }
+    }
+
+    @Test
+    public void testGivenMinPWhenTheExecutorCannotSpeculateItThenItDecodesPlainly() throws Exception {
+        for (double minp : new double[]{0.0, 0.5}) {
+            var rounds = new AtomicInteger();
+            StepStub stub = new StepStub() {
+                @Override public int[][] speculateStep(int[] requestIds, int[] lastTokens, int[] positions,
+                                                       int numDrafts, double temperature, double topp) {
+                    rounds.incrementAndGet();
+                    return new int[][]{{2}};
+                }
+            };
+            stub.nonStopDecodeCalls = 0;
+            try (var engine = new InferenceEngine(stub, 2, 2, 64, 5_000)) {
+                var request = GenerationRequest.ofTokens(new int[]{1, 2}, 8, 1.0, 1.0, false, 0, null, null, true, 2)
+                        .withMinP(minp);
+                engine.submit(request).future().get(10, TimeUnit.SECONDS);
+            }
+            assertEquals(minp == 0, rounds.get() > 0, "speculative rounds with min_p " + minp);
+        }
+    }
+
+    @Test
+    public void testGivenLogitsWhenMinPFiltersThenTokensBelowTheThresholdAreDropped() {
+        // probabilities at temperature 1: 0.5, 0.3, 0.15, 0.05
+        float[] logits = {(float) Math.log(0.5), (float) Math.log(0.3), (float) Math.log(0.15), (float) Math.log(0.05)};
+        try (var in = smile.deep.tensor.Tensor.of(logits, 1, 4);
+             var kept = Sampling.minP(in, 1.0, 0.25);
+             var hot = Sampling.minP(in, 2.0, 0.25)) {
+            for (int i = 0; i < 4; i++) {
+                assertEquals(i < 3, Float.isFinite(kept.getFloat(0, i)), "token " + i);
+                // a higher temperature flattens the probabilities, so that all pass
+                assertTrue(Float.isFinite(hot.getFloat(0, i)), "token " + i);
+            }
+        }
+        assertThrows(IllegalArgumentException.class,
+                () -> GenerationRequest.ofTokens(new int[]{1}, 1, 1.0, 1.0, false, 0, null).withMinP(1.5));
+    }
+
     /**
      * CPU step-API stub that returns peaked logits so greedy sampling is deterministic.
      */

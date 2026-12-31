@@ -37,6 +37,7 @@ import smile.llm.Message;
  * @param chatOptions            optional tool-calling options.
  * @param speculative            when {@code true}, use native MTP draft/verify if available.
  * @param numSpeculativeTokens   draft depth; {@code <= 0} uses the model default.
+ * @param minp                   min-p threshold; {@code 0} is off.
  *
  * @author Haifeng Li
  */
@@ -52,7 +53,23 @@ public record GenerationRequest(
         GenerationListener listener,
         ChatOptions chatOptions,
         boolean speculative,
-        int numSpeculativeTokens) {
+        int numSpeculativeTokens,
+        double minp) {
+
+    /**
+     * This request with a min-p threshold: tokens less likely than {@code value} times the most likely one are not
+     * sampled.
+     *
+     * @param value the threshold in {@code [0, 1]}; {@code 0} is off.
+     * @return the new request.
+     */
+    public GenerationRequest withMinP(double value) {
+        if (!(value >= 0 && value <= 1)) {
+            throw new IllegalArgumentException("min_p must be in [0, 1]: " + value);
+        }
+        return new GenerationRequest(promptTokens, dialog, multimodal, maxGenLen, temperature, topp, logprobs, seed,
+                listener, chatOptions, speculative, numSpeculativeTokens, value);
+    }
 
     /**
      * Builds a request from already-tokenized prompt ids.
@@ -121,7 +138,7 @@ public record GenerationRequest(
             throw new IllegalArgumentException("promptTokens must not be null");
         }
         return new GenerationRequest(promptTokens, null, null, maxGenLen, temperature, topp,
-                logprobs, seed, listener, chatOptions, speculative, numSpeculativeTokens);
+                logprobs, seed, listener, chatOptions, speculative, numSpeculativeTokens, 0);
     }
 
     /**
@@ -192,7 +209,7 @@ public record GenerationRequest(
         }
         return new GenerationRequest(multimodal.inputIds(), null, multimodal, maxGenLen,
                 temperature, topp, logprobs, seed, listener, chatOptions,
-                speculative, numSpeculativeTokens);
+                speculative, numSpeculativeTokens, 0);
     }
 
     /**
@@ -260,7 +277,7 @@ public record GenerationRequest(
             throw new IllegalArgumentException("dialog must not be null");
         }
         return new GenerationRequest(null, dialog, null, maxGenLen, temperature, topp,
-                logprobs, seed, listener, chatOptions, speculative, numSpeculativeTokens);
+                logprobs, seed, listener, chatOptions, speculative, numSpeculativeTokens, 0);
     }
 
     /**

@@ -936,7 +936,8 @@ public final class InferenceEngine implements AutoCloseable {
                     new int[]{pos},
                     maxDrafts,
                     a.temperature,
-                    a.topp);
+                    a.topp,
+                    a.minp);
             long decodeMs = (System.nanoTime() - t0) / 1_000_000L;
             decodeMsTotal.addAndGet(decodeMs);
             if (accepted == null || accepted.length == 0 || accepted[0] == null) {
@@ -971,6 +972,11 @@ public final class InferenceEngine implements AutoCloseable {
      * batched speculation (e.g. no MTP head loaded) — zero regression risk.
      */
     private void runSpeculateBatch(List<Active> batch, int maxDrafts) {
+        // the batched call carries no min-p threshold
+        if (batch.stream().anyMatch(a -> a.minp > 0)) {
+            batch.forEach(a -> runSpeculateOne(a, maxDrafts));
+            return;
+        }
         int b = batch.size();
         int[] requestIds = new int[b];
         int[] lastTokens = new int[b];
@@ -1062,7 +1068,8 @@ public final class InferenceEngine implements AutoCloseable {
             boolean batchSample = b > 1 && uniformSampling(decoding);
             if (batchSample) {
                 Active first = decoding.get(0);
-                int[] sampled = Sampling.sampleTokenIds(logits, first.temperature, first.topp);
+                int[] sampled = Sampling.sampleTokenIds(logits, first.temperature, first.topp,
+                        first.minp);
                 for (int i = 0; i < b; i++) {
                     Active a = decoding.get(i);
                     if (a.phase != Phase.DECODING) {
@@ -1164,7 +1171,7 @@ public final class InferenceEngine implements AutoCloseable {
     private static boolean uniformSampling(List<Active> decoding) {
         Active first = decoding.get(0);
         for (Active a : decoding) {
-            if (a.temperature != first.temperature || a.topp != first.topp || a.seed != 0) {
+            if (a.temperature != first.temperature || a.topp != first.topp || a.minp != first.minp || a.seed != 0) {
                 return false;
             }
         }
@@ -1194,7 +1201,10 @@ public final class InferenceEngine implements AutoCloseable {
      * it is reproducible, which a speculative round (it consumes the RNG differently) cannot honour.
      * Greedy requests ignore the seed.
      */
-    private static boolean speculationAllowed(Active a) {
+    private boolean speculationAllowed(Active a) {
+        if (a.minp > 0 && a.temperature > 0 && !executor.speculatesMinP()) {
+            return false;
+        }
         return !(a.seed != 0 && a.temperature > 0);
     }
 
@@ -1241,6 +1251,8 @@ public final class InferenceEngine implements AutoCloseable {
         int token;
         if (a.temperature <= 0) {
             token = Sampling.sampleGreedyTokenId(logitsRow);
+        } else if (a.minp > 0) {
+            token = Sampling.sampleTokenIds(logitsRow, a.temperature, a.topp, a.minp)[0];
         } else {
             try (Tensor next = Sampling.sampleNext(logitsRow, a.temperature, a.topp);
                  Tensor cpu = next.to(smile.deep.tensor.Device.CPU())) {
@@ -1473,6 +1485,9 @@ public final class InferenceEngine implements AutoCloseable {
         if (tokens == null) {
             tokens = lm.encodeChat(request.dialog(), request.chatOptions());
         }
+        if (request.minp() > 0) {
+            throw new IllegalArgumentException("this model does not support min_p");
+        }
         ChatCompletion result = lm.generate(tokens, request.maxGenLen(), request.temperature(),
                 request.topp(), request.logprobs(), request.seed(), request.listener(),
                 job.handle::isAborted);
@@ -1529,6 +1544,7 @@ public final class InferenceEngine implements AutoCloseable {
         final int totalCapacity;
         final double temperature;
         final double topp;
+        final double minp;
         final long seed;
         final GenerationListener listener;
         final List<Integer> completion = new ArrayList<>();
@@ -1549,6 +1565,7 @@ public final class InferenceEngine implements AutoCloseable {
             this.totalCapacity = totalCapacity;
             this.temperature = temperature;
             this.topp = topp;
+            this.minp = request.minp();
             this.seed = seed;
             this.listener = listener;
             this.streamer = new TextStreamer(Math.max(1, maxGenLen), (tokens, skip) -> {
