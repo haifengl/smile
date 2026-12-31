@@ -32,7 +32,7 @@ import static org.junit.jupiter.api.Assumptions.assumeTrue;
 /**
  * Safetensors-default persistence of layer blocks (ADR-018, unit S2).
  *
- * @author Haili Li
+ * @author Haifeng Li
  */
 public class PersistenceTest {
     private static SequentialBlock model(int hidden) {
