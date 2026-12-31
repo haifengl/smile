@@ -71,9 +71,10 @@ public class Mistral5SpeculationTest {
         int spec = model.bind(prompt, prompt.length + 200);
         int plain = model.bind(prompt, prompt.length + 200);
         try {
-            Tensor first = model.prefill(spec, prompt, 0);
+            // a repeated prompt goes on from an earlier request's snapshot
+            Tensor first = model.prefill(spec, prompt, model.prefixLen(spec));
             int token = Aten.one("aten::argmax", first, -1L).intValue();
-            model.prefill(plain, prompt, 0).close();
+            model.prefill(plain, prompt, model.prefixLen(plain)).close();
             List<Integer> generated = new ArrayList<>(List.of(token));
             int rounds = 0;
             int accepted = 0;
